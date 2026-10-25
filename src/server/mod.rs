@@ -37,6 +37,7 @@ struct Generation {
     hosts: BTreeMap<String, usize>,
     tls: Arc<rustls::ServerConfig>,
     retired: CancellationToken,
+    tls_expiry_unix: Option<i64>,
 }
 
 fn failure(message: &'static str) -> io::Error {
@@ -53,6 +54,7 @@ impl Generation {
         let mut files = BTreeMap::new();
         let mut hosts = BTreeMap::new();
         let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
+        let mut tls_expiry_unix: Option<i64> = None;
         for (site_index, site) in config.sites().enumerate() {
             for name in &site.names {
                 hosts.insert(name.clone(), site_index);
@@ -60,6 +62,14 @@ impl Generation {
             if let Some(tls) = &site.tls {
                 let key = config::load_tls_key(tls, &site.names)
                     .map_err(|_| failure("TLS material rejected"))?;
+                use x509_parser::prelude::{FromDer, X509Certificate};
+                for certificate in &key.cert {
+                    let (_, certificate) = X509Certificate::from_der(certificate.as_ref())
+                        .map_err(|_| failure("TLS validity rejected"))?;
+                    let expiry = certificate.validity().not_after.timestamp();
+                    tls_expiry_unix =
+                        Some(tls_expiry_unix.map_or(expiry, |current| current.min(expiry)));
+                }
                 for name in &site.names {
                     resolver
                         .add(name, key.clone())
@@ -120,6 +130,7 @@ impl Generation {
             hosts,
             tls: Arc::new(tls),
             retired: CancellationToken::new(),
+            tls_expiry_unix,
         })
     }
 }
@@ -146,6 +157,7 @@ struct State {
 
 #[derive(Default)]
 struct Counters {
+    request_ids: AtomicU64,
     accepted: AtomicU64,
     rejected: AtomicU64,
     requests: AtomicU64,
@@ -159,15 +171,29 @@ struct Status {
     generation: u64,
     connections: usize,
     active_requests: usize,
+    buffer_reserved_bytes: u64,
+    blocking_tasks_active: usize,
+    handshakes_active: usize,
     accepted: u64,
     rejected: u64,
     requests: u64,
     completed: u64,
     partial: u64,
     dropped_logs: usize,
+    tls_expiry_unix: Option<i64>,
+    tls_expiring_within_30_days: bool,
 }
 
 impl State {
+    fn reject_request(&self, status: StatusCode, protocol: &'static str) {
+        self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+        let id = self
+            .stats
+            .request_ids
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        tracing::info!(target: "zubio", event = "request_rejected", request_id = id, status = status.as_u16(), protocol);
+    }
     fn generation(&self) -> Arc<Generation> {
         self.generation
             .read()
@@ -204,18 +230,38 @@ impl State {
     }
     fn status(&self) -> Status {
         let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
+        let generation = self.generation();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_secs());
         Status {
-            ready: !self.stop.is_cancelled(),
-            generation: self.generation().id,
+            ready: !self.stop.is_cancelled()
+                && generation
+                    .tls_expiry_unix
+                    .is_none_or(|expiry| i64::try_from(now).is_ok_and(|now| expiry > now)),
+            generation: generation.id,
             connections: self.limits.connections as usize - self.connections.available_permits(),
             active_requests: self.limits.active_requests as usize
                 - self.requests.available_permits(),
+            buffer_reserved_bytes: self
+                .limits
+                .buffered_bytes
+                .saturating_sub(self.buffers.available_permits() as u64),
+            blocking_tasks_active: generation.config.runtime().blocking_tasks as usize
+                - self.blocking.available_permits(),
+            handshakes_active: self.limits.handshakes as usize
+                - self.handshakes.available_permits(),
             accepted: load(&self.stats.accepted),
             rejected: load(&self.stats.rejected),
             requests: load(&self.stats.requests),
             completed: load(&self.stats.completed),
             partial: load(&self.stats.partial),
             dropped_logs: self.dropped_logs.dropped_lines(),
+            tls_expiry_unix: generation.tls_expiry_unix,
+            tls_expiring_within_30_days: generation.tls_expiry_unix.is_some_and(|expiry| {
+                i64::try_from(now.saturating_add(30 * 86400))
+                    .is_ok_and(|threshold| expiry <= threshold)
+            }),
         }
     }
     fn buffer(self: &Arc<Self>, count: u32) -> Result<OwnedSemaphorePermit, StatusCode> {
@@ -325,6 +371,9 @@ impl RequestContext {
             .sites()
             .nth(site_index)
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !site.access.permits(peer) {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if method == Method::CONNECT {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
@@ -341,6 +390,9 @@ impl RequestContext {
         }
         let (route_index, route) =
             routing::select(site, &target.route_path).ok_or(StatusCode::NOT_FOUND)?;
+        if !route.access.permits(peer) {
+            return Err(StatusCode::FORBIDDEN);
+        }
         match &route.handler {
             Handler::Deny => return Err(StatusCode::FORBIDDEN),
             Handler::Static { .. } if !matches!(method, Method::GET | Method::HEAD) => {
@@ -379,9 +431,10 @@ impl RequestContext {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let buffer = state.buffer(limits.stream_buffer_bytes.saturating_mul(2))?;
         state.peer(peer, false)?;
+        state.stats.requests.fetch_add(1, Ordering::Relaxed);
         let id = state
             .stats
-            .requests
+            .request_ids
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
         let lease = RequestLease {
@@ -537,7 +590,22 @@ async fn serve(
     });
     let mut bound = Vec::new();
     for listener in generation.config.listeners() {
-        bound.push((TcpListener::bind(listener.address).await?, listener.clone()));
+        let socket = socket2::Socket::new(
+            socket2::Domain::for_address(listener.address),
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )?;
+        if listener.address.is_ipv6() {
+            socket.set_only_v6(true)?;
+        }
+        socket.set_reuse_address(true)?;
+        socket.set_nonblocking(true)?;
+        socket.bind(&listener.address.into())?;
+        socket.listen(
+            i32::try_from(limits.connections.min(128))
+                .map_err(|_| failure("invalid backlog limit"))?,
+        )?;
+        bound.push((TcpListener::from_std(socket.into())?, listener.clone()));
     }
     let control = ControlSocket::bind(&generation.config.runtime().directory)?;
     let mut listeners = JoinSet::new();

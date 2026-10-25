@@ -52,12 +52,13 @@ Semantic locations currently identify the affected table; omitted/defaulted
 global limit errors can point to the document start.
 
 - `runtime`: required absolute `directory`, which must already exist as a real
-  directory owned by the service UID with no group/other permissions (0700
-  recommended); `blocking_tasks` defaults to 16, range 1..128. Keep it outside
+  directory owned by the service UID with no group/other permissions and full
+  owner access (0700 required); `blocking_tasks` defaults to 16, range 1..128.
+  Keep it outside
   every document root. Checking never creates it.
 - Listeners: unique `name`, IP `address` with nonzero port, optional `https`
-  (false). Duplicate or same-family wildcard-overlapping binds fail. Cross-family
-  IPv6 dual-stack behavior still needs explicit runtime policy/tests in M2.
+  (false). Duplicate or same-family wildcard-overlapping binds fail. IPv6 listeners explicitly set IPV6_V6ONLY. Use separate IPv4 listeners;
+  the same numeric port can serve both families without a dual-stack bind race.
 - Upstreams: unique `name`, required `protocol` (`http` or `fastcgi`), `endpoint`,
   optional HTTP `authority` and `pool`. An HTTP authority is required even for a
   Unix endpoint; it is validated independently of the transport and is not a
@@ -89,12 +90,23 @@ global limit errors can point to the document start.
   optional `path_info` (false); `deny`; `redirect` plus `location` and allowed
   status (301/302/303/307/308, default 308). No handler fallback on error is implied.
   Static also accepts `mime_types` extension-to-type overrides (max 128),
-  `cache_control` (default `no-cache`) and `utf8_text` (default true, adding UTF-8
-  to inferred text/JavaScript types). TLS material and runtime directories must
+  `cache_control` (default `no-cache`) and `utf8_text` (default false; opt in only for roots known to contain UTF-8
+  text/JavaScript). File bytes are never transcoded. MIME overrides retain their
+  exact configured charset. Extension keys are lowercase; values are at most
+  1024 bytes. Index lists are capped at 16. TLS material and runtime directories must
   stay outside static roots, including after canonical resolution.
   Redirects prohibit controls/userinfo/network-path targets and require an
   absolute path or http(s) URL. Future request-dependent redirect construction
   must separately preserve escaping/public-origin policy.
+
+Site and route tables can each contain an `access` table with optional `allow`
+and default-empty `deny` CIDR arrays (at most 256 entries each). Deny matches
+take precedence. Omitted `allow` imposes no additional restriction; an explicitly
+empty `allow = []` denies all. Both site and selected route guards must pass,
+before 100-continue or handler work. Networks must have zero host bits; mapped
+IPv6 CIDRs are rejected. IPv4/IPv6 families remain explicit. Guards use the
+normalized socket peer, never Forwarded/X-Forwarded-For/X-Real-IP. A future
+trusted-proxy profile must not silently change this identity boundary.
 
 ## Development resource defaults
 
@@ -220,6 +232,10 @@ Malformed/multiple ranges return the full representation; unsatisfiable valid
 ranges return 416. HEAD ignores Range. Directory redirects use the configured
 public origin and preserve query bytes. There is no directory listing.
 
+Private status reports the earliest chain expiry timestamp and whether it is
+within 30 days; readiness becomes false after that expiry. This does not renew a
+certificate or clear the required renewal/reload rehearsal.
+
 TLS accepts explicit SNI only, with TLS 1.2/1.3 and ALPN h2/http1.1. Each request
 checks authority ownership; cross-site requests return 421, while aliases within
 the handshake-selected site work. Reload retires existing persistent connections
@@ -237,13 +253,15 @@ retired connections have a finite drain deadline. SIGTERM/SIGINT stop accepting
 work and drain until that deadline. Restart is not zero downtime.
 
 JSON logs use a lossy bounded 512-line queue so slow log consumers do not block
-HTTP tasks. Status reports dropped-log counts. Request logs include numeric
+HTTP tasks. Status reports dropped-log counts, admitted requests, shared rejection counts,
+active handshakes/blocking tasks and reserved buffer bytes. Rejected HTTP heads
+produce bounded events with an ID/status/protocol and no raw field values. Request logs include numeric
 request/generation/site IDs, status, elapsed time, completion and body bytes
 submitted to the protocol; that byte count is not proof of client receipt. Raw
 URLs, queries, headers, bodies, TLS keys and upstream debug logs are omitted.
 
 This is an implementation checkpoint, not production qualification. HTTP/2
-continuation/control-frame stress, cancellation/slow-writer/RSS tests, IPv6 bind
-policy, full rejected-request telemetry, fuzzing and live certificate-renewal
+broader control-frame/reset floods, active-stream reload/cancellation tests,
+continued resource qualification, fuzzing and live certificate-renewal
 rehearsals still require evidence. Proxy/FPM workloads and real CoreX parity are
 mandatory later milestones, not optional extensions.

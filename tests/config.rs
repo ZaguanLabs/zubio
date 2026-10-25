@@ -183,6 +183,30 @@ fn rejects_ambiguous_route_matchers() {
 }
 
 #[test]
+fn source_networks_require_valid_canonical_separate_families() {
+    for network in ["127.0.0.1/8", "::ffff:127.0.0.1/128"] {
+        rejected(
+            &EXAMPLE.replacen(
+                "[[sites.routes]]",
+                &format!("[sites.access]\nallow = [\"{network}\"]\n[[sites.routes]]"),
+                1,
+            ),
+            "E_ACCESS",
+        );
+    }
+    for network in ["127.0.0.1/33", "::1/129", "not-a-network"] {
+        rejected(
+            &EXAMPLE.replacen(
+                "[[sites.routes]]",
+                &format!("[sites.access]\nallow = [\"{network}\"]\n[[sites.routes]]"),
+                1,
+            ),
+            "E_TOML",
+        );
+    }
+}
+
+#[test]
 fn rejects_contradictory_limits_and_pool_budgets() {
     rejected(
         &EXAMPLE.replace(

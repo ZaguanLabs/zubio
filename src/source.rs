@@ -50,11 +50,22 @@ pub(crate) struct ReadRoot {
 impl ReadRoot {
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags};
-        let directory = rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let relative = path
+            .strip_prefix("/")
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "root must be absolute"))?;
+        let mut directory = rustix::fs::open("/", flags, Mode::empty())?;
+        // Canonicalization alone does not protect against an ancestor being
+        // replaced with a symlink before open. Pin every directory component.
+        for component in relative.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "root needs normal components",
+                ));
+            };
+            directory = rustix::fs::openat(&directory, name, flags, Mode::empty())?;
+        }
         Ok(Self { directory })
     }
 
@@ -105,5 +116,30 @@ impl ReadRoot {
             io::ErrorKind::InvalidInput,
             "discovery path has no file",
         ))
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod fixtures;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_components_reject_symlinks_and_open_roots_survive_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = fixtures::Scratch::new()?;
+        scratch.write("inside/root/file", "inside")?;
+        scratch.write("outside/file", "outside")?;
+        let base = scratch.path().canonicalize()?;
+        std::os::unix::fs::symlink(base.join("inside"), base.join("ancestor"))?;
+        assert!(ReadRoot::new(&base.join("ancestor/root")).is_err());
+        let root = ReadRoot::new(&base.join("inside/root"))?;
+        std::fs::rename(base.join("inside/root"), base.join("retained"))?;
+        std::os::unix::fs::symlink(base.join("outside"), base.join("inside/root"))?;
+        assert_eq!(root.read(Path::new("file"), 1024)?, b"inside");
+        Ok(())
     }
 }

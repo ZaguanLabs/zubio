@@ -159,6 +159,8 @@ pub struct Site {
     pub tls: Option<Tls>,
     #[serde(default)]
     pub well_known: Vec<String>,
+    #[serde(default)]
+    pub access: Access,
     pub routes: Vec<Spanned<Route>>,
 }
 
@@ -180,7 +182,36 @@ impl std::fmt::Debug for Tls {
 pub struct Route {
     pub exact: Option<String>,
     pub prefix: Option<String>,
+    #[serde(default)]
+    pub access: Access,
     pub handler: Handler,
+}
+
+/// Guards use the observed socket peer. A configured empty allow list denies all.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    pub allow: Option<Vec<ipnet::IpNet>>,
+    #[serde(default)]
+    pub deny: Vec<ipnet::IpNet>,
+}
+
+impl Access {
+    pub(crate) fn permits(&self, peer: IpAddr) -> bool {
+        !self.deny.iter().any(|net| net.contains(&peer))
+            && self
+                .allow
+                .as_ref()
+                .is_none_or(|allow| allow.iter().any(|net| net.contains(&peer)))
+    }
+    fn valid(&self) -> bool {
+        self.allow.as_ref().is_none_or(|allow| allow.len() <= 256)
+            && self.deny.len() <= 256
+            && self.allow.iter().flatten().chain(&self.deny).all(|net| {
+                net.addr() == net.network()
+                    && !matches!(net.addr(), IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some())
+            })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,7 +225,7 @@ pub enum Handler {
         mime_types: BTreeMap<String, String>,
         #[serde(default = "cache_control")]
         cache_control: String,
-        #[serde(default = "utf8_text")]
+        #[serde(default)]
         utf8_text: bool,
     },
     Proxy {
@@ -220,9 +251,6 @@ fn index_files() -> Vec<String> {
 }
 fn cache_control() -> String {
     "no-cache".into()
-}
-fn utf8_text() -> bool {
-    true
 }
 fn redirect_status() -> u16 {
     308
@@ -268,10 +296,13 @@ impl ValidatedConfig {
         let mut errors = Vec::new();
         use std::os::unix::fs::PermissionsExt;
         if !std::fs::symlink_metadata(&self.document.runtime.directory).is_ok_and(|m| {
-            m.is_dir() && m.permissions().mode() & 0o077 == 0 && {
-                use std::os::unix::fs::MetadataExt;
-                m.uid() == rustix::process::geteuid().as_raw()
-            }
+            m.is_dir()
+                && m.permissions().mode() & 0o077 == 0
+                && m.permissions().mode() & 0o700 == 0o700
+                && {
+                    use std::os::unix::fs::MetadataExt;
+                    m.uid() == rustix::process::geteuid().as_raw()
+                }
         }) {
             errors.push(self.issue(
                 "E_RUNTIME",
@@ -554,6 +585,13 @@ impl ValidatedConfig {
         let mut host_owners = BTreeSet::new();
         for entry in &d.sites {
             let site = entry.get_ref();
+            if !site.access.valid() {
+                add(
+                    "E_ACCESS",
+                    "access lists need at most 256 canonical networks each; mapped IPv6 CIDRs are unsupported",
+                    entry.span(),
+                );
+            }
             if site.well_known.len() > 64
                 || site
                     .well_known
@@ -624,6 +662,13 @@ impl ValidatedConfig {
             let mut matches = BTreeSet::new();
             for route_entry in &site.routes {
                 let route = route_entry.get_ref();
+                if !route.access.valid() {
+                    add(
+                        "E_ACCESS",
+                        "access lists need at most 256 canonical networks each; mapped IPv6 CIDRs are unsupported",
+                        route_entry.span(),
+                    );
+                }
                 let matcher = match (&route.exact, &route.prefix) {
                     (Some(p), None) => Some((true, p)),
                     (None, Some(p)) => Some((false, p)),
@@ -648,6 +693,7 @@ impl ValidatedConfig {
                     } => {
                         if !normal_absolute(root)
                             || index.is_empty()
+                            || index.len() > 16
                             || index.iter().any(|s| !valid_index(s))
                         {
                             add(
@@ -661,8 +707,11 @@ impl ValidatedConfig {
                                 ext.is_empty()
                                     || ext.len() > 32
                                     || !ext.bytes().all(|b| {
-                                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+                                        b.is_ascii_lowercase()
+                                            || b.is_ascii_digit()
+                                            || matches!(b, b'-' | b'_')
                                     })
+                                    || value.len() > 1024
                                     || value.parse::<mime_guess::mime::Mime>().is_err()
                                     || value.parse::<http::HeaderValue>().is_err()
                             })
@@ -671,7 +720,7 @@ impl ValidatedConfig {
                         {
                             add(
                                 "E_STATIC_HEADERS",
-                                "MIME overrides/cache policy must be bounded valid MIME/header values",
+                                "MIME keys must be lowercase extensions; MIME/cache values must be valid and at most 1024 bytes",
                                 route_entry.span(),
                             );
                         }

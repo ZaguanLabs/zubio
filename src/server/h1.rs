@@ -59,10 +59,12 @@ where
             Ok(Ok(Some(request))) => request,
             Ok(Ok(None)) => break,
             Ok(Err(status)) => {
+                state.reject_request(status, "http1");
                 send(&mut io, &mut codec, empty(status), true, &state, None).await?;
                 break;
             }
             Err(_) => {
+                state.reject_request(StatusCode::REQUEST_TIMEOUT, "http1");
                 send(
                     &mut io,
                     &mut codec,
@@ -86,6 +88,7 @@ where
         let mut context = match request {
             Ok(context) => context,
             Err(status) => {
+                state.reject_request(status, "http1");
                 send(&mut io, &mut codec, empty(status), true, &state, None).await?;
                 break;
             }
@@ -101,6 +104,7 @@ where
                 None,
             )
             .await?;
+            context.lease.complete = true;
             break;
         }
         if context.headers.contains_key(header::EXPECT) {
@@ -114,6 +118,7 @@ where
         {
             context.lease.status = status.as_u16();
             send(&mut io, &mut codec, empty(status), true, &state, None).await?;
+            context.lease.complete = true;
             break;
         }
         let representation = context.representation().await.unwrap_or_else(empty);

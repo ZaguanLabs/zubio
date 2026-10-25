@@ -63,6 +63,7 @@ where
                 match context {
                     Ok(context) => { tasks.spawn_local(stream(context, body, response, state.clone())); }
                     Err(status) => {
+                        state.reject_request(status, "http2");
                         let representation = empty(status);
                         let mut head = Response::new(());
                         *head.status_mut() = status;

@@ -11,9 +11,24 @@ Protected local evidence is under ignored `private/fidelity-inventory/` (directo
 FPM configuration diagnostics and a bounded snapshot of 285 `.conf` files
 (432046 bytes). The snapshot excludes certificate/key files; FPM/configuration
 outputs may contain secrets and must never be committed. The vhost diagnostic
-has 122 namevhost lines, the module output has 94 module lines, and active
-includes reference roughly 140 unique configuration paths. These are diagnostic
+has 122 namevhost lines and the module output has 94 module lines. The exact
+include-dump extraction identifies 135 configuration paths. These are diagnostic
 counts, **not** a deduplicated site inventory or proof of effective policy.
+
+A second capture follows the **actual include dump**, rather than assuming a
+recursive directory walk covers symlinked configuration directories. It stores
+all 135 active `.conf` files (151592 bytes, zero read failures) separately under
+`active-httpd/`, with SHA-256, logical/resolved paths, mode and ownership in a
+private manifest. **111 logical paths resolve through aliases.** The earlier
+285-file walk is retained as separate evidence and must not be mistaken for
+complete active coverage. No certificate/key files were copied.
+
+Heuristic literal-DocumentRoot extraction finds 51 references and 22 distinct
+absolute roots. Read-only root/ancestor/index metadata and six root/ancestor
+`.htaccess` captures are private. This is not recursive `.htaccess` coverage or
+effective configuration analysis. Apache runtime diagnostics, CoreX systemd
+metadata and Unix listener metadata are also captured privately; their presence
+does not establish application persistence or transport compatibility.
 
 The discovered configuration count justifies raising the inspector's bounded
 file-read budget from 128 to 512; the 8 MiB aggregate byte bound remains. Absolute

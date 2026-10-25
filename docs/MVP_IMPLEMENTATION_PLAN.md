@@ -299,7 +299,7 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 
 **Goal:** A static site works correctly on an isolated staging listener.
 
-- [ ] Integrate Tokio, Hyper/hyper-util and the reviewed Rustls/provider combination; demonstrate ALPN with HTTP/1.1 and HTTP/2, then implement vhosts, per-stream authority checks, routing guards, admission, cancellation and bounded I/O.
+- [ ] Integrate Tokio, the reviewed HTTP codecs (see protocol decision) and the reviewed Rustls/provider combination; demonstrate ALPN with HTTP/1.1 and HTTP/2, then implement vhosts, per-stream authority checks, routing guards, admission, cancellation and bounded I/O.
 - [ ] Implement GET/HEAD static files, directory indexes/slash redirects, MIME overrides, UTF-8 only for configured text types, cache policy, weak ETag/Last-Modified, preconditions and single ranges.
 - [ ] Enforce confined file opens and secret/source protection. Add encoded traversal, symlink race, special-file, missing-index and protected-path cases before allowing native roots.
 - [ ] Implement structured access/error events, request IDs, connection/request/buffer counters, readiness, atomic generations and graceful shutdown. Log metadata by default; exclude bodies, credentials, Authorization, Cookie/Set-Cookie, query values and TLS key material. Escape attacker-controlled log fields and bound event size.

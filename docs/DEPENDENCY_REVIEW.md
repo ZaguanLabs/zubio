@@ -102,6 +102,23 @@ The map is not a cryptographic primitive; the 96-field/64 KiB header ceilings
 bound adversarial collision work. Keep license notices with vendored sources and
 produce the binary's complete third-party notice bundle during release packaging.
 
+Additional hardening review: **ipnet 2.12.2** provides CIDR deserialization and
+containment through its safe public API (`std`/`serde`, defaults disabled). Its
+MIT/Apache source contains no new native/build-time dependency. Review used
+[upstream API/features](https://docs.rs/ipnet/2.12.2/ipnet/), bounded parser/serde
+and containment source, plus configuration and real-peer guard tests. Its
+upstream is `krisprice/ipnet`; no independent full-crate audit was established.
+Configured lists are bounded, require canonical networks and reject mapped
+IPv6 to avoid ambiguity with normalized peer identities.
+
+**socket2 0.6.5**, already resolved through Tokio, is now direct (defaults
+disabled) solely to set IPV6_V6ONLY before bind/listen. Safe public OS socket
+methods are the trust boundary; no project-owned syscall/FFI glue. A wildcard
+IPv6 listener and simultaneous IPv4 bind test verify family separation.
+The resulting 164-package lockfile passes cargo-audit with zero vulnerabilities/
+informational warnings and cargo-deny's four categories, with the same reviewed
+duplicate warnings and no advisory ignores (RustSec revision above).
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

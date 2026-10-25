@@ -68,6 +68,39 @@ TCP/Unix proxy parity, CoreX persistence/benchmarks and Nextcloud fallback remai
 M3; FPM M4; safe conversion/verification M5; release/cutover qualification M6.
 No existing server source, sample or test implementation was copied.
 
+## Checkpoint 3 — peer guards and adversarial static-runtime checks
+
+- Site/route CIDR guards compose using the observed peer, with explicit empty
+  allow denying all and deny taking precedence. Forged forwarding fields do not
+  change the peer. Invalid/noncanonical/mapped-family networks fail compilation.
+- IPv6 listener sockets explicitly use IPV6_V6ONLY; wildcard IPv6 and separate
+  IPv4 binds on the same port are verified.
+- Private status exposes reserved buffers, active blocking tasks/handshakes and
+  earliest TLS chain expiry/30-day warning; expiry clears readiness. Rejected
+  HTTP heads emit bounded, redacted request-ID/status/protocol events.
+- Root descriptor preparation now opens every absolute directory component with
+  no-follow protection, closing the canonicalize/open ancestor-symlink race.
+- Static UTF-8 charset tagging is now opt-in; legacy bytes are sent unchanged.
+  MIME/header/index limits are explicit, and uppercase override keys are rejected.
+- Tests add FIFO/missing-index protection, 100 racing symlink replacements,
+  unfinished HTTP2 continuations without handler dispatch, bad-certificate reload
+  preservation, and repeated slow-reader scenarios.
+- Active fidelity configuration capture now follows all 135 include-dump paths
+  with a logical/resolved manifest; a directory walk alone missed aliases.
+
+48 tests pass. One isolated slow-reader measurement with eight clients requesting
+512 MiB sparse files, a 4 MiB reservation budget and a two-second progress
+timeout observed RSS rise from 13725696 to 15650816 bytes, with connections and
+reservations released and no descriptor growth after repeated cycles. The
+scenario-specific test ceiling is baseline RSS +64 MiB; it detects whole-file
+buffering, **not** a production memory budget or comparative benchmark.
+
+M2 remains open pending an inventoried static site's staging suite, broader
+HTTP2 reset/control floods, active-stream reload/cancellation and certificate
+renewal rehearsals, fuzz coverage and production resource evidence. M0/site
+normalization, CoreX validation and later mandatory milestones remain open.
+No production service changes or workload/capacity claims have been made.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

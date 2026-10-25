@@ -22,8 +22,11 @@ struct Server {
 }
 impl Server {
     fn new(tls: bool, limits: &str) -> Result<Self> {
+        Self::new_bind(tls, limits, "127.0.0.1:0")
+    }
+    fn new_bind(tls: bool, limits: &str, bind: &str) -> Result<Self> {
         let scratch = common::Scratch::new()?;
-        let reserved = TcpListener::bind("127.0.0.1:0")?;
+        let reserved = TcpListener::bind(bind)?;
         let address = reserved.local_addr()?;
         let root = scratch.path().join("public");
         fs::create_dir(&root)?;
@@ -94,6 +97,7 @@ prefix = "/"
 [sites.routes.handler]
 kind = "static"
 root = {root:?}
+utf8_text = true
 [[sites.routes]]
 exact = "/denied"
 [sites.routes.handler]
@@ -140,7 +144,12 @@ location = "https://two.test/landing"
         Err("server did not become ready".into())
     }
     fn socket(&self) -> Result<TcpStream> {
-        let socket = TcpStream::connect(self.address)?;
+        let destination = if self.address.is_ipv6() && self.address.ip().is_unspecified() {
+            SocketAddr::new(std::net::Ipv6Addr::LOCALHOST.into(), self.address.port())
+        } else {
+            self.address
+        };
+        let socket = TcpStream::connect(destination)?;
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
         socket.set_write_timeout(Some(Duration::from_secs(5)))?;
         Ok(socket)
@@ -300,6 +309,29 @@ fn static_files_validators_ranges_and_protected_paths() -> Result {
         404,
     );
     status(&server.request("POST", "/", "Content-Length: 0\r\n")?, 405);
+    fs::write(
+        &server.config,
+        server.text.replace("utf8_text = true\n", ""),
+    )?;
+    assert!(server.reload()?);
+    assert_eq!(
+        header(&server.request("GET", "/data.txt", "")?, "content-type"),
+        Some("text/plain")
+    );
+    fs::write(
+        server.scratch.path().join("public/legacy.txt"),
+        [0xe5, 0xf8, 0xe6],
+    )?;
+    let mut socket = server.socket()?;
+    socket.write_all(b"GET /legacy.txt HTTP/1.1\r\nHost: one.test\r\nConnection: close\r\n\r\n")?;
+    let mut bytes = Vec::new();
+    socket.read_to_end(&mut bytes)?;
+    let boundary = bytes
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .ok_or("missing header end")?
+        + 4;
+    assert_eq!(&bytes[boundary..], &[0xe5, 0xf8, 0xe6]);
     Ok(())
 }
 
@@ -486,6 +518,170 @@ fn configured_target_and_header_limits_are_enforced() -> Result {
 }
 
 #[test]
+fn source_guards_use_socket_peers_and_compose_without_fallthrough() -> Result {
+    let server = Server::new(false, "")?;
+    let site_marker = "well_known = [\"/.well-known/acme-challenge/\"]";
+    for (policy, expected) in [
+        ("allow = [\"127.0.0.0/8\"]", 200),
+        ("allow = []", 403),
+        ("allow = [\"10.0.0.0/8\"]", 403),
+        ("allow = [\"127.0.0.0/8\"]\ndeny = [\"127.0.0.1/32\"]", 403),
+    ] {
+        let text = server.text.replace(
+            site_marker,
+            &format!("{site_marker}\n[sites.access]\n{policy}"),
+        );
+        fs::write(&server.config, text)?;
+        assert!(server.reload()?);
+        status(
+            &server.request(
+                "GET",
+                "/data.txt",
+                "Forwarded: for=10.0.0.1\r\nX-Forwarded-For: 10.0.0.1\r\nX-Real-IP: 10.0.0.1\r\n",
+            )?,
+            expected,
+        );
+    }
+    let text = server.text.replacen(
+        "[sites.routes.handler]",
+        "[sites.routes.access]\nallow = []\n[sites.routes.handler]",
+        1,
+    );
+    fs::write(&server.config, text)?;
+    assert!(server.reload()?);
+    status(&server.request("GET", "/data.txt", "")?, 403);
+    Ok(())
+}
+
+#[test]
+fn ipv6_listeners_are_explicitly_separate_from_ipv4() -> Result {
+    let server = Server::new_bind(false, "", "[::]:0")?;
+    status(&server.request("GET", "/data.txt", "")?, 200);
+    let ipv4 = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, server.address.port()))?;
+    drop(ipv4);
+    Ok(())
+}
+
+#[test]
+fn special_files_and_racing_replacements_never_expose_outside_data() -> Result {
+    let server = Server::new(false, "")?;
+    use rustix::fs::{CWD, FileType, Mode, makedev, mknodat};
+    let fifo = server.scratch.path().join("public/pipe");
+    mknodat(
+        CWD,
+        &fifo,
+        FileType::Fifo,
+        Mode::RUSR | Mode::WUSR,
+        makedev(0, 0),
+    )?;
+    let before = Instant::now();
+    status(&server.request("GET", "/pipe", "")?, 403);
+    assert!(before.elapsed() < Duration::from_secs(2));
+    fs::create_dir(server.scratch.path().join("public/empty"))?;
+    status(&server.request("GET", "/empty/", "")?, 403);
+    let raced = server.scratch.path().join("public/raced.txt");
+    fs::write(&raced, "inside document root")?;
+    let outside = server.scratch.path().join("private.txt");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stop.clone();
+    let thread = std::thread::spawn(move || {
+        let replacement = raced.with_extension("replacement");
+        while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = fs::remove_file(&replacement);
+            if std::os::unix::fs::symlink(&outside, &replacement).is_ok() {
+                let _ = fs::rename(&replacement, &raced);
+            }
+            let _ = fs::remove_file(&replacement);
+            let _ = fs::write(&replacement, "inside document root");
+            let _ = fs::rename(&replacement, &raced);
+        }
+    });
+    let result = (|| -> Result {
+        for _ in 0..100 {
+            let response = server.request("GET", "/raced.txt", "")?;
+            if body(&response).contains("outside document root") {
+                return Err("outside file exposed".into());
+            }
+            if !response.starts_with("HTTP/1.1 200 ") && !response.starts_with("HTTP/1.1 403 ") {
+                return Err("unexpected race response".into());
+            }
+        }
+        Ok(())
+    })();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    thread.join().map_err(|_| "replacement worker panicked")?;
+    result
+}
+
+#[test]
+fn slow_readers_release_budgets_without_buffering_whole_files() -> Result {
+    let server = Server::new(
+        false,
+        "connections = 8\nper_peer_connections = 8\nhandshakes = 8\nactive_requests = 4\nper_peer_requests = 4\nhttp2_streams_per_connection = 4\nbuffered_bytes = 4194304",
+    )?;
+    let file = fs::File::create(server.scratch.path().join("public/large.bin"))?;
+    file.set_len(512 * 1024 * 1024)?;
+    let proc = PathBuf::from(format!("/proc/{}", server.child.id()));
+    let rss = || -> Result<u64> {
+        let status = fs::read_to_string(proc.join("status"))?;
+        let value = status
+            .lines()
+            .find(|line| line.starts_with("VmRSS:"))
+            .and_then(|line| line.split_whitespace().nth(1))
+            .ok_or("missing RSS")?;
+        Ok(value.parse::<u64>()? * 1024)
+    };
+    let before_rss = rss()?;
+    let before_fds = fs::read_dir(proc.join("fd"))?.count();
+    let mut peak_rss = before_rss;
+    for _ in 0..2 {
+        let mut sockets = Vec::new();
+        for _ in 0..8 {
+            let mut socket = server.socket()?;
+            socket2::SockRef::from(&socket).set_recv_buffer_size(1024)?;
+            let _ = socket.write_all(
+                b"GET /large.bin HTTP/1.1\r\nHost: one.test\r\nConnection: close\r\n\r\n",
+            );
+            sockets.push(socket);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut observed_active = false;
+        loop {
+            let status = zubio::server::control(&server.config, false)?;
+            let active = status["active_requests"]
+                .as_u64()
+                .ok_or("missing active counter")?;
+            observed_active |= active > 0;
+            assert!(active <= 4);
+            assert!(status["connections"].as_u64().unwrap_or(u64::MAX) <= 8);
+            assert!(
+                status["buffer_reserved_bytes"].as_u64().unwrap_or(u64::MAX) <= 4 * 1024 * 1024
+            );
+            peak_rss = peak_rss.max(rss()?);
+            if observed_active && active == 0 && status["connections"] == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "slow readers retained resources past progress deadline"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        drop(sockets);
+    }
+    // A scenario-specific regression ceiling, not a production RSS budget.
+    assert!(
+        peak_rss <= before_rss + 64 * 1024 * 1024,
+        "large responses were buffered or allocations grew unexpectedly"
+    );
+    assert!(fs::read_dir(proc.join("fd"))?.count() <= before_fds + 4);
+    eprintln!(
+        "slow-reader scenario: baseline RSS={before_rss}, peak RSS={peak_rss}; 4 MiB reservation budget; 512 MiB files"
+    );
+    Ok(())
+}
+
+#[test]
 fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
     let server = Server::new(true, "")?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -581,6 +777,48 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
         send.send_data(bytes::Bytes::from_static(b"body"), true)?;
         assert_eq!(response.await?.status(), 200);
         task.abort();
+        let status_before = zubio::server::control(&server.config, false)?;
+        assert!(status_before["tls_expiry_unix"].is_i64());
+        assert_eq!(status_before["tls_expiring_within_30_days"], true);
+        let mut abusive = connector
+            .connect(
+                ServerName::try_from("one.test")?,
+                tokio::net::TcpStream::connect(server.address).await?,
+            )
+            .await?;
+        let mut frames = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        frames.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 0, 0]); // SETTINGS
+        frames.extend_from_slice(&[0, 0, 13, 1, 1, 0, 0, 0, 1]); // unfinished HEADERS
+        frames.extend_from_slice(b"\x82\x87\x84\x01\x08one.test"); // valid pseudo-headers; no END_HEADERS
+        for _ in 0..8 {
+            frames.extend_from_slice(&[0, 0, 0, 9, 0, 0, 0, 0, 1]);
+        }
+        abusive.write_all(&frames).await?;
+        let mut bytes = Vec::new();
+        // The library's continuation budget must disconnect without dispatching.
+        let result =
+            tokio::time::timeout(Duration::from_secs(5), abusive.read_to_end(&mut bytes)).await?;
+        if let Err(error) = result {
+            assert!(matches!(
+                error.kind(),
+                std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+            ));
+        }
+        let status_after = zubio::server::control(&server.config, false)?;
+        assert_eq!(status_after["requests"], status_before["requests"]);
+        // An invalid certificate candidate cannot replace the active TLS config.
+        let certificate = server.scratch.path().join("tls.pem");
+        let original = fs::read(&certificate)?;
+        fs::write(&certificate, "invalid certificate candidate")?;
+        assert!(!server.reload()?);
+        let _still_valid = connector
+            .connect(
+                ServerName::try_from("one.test")?,
+                tokio::net::TcpStream::connect(server.address).await?,
+            )
+            .await?;
+        fs::write(&certificate, original)?;
+        assert!(server.reload()?);
         Ok::<(), Box<dyn std::error::Error>>(())
     })
 }
