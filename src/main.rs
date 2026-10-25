@@ -18,7 +18,7 @@ use zubio::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "Zubio configuration validation and read-only migration inspection"
+    about = "Zubio web server and conservative configuration migration"
 )]
 struct Cli {
     #[command(subcommand)]

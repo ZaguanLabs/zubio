@@ -332,6 +332,34 @@ fn static_files_validators_ranges_and_protected_paths() -> Result {
         .ok_or("missing header end")?
         + 4;
     assert_eq!(&bytes[boundary..], &[0xe5, 0xf8, 0xe6]);
+    let path = server.scratch.path().join("public/data.txt");
+    let second = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        .saturating_sub(120);
+    let modified = std::time::UNIX_EPOCH + Duration::from_secs(second);
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_times(fs::FileTimes::new().set_modified(modified + Duration::from_nanos(1)))?;
+    let old = server.request("GET", "/data.txt", "")?;
+    let date = header(&old, "last-modified").ok_or("missing old validator")?;
+    fs::write(&path, "abcdefghij")?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_times(fs::FileTimes::new().set_modified(modified + Duration::from_nanos(2)))?;
+    let response = server.request(
+        "GET",
+        "/data.txt",
+        &format!("Range: bytes=2-5\r\nIf-Range: {date}\r\n"),
+    )?;
+    status(&response, 200);
+    assert_eq!(
+        body(&response),
+        "abcdefghij",
+        "weak dates must not combine bytes from two versions"
+    );
     Ok(())
 }
 

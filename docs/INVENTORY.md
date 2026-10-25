@@ -56,6 +56,15 @@ For each actual site record:
 - Native candidate or explicit whole-site Apache fallback; unresolved blockers.
 - Verification cases, authorized disposable mutation fixtures and rollback route.
 
+CoreX listener inspection matches three pathname listener entries to the three
+running service PIDs. One path is a verified socket (0660, with no group/other
+writable ancestors); two fail lookup in both the host and corresponding
+process-root view. Keep those as unresolved findings, not usable endpoints.
+Exact paths/PIDs/ownership and service metadata remain private. No socket was
+removed, rebound or connected to during this inspection. Source checkout and
+persistence/connection-state review are still pending. PHP-FPM reports version
+8.2.35; this alone does not establish which site/pool is qualified.
+
 CoreX: verify deployed source/build, actual TCP/socket endpoints (the example
 `/run/corex/corex.sock` is not evidence), persistence and connection-state behavior,
 idle/request limits, socket/directory ownership, service isolation and restart/

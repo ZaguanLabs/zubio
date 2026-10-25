@@ -1,0 +1,722 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
+use std::{
+    io,
+    net::TcpListener,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    task::JoinSet,
+};
+use tokio_util::sync::CancellationToken;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+trait Socket: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Socket for T {}
+enum Listener {
+    Tcp(tokio::net::TcpListener),
+    Unix(tokio::net::UnixListener),
+}
+impl Listener {
+    async fn accept(&self) -> io::Result<Box<dyn Socket>> {
+        match self {
+            Self::Tcp(listener) => Ok(Box::new(listener.accept().await?.0)),
+            Self::Unix(listener) => Ok(Box::new(listener.accept().await?.0)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Record {
+    uri: String,
+    headers: http::HeaderMap,
+    body: Bytes,
+}
+struct Backend {
+    endpoint: String,
+    accepted: Arc<AtomicU64>,
+    requests: Arc<Mutex<Vec<Record>>>,
+    release_stream: CancellationToken,
+    stop: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Backend {
+    fn raw(unix: bool, scratch: &common::Scratch, response: Vec<u8>) -> Result<Self> {
+        let (listener, endpoint) = Self::bind(unix, scratch)?;
+        let accepted = Arc::new(AtomicU64::new(0));
+        let count = accepted.clone();
+        let stop = CancellationToken::new();
+        let token = stop.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = connections.join_next(), if !connections.is_empty() => {},
+                    accepted = listener.accept() => {
+                        let Ok(mut socket) = accepted else { break; };
+                        count.fetch_add(1, Ordering::Relaxed);
+                        let response = response.clone();
+                        connections.spawn(async move {
+                            let head = async {
+                                let mut head = Vec::new();
+                                let mut buffer = [0; 1024];
+                                while head.len() <= 65536 {
+                                    let n = socket.read(&mut buffer).await?;
+                                    if n == 0 { return Err(io::Error::other("request ended")); }
+                                    head.extend_from_slice(&buffer[..n]);
+                                    if head.windows(4).any(|p| p == b"\r\n\r\n") { return Ok(()); }
+                                }
+                                Err(io::Error::other("fixture request exceeded limit"))
+                            };
+                            if !matches!(tokio::time::timeout(Duration::from_secs(2), head).await, Ok(Ok(()))) { return; }
+                            let _ = socket.write_all(&response).await;
+                            let _ = socket.shutdown().await;
+                        });
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            endpoint,
+            accepted,
+            requests: Arc::new(Mutex::new(Vec::new())),
+            release_stream: CancellationToken::new(),
+            stop,
+            task,
+        })
+    }
+    fn bind(unix: bool, scratch: &common::Scratch) -> Result<(Listener, String)> {
+        let pair = if unix {
+            let path = scratch.path().join("backend.sock");
+            (
+                Listener::Unix(tokio::net::UnixListener::bind(&path)?),
+                format!("transport = \"unix\"\npath = {path:?}"),
+            )
+        } else {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            listener.set_nonblocking(true)?;
+            let endpoint = format!(
+                "transport = \"tcp\"\naddress = {:?}",
+                listener.local_addr()?.to_string()
+            );
+            (
+                Listener::Tcp(tokio::net::TcpListener::from_std(listener)?),
+                endpoint,
+            )
+        };
+        Ok(pair)
+    }
+    fn start(unix: bool, scratch: &common::Scratch) -> Result<Self> {
+        let (listener, endpoint) = Self::bind(unix, scratch)?;
+        let accepted = Arc::new(AtomicU64::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = CancellationToken::new();
+        let token = stop.clone();
+        let count = accepted.clone();
+        let records = requests.clone();
+        let release_stream = CancellationToken::new();
+        let release = release_stream.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = connections.join_next(), if !connections.is_empty() => {},
+                    accepted = listener.accept() => {
+                        let Ok(socket) = accepted else { break; };
+                        count.fetch_add(1, Ordering::Relaxed);
+                        let records = records.clone();
+                        let release = release.clone();
+                        connections.spawn(async move {
+                            let service = hyper::service::service_fn(move |request: http::Request<hyper::body::Incoming>| {
+                                let records = records.clone();
+                                let release = release.clone();
+                                async move {
+                                    let (head, body) = request.into_parts();
+                                    if head.uri.path() == "/reject" {
+                                        let mut response = http::Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync());
+                                        *response.status_mut() = http::StatusCode::PAYLOAD_TOO_LARGE;
+                                        return Ok::<_, hyper::Error>(response);
+                                    }
+                                    let body = body.collect().await?.to_bytes();
+                                    let streaming = head.uri.path() == "/stream";
+                                    records.lock().unwrap_or_else(|p| p.into_inner()).push(Record { uri: head.uri.to_string(), headers: head.headers, body: body.clone() });
+                                    let output: http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error> = if streaming {
+                                        http_body_util::StreamBody::new(futures_util::stream::unfold((0, release), |(step, release)| async move {
+                                            match step {
+                                                0 => Some((Ok(http_body::Frame::data(Bytes::from_static(b"data: first\n\n"))), (1, release))),
+                                                1 => { release.cancelled().await; Some((Ok(http_body::Frame::data(Bytes::from_static(b"data: second\n\n"))), (2, release))) }
+                                                _ => None,
+                                            }
+                                        })).boxed_unsync()
+                                    } else { Full::new(if body.is_empty() { Bytes::from_static(b"backend response") } else { body }).map_err(|never| match never {}).boxed_unsync() };
+                                    let mut response = http::Response::new(output);
+                                    if streaming { response.headers_mut().insert("content-type", http::HeaderValue::from_static("text/event-stream")); }
+                                    response.headers_mut().append("set-cookie", http::HeaderValue::from_static("one=1; HttpOnly"));
+                                    response.headers_mut().append("set-cookie", http::HeaderValue::from_static("two=2; Secure"));
+                                    response.headers_mut().insert("connection", http::HeaderValue::from_static("x-hop"));
+                                    response.headers_mut().insert("x-hop", http::HeaderValue::from_static("remove-this"));
+                                    Ok::<_, hyper::Error>(response)
+                                }
+                            });
+                            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), service).await;
+                        });
+                    }
+                }
+            }
+            connections.abort_all();
+        });
+        Ok(Self {
+            endpoint,
+            accepted,
+            requests,
+            release_stream,
+            stop,
+            task,
+        })
+    }
+}
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.stop.cancel();
+        self.task.abort();
+    }
+}
+
+struct Server {
+    child: Child,
+    config: PathBuf,
+    address: std::net::SocketAddr,
+}
+impl Server {
+    fn start(scratch: &common::Scratch, endpoint: &str, extra_pool: &str) -> Result<Self> {
+        Self::start_protocol(scratch, endpoint, extra_pool, false)
+    }
+    fn start_protocol(
+        scratch: &common::Scratch,
+        endpoint: &str,
+        extra_pool: &str,
+        tls: bool,
+    ) -> Result<Self> {
+        let mut tls_config = String::new();
+        if tls {
+            let status = Command::new("openssl")
+                .args([
+                    "req",
+                    "-x509",
+                    "-newkey",
+                    "ec",
+                    "-pkeyopt",
+                    "ec_paramgen_curve:P-256",
+                    "-nodes",
+                    "-days",
+                    "1",
+                    "-subj",
+                    "/CN=public.test",
+                    "-addext",
+                    "subjectAltName=DNS:public.test",
+                    "-addext",
+                    "basicConstraints=critical,CA:FALSE",
+                    "-keyout",
+                ])
+                .arg(scratch.path().join("tls.key"))
+                .arg("-out")
+                .arg(scratch.path().join("tls.pem"))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            assert!(status.success());
+            tls_config = format!(
+                "[sites.tls]\ncertificate = {:?}\nkey = {:?}\n",
+                scratch.path().join("tls.pem"),
+                scratch.path().join("tls.key")
+            );
+        }
+        let reservation = TcpListener::bind("127.0.0.1:0")?;
+        let address = reservation.local_addr()?;
+        let config = scratch.write(
+            "zubio.toml",
+            &format!(
+                r#"schema_version = 1
+[runtime]
+directory = {directory:?}
+[limits]
+progress_timeout_seconds = 2
+header_timeout_seconds = 2
+shutdown_timeout_seconds = 2
+[[listeners]]
+name = "test"
+address = "{address}"
+https = {tls}
+[[upstreams]]
+name = "backend"
+protocol = "http"
+authority = "application.internal"
+[upstreams.endpoint]
+{endpoint}
+[upstreams.pool]
+{extra_pool}
+[[sites]]
+names = ["public.test"]
+public_origin = "{scheme}://public.test"
+{tls_config}
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "backend"
+"#,
+                directory = scratch.path(),
+                scheme = if tls { "https" } else { "http" }
+            ),
+        )?;
+        drop(reservation);
+        let child = Command::new(env!("CARGO_BIN_EXE_zubio"))
+            .arg("run")
+            .arg("--config")
+            .arg(&config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut server = Self {
+            child,
+            config,
+            address,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some(status) = server.child.try_wait()? {
+                return Err(format!("proxy startup exited: {status}").into());
+            }
+            if zubio::server::control(&server.config, false).is_ok() {
+                return Ok(server);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Err("proxy startup timed out".into())
+    }
+    async fn raw(&self, bytes: &[u8]) -> Result<String> {
+        let mut socket = tokio::net::TcpStream::connect(self.address).await?;
+        socket.write_all(bytes).await?;
+        let mut output = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut output)).await??;
+        Ok(String::from_utf8(output)?)
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_and_unix_share_framing_forwarding_and_pool_reuse() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        for _ in 0..3 {
+            let response = server.raw(b"GET /a/../data%20file?original=%25 HTTP/1.1\r\nHost: public.test\r\nConnection: close, X-Forwarded-For, X-Hop\r\nX-Forwarded-For: 203.0.113.5\r\nForwarded: for=203.0.113.5;proto=https\r\nX-Real-IP: 203.0.113.5\r\nX-Hop: secret\r\n\r\n").await?;
+            assert!(
+                response.starts_with("HTTP/1.1 200 "),
+                "unexpected response: {response:?}"
+            );
+            assert!(response.ends_with("backend response"));
+            assert_eq!(
+                response.to_ascii_lowercase().matches("set-cookie:").count(),
+                2
+            );
+            assert!(!response.to_ascii_lowercase().contains("x-hop:"));
+        }
+        assert_eq!(
+            backend.accepted.load(Ordering::Relaxed),
+            1,
+            "transport Unix={unix} did not reuse its connection"
+        );
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 3);
+        for record in records.iter() {
+            assert_eq!(record.uri, "/data%20file?original=%25");
+            assert_eq!(record.headers["host"], "application.internal");
+            assert_eq!(record.headers["x-forwarded-for"], "127.0.0.1");
+            assert_eq!(record.headers["x-forwarded-proto"], "http");
+            assert_eq!(record.headers["x-forwarded-host"], "public.test");
+            assert!(!record.headers.contains_key("x-hop"));
+            assert!(!record.headers.contains_key("x-real-ip"));
+            assert!(record.body.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uploads_and_early_backend_rejections_are_duplex_on_both_transports() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let response = server.raw(b"POST /echo HTTP/1.1\r\nHost: public.test\r\nContent-Length: 15\r\nConnection: close\r\n\r\nstreamed upload").await?;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        assert!(response.ends_with("streamed upload"));
+        let response = server.raw(b"POST /echo HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\npart\r\n3\r\ntwo\r\n0\r\n\r\n").await?;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        assert!(response.ends_with("parttwo"));
+        let mut socket = tokio::net::TcpStream::connect(server.address).await?;
+        socket.write_all(b"POST /reject HTTP/1.1\r\nHost: public.test\r\nContent-Length: 1000000\r\n\r\npartial upload").await?;
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(1), socket.read_to_string(&mut response))
+            .await??;
+        assert!(
+            response.starts_with("HTTP/1.1 413 "),
+            "early response lost: {response:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incremental_responses_arrive_before_backend_completion() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let mut socket = tokio::net::TcpStream::connect(server.address).await?;
+        socket
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut first = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let mut buffer = [0; 1024];
+            loop {
+                let n = socket.read(&mut buffer).await?;
+                if n == 0 {
+                    return Err(io::Error::other("stream ended before first event"));
+                }
+                first.extend_from_slice(&buffer[..n]);
+                if first.windows(11).any(|part| part == b"data: first") {
+                    return Ok(());
+                }
+                if first.len() > 65536 {
+                    return Err(io::Error::other("unexpected stream size"));
+                }
+            }
+        })
+        .await??;
+        assert!(!backend.release_stream.is_cancelled());
+        assert!(String::from_utf8(first)?.contains("text/event-stream"));
+        backend.release_stream.cancel();
+        let mut tail = String::new();
+        tokio::time::timeout(Duration::from_secs(2), socket.read_to_string(&mut tail)).await??;
+        assert!(tail.contains("data: second"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+            scratch.path().join("tls.pem"),
+        )?)?)?;
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let socket = connector
+            .connect(
+                ServerName::try_from("public.test")?,
+                tokio::net::TcpStream::connect(server.address).await?,
+            )
+            .await?;
+        let (mut client, connection) = h2::client::handshake(socket).await?;
+        let task = tokio::spawn(connection);
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("https://public.test/echo")
+            .body(())?;
+        let (response, mut upload) = client.send_request(request, false)?;
+        upload.send_data(Bytes::from_static(b"HTTP2 upload"), true)?;
+        let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers().get_all("set-cookie").iter().count(), 2);
+        assert!(!response.headers().contains_key("connection"));
+        let mut body = response.into_body();
+        let mut bytes = Vec::new();
+        while let Some(data) = body.data().await {
+            let data = data?;
+            body.flow_control().release_capacity(data.len())?;
+            bytes.extend_from_slice(&data);
+        }
+        assert_eq!(bytes, b"HTTP2 upload");
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].headers["x-forwarded-proto"], "https");
+        assert_eq!(records[0].body, b"HTTP2 upload".as_slice());
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_backend_framing_is_rejected_before_frontend_commitment() -> Result {
+    let bad = [
+        "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: chunked\r\nContent-Length: 0\r\n",
+        "Content-Length: 0\r\nContent-Length: 0\r\n",
+        "Transfer-Encoding: gzip, chunked\r\n",
+        "Transfer-Encoding: identity\r\n",
+        "Content-Length : 0\r\n",
+        "X-Fold: first\r\n second\r\nContent-Length: 0\r\n",
+    ];
+    for unix in [false, true] {
+        for fields in bad {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::raw(
+                unix,
+                &scratch,
+                format!("HTTP/1.1 200 OK\r\n{fields}\r\n0\r\n\r\n").into_bytes(),
+            )?;
+            let server = Server::start(&scratch, &backend.endpoint, "")?;
+            let response = server
+                .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                .await?;
+            assert!(
+                response.starts_with("HTTP/1.1 502 "),
+                "accepted malformed backend headers: {fields:?}: {response:?}"
+            );
+            assert_eq!(
+                backend.accepted.load(Ordering::Relaxed),
+                1,
+                "request was replayed"
+            );
+        }
+        for response in [
+            "HTTP/1.1 103 Early Hints\r\nContent-Length: 0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            format!("{}HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 102 Processing\r\n\r\n".repeat(9)),
+        ] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::raw(unix, &scratch, response.into_bytes())?;
+            let server = Server::start(&scratch, &backend.endpoint, "")?;
+            let response = server.raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").await?;
+            assert!(response.starts_with("HTTP/1.1 502 "));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incomplete_backend_bodies_terminate_without_appending_an_error_or_retrying() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::raw(
+            unix,
+            &scratch,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort".to_vec(),
+        )?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let response = server
+            .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(response.starts_with("HTTP/1.1 200 ") || response.starts_with("HTTP/1.1 502 "));
+        assert_eq!(response.matches("HTTP/1.1 ").count(), 1);
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_expiry_and_disabled_reuse_release_real_socket_reservations() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let mut server = Server::start(&scratch, &backend.endpoint, "idle_timeout_seconds = 1")?;
+        let response = server
+            .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if zubio::server::control(&server.config, false)?["upstream_connections"] == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "idle socket reservation leaked");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let response = server
+            .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 2);
+        rustix::process::kill_process(
+            rustix::process::Pid::from_child(&server.child),
+            rustix::process::Signal::TERM,
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = server.child.try_wait()? {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if unix {
+            use std::os::unix::fs::FileTypeExt;
+            assert!(
+                std::fs::metadata(scratch.path().join("backend.sock"))?
+                    .file_type()
+                    .is_socket()
+            );
+        }
+    }
+    for policy in ["reuse = false\nidle_connections = 0", "max_requests = 1"] {
+        for unix in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server = Server::start(&scratch, &backend.endpoint, policy)?;
+            for _ in 0..3 {
+                assert!(
+                    server
+                        .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                        .await?
+                        .starts_with("HTTP/1.1 200 ")
+                );
+            }
+            assert_eq!(backend.accepted.load(Ordering::Relaxed), 3);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(
+            &scratch,
+            &backend.endpoint,
+            "connections = 1\nidle_connections = 1\nwaiting_requests = 1",
+        )?;
+        let mut first = tokio::net::TcpStream::connect(server.address).await?;
+        first
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut buffer = [0; 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(1), first.read(&mut buffer)).await??;
+        let mut waiting = tokio::net::TcpStream::connect(server.address).await?;
+        waiting
+            .write_all(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["active_requests"] != 2 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let rejected = server
+            .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(rejected.starts_with("HTTP/1.1 503 "));
+        backend.release_stream.cancel();
+        let mut first_tail = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            first.read_to_string(&mut first_tail),
+        )
+        .await??;
+        let mut response = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            waiting.read_to_string(&mut response),
+        )
+        .await??;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bodyless_statuses_and_head_metadata_keep_correct_framing() -> Result {
+    for unix in [false, true] {
+        for (method, wire, status) in [
+            ("GET", "HTTP/1.1 204 No Content\r\n\r\n", 204),
+            (
+                "GET",
+                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                502,
+            ),
+            (
+                "GET",
+                "HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n",
+                205,
+            ),
+            (
+                "GET",
+                "HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                205,
+            ),
+            (
+                "GET",
+                "HTTP/1.1 205 Reset Content\r\nContent-Length: 1\r\n\r\nX",
+                502,
+            ),
+            ("HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n", 200),
+            (
+                "GET",
+                "HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n",
+                304,
+            ),
+        ] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::raw(unix, &scratch, wire.as_bytes().to_vec())?;
+            let server = Server::start(&scratch, &backend.endpoint, "")?;
+            let response = server
+                .raw(
+                    format!(
+                        "{method} / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "wrong bodyless framing: {response:?}"
+            );
+            assert!(response.ends_with("\r\n\r\n"));
+            if method == "HEAD" || status == 304 {
+                assert!(
+                    response
+                        .to_ascii_lowercase()
+                        .contains("content-length: 12\r\n")
+                );
+            }
+        }
+    }
+    Ok(())
+}

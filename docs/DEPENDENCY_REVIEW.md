@@ -119,6 +119,31 @@ The resulting 164-package lockfile passes cargo-audit with zero vulnerabilities/
 informational warnings and cargo-deny's four categories, with the same reviewed
 duplicate warnings and no advisory ignores (RustSec revision above).
 
+HTTP proxy integration adds **Hyper 1.12.0** (`client`/`http1`, defaults
+disabled), **hyper-util 0.1.21** (`tokio` only), **http-body 1.1.0** and
+**http-body-util 0.1.5**. Hyper's client response path retains all raw framing
+fields in the public HeaderMap; targeted `proto/h1/role.rs` client-path review
+and TCP/Unix malformed-response tests verify rejection before frontend commit.
+This differs from its server request path described in the protocol decision.
+Permissive response whitespace/folding/invalid-field settings are explicitly
+disabled. The public informational callback enforces a finite count.
+
+Hyper performs framing, HEAD/bodyless handling, chunk parsing and low-level
+HTTP/1 exchanges. Zubio uses low-level send_request once and owns the bounded
+pool/limits; no high-level retrying client is selected. hyper-util adapts IO only.
+http-body's safe polling contract/boxed bodies unify file/upstream streaming;
+truncation and cancellation tests exercise error propagation. New small
+transitives are want/try-lock; no additional native crypto/build provider is
+introduced. Hyper's server/http1 feature is enabled **only for development
+fixtures**, not for public ingress. Its request-framing leniency cannot bypass
+the Actix ingress policy.
+
+The proxy lockfile resolves 170 packages. cargo-audit 0.22.2 reports no known
+vulnerabilities or informational warnings at RustSec revision
+`21d909e4c8bd4e14c7aea58bf980c881a0053ab1`; cargo-deny 0.20.2 passes advisory,
+ban, license and source checks with the previously reviewed duplicate-version
+warnings. These observations apply to this lockfile, not future updates.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

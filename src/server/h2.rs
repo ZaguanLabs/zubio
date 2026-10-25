@@ -3,8 +3,10 @@ use std::{io, net::IpAddr, sync::Arc};
 use bytes::Bytes;
 use futures_util::future::poll_fn;
 use http::{Response, StatusCode, header};
+use http_body::Body;
+use http_body_util::BodyExt;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite},
+    io::{AsyncRead, AsyncWrite},
     task::JoinSet,
 };
 
@@ -93,88 +95,156 @@ async fn stream(
             .send_informational(head)
             .map_err(io::Error::other)?;
     }
+    if context.is_proxy() {
+        let length = context
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+            .or_else(|| body.is_end_stream().then_some(0));
+        let (sender, upload) = super::proxy::Upload::channel(length);
+        let committed = context.lease.committed.clone();
+        let outcome = {
+            let output = async {
+                let representation = context
+                    .representation(Some(upload))
+                    .await
+                    .unwrap_or_else(empty);
+                send_response(&mut context, &mut response, &state, representation).await
+            };
+            let input = read_payload(&mut body, &state, Some(sender));
+            tokio::pin!(output);
+            tokio::pin!(input);
+            tokio::select! {
+                result = &mut input => match result {
+                    Ok(_) => Ok(output.await),
+                    Err(status) => Err(status),
+                },
+                result = &mut output => Ok(result),
+            }
+        };
+        match outcome {
+            Ok(result) => result?,
+            Err(status) => {
+                if committed.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(failure("request body failed after response commitment"));
+                }
+                send_response(&mut context, &mut response, &state, empty(status)).await?;
+            }
+        }
+    } else {
+        let representation = match read_payload(&mut body, &state, None).await {
+            Ok(_) => context.representation(None).await.unwrap_or_else(empty),
+            Err(status) => empty(status),
+        };
+        send_response(&mut context, &mut response, &state, representation).await?;
+    }
+    context.lease.complete = true;
+    Ok(())
+}
+
+async fn read_payload(
+    body: &mut ::h2::RecvStream,
+    state: &State,
+    sender: Option<tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>>,
+) -> Result<bool, StatusCode> {
     let mut total = 0u64;
-    let mut failure_status = None;
+    let mut progress = tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
     loop {
-        match tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.data())
-            .await
-        {
+        match tokio::time::timeout_at(progress, body.data()).await {
             Ok(Some(Ok(data))) => {
+                if data.is_empty() {
+                    continue;
+                }
                 total = total
                     .checked_add(data.len() as u64)
-                    .ok_or_else(|| failure("body length overflow"))?;
+                    .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
                 if total > state.limits.body_bytes {
-                    failure_status = Some(StatusCode::PAYLOAD_TOO_LARGE);
-                    break;
+                    return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                let count = data.len();
+                if let Some(sender) = &sender
+                    && tokio::time::timeout_at(progress, sender.send(Ok(data)))
+                        .await
+                        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+                        .is_err()
+                {
+                    return Ok(false);
                 }
                 body.flow_control()
-                    .release_capacity(data.len())
-                    .map_err(io::Error::other)?;
+                    .release_capacity(count)
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                progress =
+                    tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
             }
             Ok(None) => break,
-            Ok(Some(Err(_))) => {
-                failure_status = Some(StatusCode::BAD_REQUEST);
-                break;
-            }
-            Err(_) => {
-                failure_status = Some(StatusCode::REQUEST_TIMEOUT);
-                break;
-            }
+            Ok(Some(Err(_))) => return Err(StatusCode::BAD_REQUEST),
+            Err(_) => return Err(StatusCode::REQUEST_TIMEOUT),
         }
     }
-    if failure_status.is_none() {
-        // The protocol layer checks framing, but trailers never override policy.
-        match tokio::time::timeout(
+    match tokio::time::timeout_at(progress, body.trailers()).await {
+        Ok(Ok(Some(trailers))) if trailers.len() > state.limits.header_count as usize => {
+            Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
+        }
+        Ok(Ok(_)) => Ok(true),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn send_response(
+    context: &mut RequestContext,
+    response: &mut ::h2::server::SendResponse<Bytes>,
+    state: &State,
+    mut representation: crate::static_files::Representation,
+) -> io::Result<()> {
+    let payload = std::mem::replace(
+        &mut representation.payload,
+        crate::streaming::Payload::Empty,
+    );
+    let mut body = match payload
+        .prepare(
+            state.limits.stream_buffer_bytes as usize,
             seconds(state.limits.progress_timeout_seconds),
-            body.trailers(),
         )
         .await
-        {
-            Ok(Ok(Some(trailers))) if trailers.len() > state.limits.header_count as usize => {
-                failure_status = Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
-            }
-            Ok(Ok(_)) => {}
-            _ => failure_status = Some(StatusCode::BAD_REQUEST),
+    {
+        Ok(body) => body,
+        Err(_) => {
+            representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
+            crate::streaming::empty()
         }
-    }
-    let representation = if let Some(status) = failure_status {
-        empty(status)
-    } else {
-        context.representation().await.unwrap_or_else(empty)
     };
     context.lease.status = representation.status.as_u16();
     let mut head = Response::new(());
     *head.status_mut() = representation.status;
     *head.headers_mut() = representation.headers;
-    head.headers_mut().insert(
-        header::DATE,
+    head.headers_mut().entry(header::DATE).or_insert(
         http::HeaderValue::from_str(&httpdate::fmt_http_date(std::time::SystemTime::now()))
             .map_err(io::Error::other)?,
     );
-    let no_body = representation.file.is_none() || representation.length == 0;
+    let no_body = body.is_end_stream();
+    context
+        .lease
+        .committed
+        .store(true, std::sync::atomic::Ordering::Release);
     let mut send = response
         .send_response(head, no_body)
         .map_err(io::Error::other)?;
-    if let Some(file) = representation.file.filter(|_| !no_body) {
-        let mut file = tokio::fs::File::from_std(file);
-        file.seek(io::SeekFrom::Start(representation.offset))
-            .await?;
-        let mut remaining = representation.length;
-        let mut buffer = vec![0; state.limits.stream_buffer_bytes as usize];
-        while remaining > 0 {
-            let count = buffer
-                .len()
-                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-            let n = tokio::time::timeout(
-                seconds(state.limits.progress_timeout_seconds),
-                file.read(&mut buffer[..count]),
-            )
-            .await??;
-            if n == 0 {
-                send.send_reset(::h2::Reason::INTERNAL_ERROR);
-                return Err(failure("file shortened during response"));
-            }
-            let mut data = Bytes::copy_from_slice(&buffer[..n]);
+    if !no_body {
+        while let Some(frame) =
+            tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.frame())
+                .await?
+        {
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(error) => {
+                    send.send_reset(::h2::Reason::INTERNAL_ERROR);
+                    return Err(error);
+                }
+            };
+            let Ok(mut data) = frame.into_data() else {
+                continue;
+            };
             while !data.is_empty() {
                 send.reserve_capacity(data.len());
                 let capacity = tokio::time::timeout(
@@ -188,13 +258,13 @@ async fn stream(
                     continue;
                 }
                 let count = capacity.min(data.len());
-                remaining -= count as u64;
-                send.send_data(data.split_to(count), remaining == 0)
+                send.send_data(data.split_to(count), false)
                     .map_err(io::Error::other)?;
-                context.lease.bytes += count as u64;
+                context.lease.bytes = context.lease.bytes.saturating_add(count as u64);
             }
         }
+        send.send_data(Bytes::new(), true)
+            .map_err(io::Error::other)?;
     }
-    context.lease.complete = true;
     Ok(())
 }

@@ -21,8 +21,9 @@ handwritten second HTTP parser, modified Hyper fork or ported C parser is added.
 Use the maintained **h2 0.4.20** server API for HTTP/2, including its validated
 pseudo-headers, flow control, framing and reset limits. Its public
 `SendResponse::send_informational` API supports the required admission-before-100
-policy; Hyper 1.12 does not expose that server-side hook. Hyper remains a
-candidate for a later upstream client, subject to its response-framing review. Tokio,
+policy; Hyper 1.12 does not expose that server-side hook. Hyper 1.12 is used for the upstream HTTP/1 client: its separate response path
+retains framing headers, as verified by source inspection and malformed-response
+wire tests over both TCP and Unix sockets. No high-level retrying client is used. Tokio,
 tokio-rustls and the existing explicit Rustls/ring provider remain the transport
 and TLS integration. Both protocols dispatch to the same authority, path, route,
 handler, admission, body and logging policies. Header type conversion uses each

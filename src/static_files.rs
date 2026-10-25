@@ -2,7 +2,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs::File,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -16,6 +15,7 @@ use tokio::sync::Semaphore;
 use crate::{
     routing::{self, Target},
     source::ReadRoot,
+    streaming::Payload,
 };
 
 pub(crate) struct StaticFiles {
@@ -38,9 +38,8 @@ pub(crate) struct StaticRequest<'a> {
 pub(crate) struct Representation {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    pub file: Option<File>,
-    pub offset: u64,
-    pub length: u64,
+    pub payload: Payload,
+    pub close: bool,
 }
 
 impl StaticFiles {
@@ -122,9 +121,8 @@ impl StaticFiles {
             return Ok(Representation {
                 status: StatusCode::PERMANENT_REDIRECT,
                 headers,
-                file: None,
-                offset: 0,
-                length: 0,
+                payload: Payload::Empty,
+                close: false,
             });
         }
         if !metadata.is_file()
@@ -177,13 +175,12 @@ impl StaticFiles {
             return Ok(Representation {
                 status: condition,
                 headers: output,
-                file: None,
-                offset: 0,
-                length: 0,
+                payload: Payload::Empty,
+                close: false,
             });
         }
         let length = metadata.len();
-        let requested = if method == Method::GET && range_allowed(headers, &etag, modified, now) {
+        let requested = if method == Method::GET && range_allowed(headers, &etag) {
             let mut values = headers.get_all(header::RANGE).iter();
             match (values.next(), values.next()) {
                 (Some(value), None) => value
@@ -207,9 +204,8 @@ impl StaticFiles {
                 return Ok(Representation {
                     status: StatusCode::RANGE_NOT_SATISFIABLE,
                     headers: output,
-                    file: None,
-                    offset: 0,
-                    length: 0,
+                    payload: Payload::Empty,
+                    close: false,
                 });
             }
             ByteRange::Slice { start, end } => {
@@ -231,13 +227,16 @@ impl StaticFiles {
         Ok(Representation {
             status,
             headers: output,
-            file: if method == Method::HEAD {
-                None
+            close: false,
+            payload: if method == Method::HEAD {
+                Payload::Empty
             } else {
-                Some(file)
+                Payload::File {
+                    file,
+                    offset,
+                    length: count,
+                }
             },
-            offset,
-            length: count,
         })
     }
 
@@ -305,20 +304,15 @@ fn header_date(headers: &HeaderMap, name: http::header::HeaderName) -> Option<Sy
     httpdate::parse_http_date(headers.get(name)?.to_str().ok()?).ok()
 }
 
-fn range_allowed(headers: &HeaderMap, etag: &ETag, modified: SystemTime, now: SystemTime) -> bool {
+fn range_allowed(headers: &HeaderMap, etag: &ETag) -> bool {
     if !headers.contains_key(header::IF_RANGE) {
         return true;
     }
-    if let Some(date) = header_date(headers, header::IF_RANGE) {
-        // A date from the most recent minute is not a known strong validator.
-        return date == modified
-            && now
-                .duration_since(modified)
-                .is_ok_and(|age| age >= Duration::from_secs(60));
-    }
-    headers.typed_get::<IfRange>().is_some_and(|condition| {
-        !condition.is_modified(Some(etag), Some(&LastModified::from(modified)))
-    })
+    // Metadata has no same-second mutation history. Timestamp age alone cannot
+    // prove a strong origin validator, so date If-Range falls back to full 200.
+    headers
+        .typed_get::<IfRange>()
+        .is_some_and(|condition| !condition.is_modified(Some(etag), None))
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1,20 +1,24 @@
-use std::{io, net::IpAddr, sync::Arc};
+use std::{cell::RefCell, io, net::IpAddr, rc::Rc, sync::Arc};
 
 use actix_http::{
     ConnectionType, KeepAlive, ServiceConfig,
     body::BodySize,
-    h1::{Codec, Message, MessageType},
+    h1::{Codec as ProtocolCodec, Message, MessageType},
 };
-use bytes::{Bytes, BytesMut};
+use bytes::BytesMut;
 use http::{HeaderMap, Method, StatusCode, Uri, Version, header};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use http_body::Body;
+use http_body_util::BodyExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::codec::{Decoder, Encoder};
 
-use super::{Generation, RequestContext, State, empty, failure, seconds};
+use super::{Generation, RequestContext, State, empty, seconds};
 use crate::static_files::Representation;
 
+type Codec = Rc<RefCell<ProtocolCodec>>;
+
 pub(super) async fn serve<T>(
-    mut io: T,
+    io: T,
     state: Arc<State>,
     peer: IpAddr,
     sni: Option<String>,
@@ -23,14 +27,15 @@ pub(super) async fn serve<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
+    let (mut reader, mut writer) = tokio::io::split(io);
     let limits = &state.limits;
-    let mut codec = Codec::new(ServiceConfig::new(
+    let codec = Rc::new(RefCell::new(ProtocolCodec::new(ServiceConfig::new(
         KeepAlive::Timeout(seconds(limits.idle_timeout_seconds)),
         seconds(limits.header_timeout_seconds),
         seconds(limits.progress_timeout_seconds),
         sni.is_some(),
         None,
-    ));
+    ))));
     let mut input = BytesMut::with_capacity(8192);
     let mut first = true;
     loop {
@@ -42,7 +47,7 @@ where
             let n = tokio::select! {
                 _ = state.stop.cancelled() => break,
                 _ = generation.retired.cancelled() => break,
-                n = tokio::time::timeout(seconds(limits.idle_timeout_seconds), io.read(&mut byte)) => n??,
+                n = tokio::time::timeout(seconds(limits.idle_timeout_seconds), reader.read(&mut byte)) => n??,
             };
             if n == 0 {
                 break;
@@ -53,21 +58,21 @@ where
         let request = tokio::select! {
             _ = state.stop.cancelled() => break,
             _ = generation.retired.cancelled() => break,
-            request = tokio::time::timeout(seconds(limits.header_timeout_seconds), head(&mut io, &mut codec, &mut input, limits.header_bytes as usize)) => request,
+            request = tokio::time::timeout(seconds(limits.header_timeout_seconds), head(&mut reader, &codec, &mut input, limits.header_bytes as usize)) => request,
         };
         let request = match request {
             Ok(Ok(Some(request))) => request,
             Ok(Ok(None)) => break,
             Ok(Err(status)) => {
                 state.reject_request(status, "http1");
-                send(&mut io, &mut codec, empty(status), true, &state, None).await?;
+                send(&mut writer, &codec, empty(status), true, &state, None).await?;
                 break;
             }
             Err(_) => {
                 state.reject_request(StatusCode::REQUEST_TIMEOUT, "http1");
                 send(
-                    &mut io,
-                    &mut codec,
+                    &mut writer,
+                    &codec,
                     empty(StatusCode::REQUEST_TIMEOUT),
                     true,
                     &state,
@@ -89,15 +94,16 @@ where
             Ok(context) => context,
             Err(status) => {
                 state.reject_request(status, "http1");
-                send(&mut io, &mut codec, empty(status), true, &state, None).await?;
+                send(&mut writer, &codec, empty(status), true, &state, None).await?;
                 break;
             }
         };
-        if codec.message_type() == MessageType::Stream {
+        let message_type = codec.borrow().message_type();
+        if message_type == MessageType::Stream {
             context.lease.status = 400;
             send(
-                &mut io,
-                &mut codec,
+                &mut writer,
+                &codec,
                 empty(StatusCode::BAD_REQUEST),
                 true,
                 &state,
@@ -110,24 +116,49 @@ where
         if context.headers.contains_key(header::EXPECT) {
             let response = actix_http::Response::with_body(actix_http::StatusCode::CONTINUE, ());
             let mut output = BytesMut::new();
-            codec.encode(Message::Item((response, BodySize::None)), &mut output)?;
-            write(&mut io, &output, &state).await?;
+            codec
+                .borrow_mut()
+                .encode(Message::Item((response, BodySize::None)), &mut output)?;
+            write(&mut writer, &output, &state).await?;
         }
-        if codec.message_type() == MessageType::Payload
-            && let Err(status) = discard(&mut io, &mut codec, &mut input, &state).await
+        if context.is_proxy() {
+            let close = !codec.borrow().keep_alive()
+                || state.stop.is_cancelled()
+                || generation.retired.is_cancelled();
+            if exchange(
+                &mut reader,
+                &mut writer,
+                &codec,
+                &mut input,
+                &state,
+                &mut context,
+                ExchangeBehavior {
+                    has_body: message_type == MessageType::Payload,
+                    close,
+                },
+            )
+            .await?
+            {
+                break;
+            }
+            continue;
+        }
+        if message_type == MessageType::Payload
+            && let Err(status) = read_payload(&mut reader, &codec, &mut input, &state, None).await
         {
             context.lease.status = status.as_u16();
-            send(&mut io, &mut codec, empty(status), true, &state, None).await?;
+            send(&mut writer, &codec, empty(status), true, &state, None).await?;
             context.lease.complete = true;
             break;
         }
-        let representation = context.representation().await.unwrap_or_else(empty);
+        let representation = context.representation(None).await.unwrap_or_else(empty);
         context.lease.status = representation.status.as_u16();
-        let close =
-            !codec.keep_alive() || state.stop.is_cancelled() || generation.retired.is_cancelled();
+        let close = !codec.borrow().keep_alive()
+            || state.stop.is_cancelled()
+            || generation.retired.is_cancelled();
         send(
-            &mut io,
-            &mut codec,
+            &mut writer,
+            &codec,
             representation,
             close,
             &state,
@@ -142,7 +173,7 @@ where
     // TLS close_notify and transport shutdown are bounded too.
     let _ = tokio::time::timeout(
         seconds(state.limits.progress_timeout_seconds),
-        io.shutdown(),
+        writer.shutdown(),
     )
     .await;
     Ok(())
@@ -150,16 +181,22 @@ where
 
 async fn head<T: AsyncRead + Unpin>(
     io: &mut T,
-    codec: &mut Codec,
+    codec: &Codec,
     input: &mut BytesMut,
     limit: usize,
 ) -> Result<Option<actix_http::Request>, StatusCode> {
     loop {
         let before = input.len();
-        match codec.decode(input).map_err(|error| match error {
-            actix_http::error::ParseError::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            _ => StatusCode::BAD_REQUEST,
-        })? {
+        let decoded = codec
+            .borrow_mut()
+            .decode(input)
+            .map_err(|error| match error {
+                actix_http::error::ParseError::TooLarge => {
+                    StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+                }
+                _ => StatusCode::BAD_REQUEST,
+            })?;
+        match decoded {
             Some(Message::Item(request)) => {
                 if before.saturating_sub(input.len()) > limit {
                     return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
@@ -215,16 +252,103 @@ fn convert(request: &actix_http::Request) -> Result<Head, StatusCode> {
     Ok((method, uri, version, headers))
 }
 
-async fn discard<T: AsyncRead + Unpin>(
+struct ExchangeBehavior {
+    has_body: bool,
+    close: bool,
+}
+enum ExchangeOutcome {
+    Sent(io::Result<bool>, bool),
+    BadBody(StatusCode),
+}
+
+async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    reader: &mut R,
+    writer: &mut W,
+    codec: &Codec,
+    input: &mut BytesMut,
+    state: &Arc<State>,
+    context: &mut RequestContext,
+    behavior: ExchangeBehavior,
+) -> io::Result<bool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let length = context
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .or(if behavior.has_body { None } else { Some(0) });
+    let (sender, upload) = super::proxy::Upload::channel(length);
+    let body_done = Arc::new(AtomicBool::new(false));
+    let committed = context.lease.committed.clone();
+    let outcome = {
+        let output = async {
+            let representation = context
+                .representation(Some(upload))
+                .await
+                .unwrap_or_else(empty);
+            context.lease.status = representation.status.as_u16();
+            let close =
+                behavior.close || representation.close || !body_done.load(Ordering::Acquire);
+            send(writer, codec, representation, close, state, Some(context)).await?;
+            Ok(close)
+        };
+        let input = async {
+            let result = if behavior.has_body {
+                read_payload(reader, codec, input, state, Some(sender)).await
+            } else {
+                drop(sender);
+                Ok(true)
+            };
+            if matches!(result, Ok(true)) {
+                body_done.store(true, Ordering::Release);
+            }
+            result
+        };
+        tokio::pin!(output);
+        tokio::pin!(input);
+        tokio::select! {
+            result = &mut input => match result {
+                Ok(complete) => ExchangeOutcome::Sent(output.await, complete),
+                Err(status) => ExchangeOutcome::BadBody(status),
+            },
+            result = &mut output => ExchangeOutcome::Sent(result, false),
+        }
+    };
+    match outcome {
+        ExchangeOutcome::Sent(result, input_complete) => {
+            let close = result?;
+            context.lease.complete = true;
+            Ok(close || !input_complete)
+        }
+        ExchangeOutcome::BadBody(status) => {
+            if committed.load(Ordering::Acquire) {
+                return Err(io::Error::other(
+                    "request body failed after response commitment",
+                ));
+            }
+            context.lease.status = status.as_u16();
+            send(writer, codec, empty(status), true, state, Some(context)).await?;
+            context.lease.complete = true;
+            Ok(true)
+        }
+    }
+}
+
+async fn read_payload<T: AsyncRead + Unpin>(
     io: &mut T,
-    codec: &mut Codec,
+    codec: &Codec,
     input: &mut BytesMut,
     state: &State,
-) -> Result<(), StatusCode> {
+    sender: Option<tokio::sync::mpsc::Sender<Result<bytes::Bytes, io::Error>>>,
+) -> Result<bool, StatusCode> {
     let mut total = 0u64;
     let mut progress = tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
     loop {
-        match codec.decode(input).map_err(|_| StatusCode::BAD_REQUEST)? {
+        let decoded = codec
+            .borrow_mut()
+            .decode(input)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        match decoded {
             Some(Message::Chunk(Some(chunk))) => {
                 total = total
                     .checked_add(chunk.len() as u64)
@@ -235,9 +359,17 @@ async fn discard<T: AsyncRead + Unpin>(
                 if !chunk.is_empty() {
                     progress = tokio::time::Instant::now()
                         + seconds(state.limits.progress_timeout_seconds);
+                    if let Some(sender) = &sender
+                        && tokio::time::timeout_at(progress, sender.send(Ok(chunk)))
+                            .await
+                            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+                            .is_err()
+                    {
+                        return Ok(false);
+                    }
                 }
             }
-            Some(Message::Chunk(None)) => return Ok(()),
+            Some(Message::Chunk(None)) => return Ok(true),
             Some(Message::Item(_)) => return Err(StatusCode::BAD_REQUEST),
             None => {
                 if input.len() >= state.limits.stream_buffer_bytes as usize {
@@ -272,12 +404,49 @@ async fn write<T: AsyncWrite + Unpin>(io: &mut T, output: &[u8], state: &State) 
 
 async fn send<T: AsyncWrite + Unpin>(
     io: &mut T,
-    codec: &mut Codec,
+    codec: &Codec,
     representation: Representation,
     close: bool,
     state: &State,
     mut context: Option<&mut RequestContext>,
 ) -> io::Result<()> {
+    let mut representation = representation;
+    let close = close || representation.close;
+    let payload = std::mem::replace(
+        &mut representation.payload,
+        crate::streaming::Payload::Empty,
+    );
+    let mut body = match payload
+        .prepare(
+            state.limits.stream_buffer_bytes as usize,
+            seconds(state.limits.progress_timeout_seconds),
+        )
+        .await
+    {
+        Ok(body) => body,
+        Err(_) => {
+            representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
+            if let Some(context) = context.as_deref_mut() {
+                context.lease.status = 500;
+            }
+            crate::streaming::empty()
+        }
+    };
+    let length = representation
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let size = length.map_or_else(
+        || {
+            if body.is_end_stream() {
+                BodySize::None
+            } else {
+                BodySize::Stream
+            }
+        },
+        BodySize::Sized,
+    );
     let mut response = actix_http::Response::with_body(
         actix_http::StatusCode::from_u16(representation.status.as_u16())
             .map_err(io::Error::other)?,
@@ -297,42 +466,35 @@ async fn send<T: AsyncWrite + Unpin>(
         );
     }
     let mut output = BytesMut::with_capacity(8192);
-    codec.encode(
-        Message::Item((response, BodySize::Sized(representation.length))),
-        &mut output,
-    )?;
+    codec
+        .borrow_mut()
+        .encode(Message::Item((response, size)), &mut output)?;
+    if let Some(context) = context.as_deref_mut() {
+        context
+            .lease
+            .committed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     write(io, &output, state).await?;
     output.clear();
-    if let Some(file) = representation.file {
-        let mut file = tokio::fs::File::from_std(file);
-        file.seek(io::SeekFrom::Start(representation.offset))
-            .await?;
-        let mut remaining = representation.length;
-        let mut buffer = vec![0; state.limits.stream_buffer_bytes as usize];
-        while remaining > 0 {
-            let count = buffer
-                .len()
-                .min(usize::try_from(remaining).unwrap_or(usize::MAX));
-            let n = tokio::time::timeout(
-                seconds(state.limits.progress_timeout_seconds),
-                file.read(&mut buffer[..count]),
-            )
-            .await??;
-            if n == 0 {
-                return Err(failure("file shortened during response"));
-            }
-            codec.encode(
-                Message::Chunk(Some(Bytes::copy_from_slice(&buffer[..n]))),
-                &mut output,
-            )?;
+    while let Some(frame) =
+        tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.frame()).await?
+    {
+        let frame = frame?;
+        if let Ok(data) = frame.into_data() {
+            let count = data.len() as u64;
+            codec
+                .borrow_mut()
+                .encode(Message::Chunk(Some(data)), &mut output)?;
             write(io, &output, state).await?;
             output.clear();
-            remaining -= n as u64;
             if let Some(context) = context.as_deref_mut() {
-                context.lease.bytes += n as u64;
+                context.lease.bytes = context.lease.bytes.saturating_add(count);
             }
         }
     }
-    codec.encode(Message::Chunk(None), &mut output)?;
+    codec
+        .borrow_mut()
+        .encode(Message::Chunk(None), &mut output)?;
     write(io, &output, state).await
 }

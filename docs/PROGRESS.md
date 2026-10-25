@@ -101,6 +101,38 @@ renewal rehearsals, fuzz coverage and production resource evidence. M0/site
 normalization, CoreX validation and later mandatory milestones remain open.
 No production service changes or workload/capacity claims have been made.
 
+## Checkpoint 4 — shared HTTP proxy and bounded pools
+
+- Fixed HTTP/1 upstream client over private TCP or Unix streams, with identical
+  HTTP1/TLS HTTP2 frontend handling, canonical route path/original query policy,
+  fixed authority and per-generation/site/route pool isolation.
+- Static If-Range now treats metadata dates as weak regardless of age. A
+  same-second file-update regression prevents combining ranges from two versions.
+- Shared active/idle upstream connection reservations, bounded queue/connect/
+  progress timeouts, idle/age/request-count eviction and no automatic replay.
+  Physical-IO ownership releases permits on actual closure, including idle expiry.
+- Duplex bounded uploads/responses, early upload rejection, SSE/incremental
+  delivery, and one shared file/upstream response-body interface.
+- Bidirectional hop-header removal, trusted metadata regeneration after
+  sanitization, repeated cookies and strict visible upstream framing checks.
+- Private pool/connect/reuse/completion counters and a separate global upstream
+  socket limit. Body truncation fails the stream; no appended second response.
+
+Nine original proxy integration tests parameterize both transports and verify
+HTTP2 uploads, forwarding spoof rejection, actual backend connection reuse,
+known/chunked uploads, early rejection, gated incremental delivery, malformed
+backend headers/informational limits, truncated bodies, queue saturation/wakeup,
+idle expiry, reuse disabling/request limits and preservation of upstream Unix
+paths on graceful Zubio shutdown. A shared-body test covers file growth bounds
+and truncation. All 58 tests, formatting, safety negative control, strict
+Clippy, offline release build and dependency checks pass locally. Remote CI
+remains unverified.
+
+This is a regular HTTP/SSE proxy checkpoint, **not M3 completion**. WebSocket
+negotiation/tunnels, fuller failure/restart/backlog/cancellation coverage, actual
+CoreX source/persistence/three-way measurements and Nextcloud fallback tests
+remain mandatory. M0/M2 environment/resource/renewal gates remain open.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

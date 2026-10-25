@@ -120,12 +120,9 @@ impl ReadRoot {
 }
 
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-mod fixtures;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures;
 
     #[test]
     fn root_components_reject_symlinks_and_open_roots_survive_replacement()

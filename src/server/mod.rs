@@ -2,6 +2,7 @@
 
 mod h1;
 mod h2;
+mod proxy;
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -28,12 +29,14 @@ use crate::{
     config::{self, Handler, Limits, Listener, ValidatedConfig},
     routing::{self, Target},
     static_files::{Representation, StaticFiles, StaticRequest},
+    streaming::Payload,
 };
 
 struct Generation {
     id: u64,
     config: ValidatedConfig,
     files: BTreeMap<(usize, usize), StaticFiles>,
+    pools: BTreeMap<(usize, usize), Arc<proxy::Pool>>,
     hosts: BTreeMap<String, usize>,
     tls: Arc<rustls::ServerConfig>,
     retired: CancellationToken,
@@ -52,6 +55,7 @@ impl Generation {
             failure("resource/TLS preflight rejected; use check for located diagnostics")
         })?;
         let mut files = BTreeMap::new();
+        let mut pools = BTreeMap::new();
         let mut hosts = BTreeMap::new();
         let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
         let mut tls_expiry_unix: Option<i64> = None;
@@ -106,9 +110,16 @@ impl Generation {
                             StaticFiles::new(&root, index, mime_types, cache_control, *utf8_text)?,
                         );
                     }
-                    Handler::Proxy { .. } | Handler::Fastcgi { .. } => {
+                    Handler::Proxy { upstream } => {
+                        let upstream = config
+                            .upstreams()
+                            .find(|candidate| candidate.name == *upstream)
+                            .ok_or_else(|| failure("HTTP upstream reference missing"))?;
+                        pools.insert((site_index, route_index), proxy::Pool::new(upstream));
+                    }
+                    Handler::Fastcgi { .. } => {
                         return Err(failure(
-                            "this runtime checkpoint cannot activate proxy/FastCGI routes",
+                            "this runtime checkpoint cannot activate FastCGI routes",
                         ));
                     }
                     _ => {}
@@ -127,6 +138,7 @@ impl Generation {
             id,
             config,
             files,
+            pools,
             hosts,
             tls: Arc::new(tls),
             retired: CancellationToken::new(),
@@ -145,6 +157,7 @@ struct State {
     generation: RwLock<Arc<Generation>>,
     connections: Arc<Semaphore>,
     requests: Arc<Semaphore>,
+    upstream_connections: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
     blocking: Arc<Semaphore>,
@@ -171,6 +184,7 @@ struct Status {
     generation: u64,
     connections: usize,
     active_requests: usize,
+    upstream_connections: usize,
     buffer_reserved_bytes: u64,
     blocking_tasks_active: usize,
     handshakes_active: usize,
@@ -182,6 +196,16 @@ struct Status {
     dropped_logs: usize,
     tls_expiry_unix: Option<i64>,
     tls_expiring_within_30_days: bool,
+    pools_total: usize,
+    pools: Vec<PoolStatus>,
+}
+
+#[derive(Serialize)]
+struct PoolStatus {
+    site: usize,
+    route: usize,
+    #[serde(flatten)]
+    stats: proxy::Snapshot,
 }
 
 impl State {
@@ -243,6 +267,8 @@ impl State {
             connections: self.limits.connections as usize - self.connections.available_permits(),
             active_requests: self.limits.active_requests as usize
                 - self.requests.available_permits(),
+            upstream_connections: self.limits.upstream_connections as usize
+                - self.upstream_connections.available_permits(),
             buffer_reserved_bytes: self
                 .limits
                 .buffered_bytes
@@ -262,6 +288,17 @@ impl State {
                 i64::try_from(now.saturating_add(30 * 86400))
                     .is_ok_and(|threshold| expiry <= threshold)
             }),
+            pools_total: generation.pools.len(),
+            pools: generation
+                .pools
+                .iter()
+                .take(128)
+                .map(|(&(site, route), pool)| PoolStatus {
+                    site,
+                    route,
+                    stats: pool.snapshot(),
+                })
+                .collect(),
         }
     }
     fn buffer(self: &Arc<Self>, count: u32) -> Result<OwnedSemaphorePermit, StatusCode> {
@@ -295,6 +332,7 @@ struct RequestLease {
     status: u16,
     bytes: u64,
     complete: bool,
+    committed: Arc<AtomicBool>,
     started: std::time::Instant,
 }
 impl Drop for RequestLease {
@@ -320,10 +358,14 @@ struct RequestContext {
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    secure: bool,
     lease: RequestLease,
 }
 
 impl RequestContext {
+    fn is_proxy(&self) -> bool {
+        self.generation.pools.contains_key(&(self.site, self.route))
+    }
     fn begin(
         state: &Arc<State>,
         peer: IpAddr,
@@ -448,6 +490,7 @@ impl RequestContext {
             status: 500,
             bytes: 0,
             complete: false,
+            committed: Arc::new(AtomicBool::new(false)),
             started: std::time::Instant::now(),
         };
         Ok(Self {
@@ -458,10 +501,14 @@ impl RequestContext {
             method,
             uri,
             headers,
+            secure: sni.is_some(),
             lease,
         })
     }
-    async fn representation(&self) -> Result<Representation, StatusCode> {
+    async fn representation(
+        &self,
+        upload: Option<proxy::Upload>,
+    ) -> Result<Representation, StatusCode> {
         let site = self
             .generation
             .config
@@ -503,6 +550,9 @@ impl RequestContext {
                 );
                 Ok(response)
             }
+            Handler::Proxy { .. } => {
+                proxy::respond(self, upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).await
+            }
             _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
@@ -522,9 +572,8 @@ fn empty(status: StatusCode) -> Representation {
     Representation {
         status,
         headers,
-        file: None,
-        offset: 0,
-        length: 0,
+        payload: Payload::Empty,
+        close: false,
     }
 }
 
@@ -574,6 +623,7 @@ async fn serve(
         generation: RwLock::new(generation.clone()),
         connections: Arc::new(Semaphore::new(limits.connections as usize)),
         requests: Arc::new(Semaphore::new(limits.active_requests as usize)),
+        upstream_connections: Arc::new(Semaphore::new(limits.upstream_connections as usize)),
         handshakes: Arc::new(Semaphore::new(limits.handshakes as usize)),
         buffers: Arc::new(Semaphore::new(
             usize::try_from(limits.buffered_bytes)

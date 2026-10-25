@@ -1,9 +1,10 @@
 # Native configuration and discovery CLI
 
-**Current implementation:** configuration/discovery plus an initial HTTP/TLS
-static runtime. `run`, private `status` and `reload` are available. Proxy and
-FastCGI declarations remain schema models and **block runtime activation** until
-their handlers are implemented. Conversion/verification are not implemented.
+**Current implementation:** configuration/discovery, HTTP/TLS static serving
+and fixed TCP/Unix HTTP proxying with pooling, streaming and SSE. `run`, private
+`status` and `reload` are available. FastCGI declarations remain schema models
+and **block runtime activation** until their handler is implemented. WebSocket
+upgrades are not implemented in this checkpoint; full M3 remains open. Conversion/verification are not implemented.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:
@@ -120,6 +121,7 @@ a separate M0/M6 gate.
 |---|---:|---|
 | connections | 1024 | accepted sockets |
 | active_requests | 512 | requests across protocols |
+| upstream_connections | 256 | active + idle upstream sockets, shared by all pools |
 | per_peer_connections | 32 | sockets per observed peer |
 | per_peer_requests | 32 | active requests per observed peer |
 | handshakes | 32 | concurrent TLS handshakes |
@@ -145,7 +147,7 @@ on total RSS, allocator overhead or every TLS/library allocation.
 
 | `[upstreams.pool]` field | Default | Unit/policy |
 |---|---:|---|
-| connections | 32 | active plus idle sockets; ≤ global connections |
+| connections | 32 | active plus idle sockets; ≤ front/upstream connection budgets |
 | idle_connections | 8 | 0 allowed; ≤ pool connections |
 | waiting_requests | 32 | 0 allowed; ≤ global active requests |
 | wait_timeout_seconds | 5 | seconds |
@@ -156,8 +158,8 @@ on total RSS, allocator overhead or every TLS/library allocation.
 | reuse | true | false requires zero idle connections |
 
 FastCGI requires `reuse = false` and `idle_connections = 0` for the planned
-single-request-per-connection implementation. HTTP pooling over TCP/Unix remains
-mandatory M3 work; these fields do not implement pooling yet.
+single-request-per-connection implementation. HTTP pooling over TCP/Unix is implemented as described below; CoreX and full
+M3 acceptance remain pending.
 
 ## Read-only discovery model
 
@@ -214,8 +216,8 @@ All reports state these limitations and forbid native deployment.
 ## Initial runtime
 
 See [ADR_HTTP_PROTOCOLS.md](ADR_HTTP_PROTOCOLS.md) for the maintained codecs.
-The example proxy configuration cannot run at this checkpoint. For a configured
-static site, prepare its private runtime directory as the service user, then:
+The example uses placeholder endpoints that must be replaced with actual local
+resources. Prepare the private runtime directory as the service user, then:
 
 ```console
 zubio check --config /absolute/path/zubio.toml
@@ -229,7 +231,10 @@ directory descriptors and no-follow component opens; symlinks, special files,
 script source and protected paths are denied. It streams files with fixed-size
 buffers, weak metadata ETags, conditional requests and single byte ranges.
 Malformed/multiple ranges return the full representation; unsatisfiable valid
-ranges return 416. HEAD ignores Range. Directory redirects use the configured
+ranges return 416. HEAD ignores Range. Metadata ETags are weak, and filesystem
+dates have no same-second mutation history: If-Range with either receives a full
+200. Timestamp age alone is not strong origin evidence; see
+[RFC 9110 §8.8.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.2.2). Directory redirects use the configured
 public origin and preserve query bytes. There is no directory listing.
 
 Private status reports the earliest chain expiry timestamp and whether it is
@@ -254,7 +259,10 @@ work and drain until that deadline. Restart is not zero downtime.
 
 JSON logs use a lossy bounded 512-line queue so slow log consumers do not block
 HTTP tasks. Status reports dropped-log counts, admitted requests, shared rejection counts,
-active handshakes/blocking tasks and reserved buffer bytes. Rejected HTTP heads
+active handshakes/blocking tasks, upstream socket reservations and reserved
+buffer bytes. Up to 128 current-generation pools report numeric site/route IDs,
+connections/idle/waiting counts, connects/reuses and completed response counts;
+`pools_total` exposes truncation without disclosing endpoints. Rejected HTTP heads
 produce bounded events with an ID/status/protocol and no raw field values. Request logs include numeric
 request/generation/site IDs, status, elapsed time, completion and body bytes
 submitted to the protocol; that byte count is not proof of client receipt. Raw
@@ -265,3 +273,55 @@ broader control-frame/reset floods, active-stream reload/cancellation tests,
 continued resource qualification, fuzzing and live certificate-renewal
 rehearsals still require evidence. Proxy/FPM workloads and real CoreX parity are
 mandatory later milestones, not optional extensions.
+
+## HTTP proxy checkpoint
+
+HTTP/1.1 upstreams use one reviewed Hyper client over typed private TCP or Unix
+stream transports. Authority comes from `upstreams.authority`, independently of
+the socket path/address. The frontend supports HTTP/1.1 and TLS HTTP/2.
+
+The default upstream target is the validated route path (dot segments resolved
+and unreserved escapes normalized), plus the original query bytes. Encoded
+separators/backslashes are rejected at ingress; repeated slashes remain intact.
+This canonical path policy is deliberate. Signed/raw-path-dependent applications
+need explicit equivalence evidence; no raw-path compatibility profile is inferred.
+
+Each generation/site/route owns a separate pool, even when endpoint/authority
+match. Capacity includes active and idle sockets, with a separate shared
+`upstream_connections` budget. Waiting slots and wait/connect/progress deadlines
+are finite. Idle/age/request-count limits expire connections; failed/incomplete
+exchanges do not return to the idle pool. Reservations are attached to the
+physical IO, so closure releases them despite retained idle bookkeeping entries.
+Disabling reuse or exhausting max_requests forces a new connection. No automatic
+request replay occurs after the single send attempt, including idempotent methods.
+A stale/restarted backend can fail an in-flight request; recovery is not a promise
+of uninterrupted traffic or a reason to retry it.
+
+Framing is inspected before headers are removed. CL+TE, duplicate lengths,
+unsupported codings and malformed backend fields return 502 before frontend
+commitment. Pool/global-capacity exhaustion returns 503; configured backend
+connect/read timeouts return 504. Backend informational responses are bounded to
+eight and cannot carry framing overrides. Trailers are discarded and the Trailer
+declaration is removed; applications requiring trailer semantics are not qualified.
+204 cannot carry framing fields; 205 must have an empty validated body. Errors
+after frontend commitment close/reset the stream without appending error HTML.
+
+Both directions remove Connection-nominated fields and standard hop-by-hop
+headers. Request forwarding/identity fields are stripped, then Forwarded and
+X-Forwarded-For/Proto/Host are constructed from the observed peer, actual TLS
+state and configured public origin. Upstream Host is fixed. Backend Authorization/
+Cookie and repeated Set-Cookie fields otherwise retain their end-to-end semantics.
+Incoming metadata never determines peer admission or source guards. Unknown
+backend-specific identity requirements still need inventory/profile review.
+
+Request and response bodies stream through bounded buffers with backpressure.
+The response can arrive while an upload is in progress; an early rejection closes
+an incomplete frontend HTTP/1 exchange and prevents unsafe upstream reuse. SSE
+first-chunk delivery is tested before the fixture backend is allowed to complete.
+HTTP2 uses the same proxy/stream/pool policy. Unknown-size uploads become chunked
+HTTP/1.1 upstream requests, not whole-body memory collection.
+
+These are local implementation tests, not CoreX/Nextcloud qualification.
+WebSocket negotiation/tunnels, extended restart/rebind/backlog/cancellation cases,
+real CoreX persistence/benchmarks and Nextcloud disposable-data workflows remain
+required M3 work.

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Configuration and read-only discovery foundations for Zubio.
+//! Configuration, migration inspection and a bounded HTTP runtime for Zubio.
 
 pub mod config;
 pub mod diagnostic;
@@ -9,3 +9,8 @@ mod routing;
 pub mod server;
 mod source;
 mod static_files;
+mod streaming;
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod fixtures;

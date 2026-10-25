@@ -43,6 +43,7 @@ pub struct Listener {
 pub struct Limits {
     pub connections: u32,
     pub active_requests: u32,
+    pub upstream_connections: u32,
     pub per_peer_connections: u32,
     pub per_peer_requests: u32,
     pub handshakes: u32,
@@ -65,6 +66,7 @@ impl Default for Limits {
         Self {
             connections: 1024,
             active_requests: 512,
+            upstream_connections: 256,
             per_peer_connections: 32,
             per_peer_requests: 32,
             handshakes: 32,
@@ -114,14 +116,14 @@ pub struct Upstream {
     pub pool: Pool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Endpoint {
     Tcp { address: SocketAddr },
     Unix { path: PathBuf },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Pool {
     pub connections: u32,
@@ -468,6 +470,7 @@ impl ValidatedConfig {
         if [
             l.connections,
             l.active_requests,
+            l.upstream_connections,
             l.per_peer_connections,
             l.per_peer_requests,
             l.handshakes,
@@ -513,6 +516,7 @@ impl ValidatedConfig {
             || l.stream_buffer_bytes > 1048576
             || l.connections > 100000
             || l.active_requests > 100000
+            || l.upstream_connections > 100000
             || l.buffered_bytes > 1024 * 1024 * 1024 * 1024
         {
             add(
@@ -555,6 +559,7 @@ impl ValidatedConfig {
             let p = &u.pool;
             if p.connections == 0
                 || p.connections > l.connections
+                || p.connections > l.upstream_connections
                 || p.idle_connections > p.connections
                 || (!p.reuse && p.idle_connections != 0)
                 || p.waiting_requests > l.active_requests
