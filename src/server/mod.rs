@@ -330,7 +330,7 @@ struct RequestLease {
     generation: u64,
     site: usize,
     status: u16,
-    bytes: u64,
+    bytes: Arc<AtomicU64>,
     complete: bool,
     committed: Arc<AtomicBool>,
     started: std::time::Instant,
@@ -345,7 +345,7 @@ impl Drop for RequestLease {
         };
         counter.fetch_add(1, Ordering::Relaxed);
         tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
-            site = self.site, status = self.status, body_bytes_submitted = self.bytes, complete = self.complete,
+            site = self.site, status = self.status, body_bytes_submitted = self.bytes.load(Ordering::Relaxed), complete = self.complete,
             elapsed_us = self.started.elapsed().as_micros() as u64);
     }
 }
@@ -356,6 +356,7 @@ struct RequestContext {
     route: usize,
     target: Target,
     method: Method,
+    version: Version,
     uri: Uri,
     headers: HeaderMap,
     secure: bool,
@@ -488,7 +489,7 @@ impl RequestContext {
             generation: generation.id,
             site: site_index,
             status: 500,
-            bytes: 0,
+            bytes: Arc::new(AtomicU64::new(0)),
             complete: false,
             committed: Arc::new(AtomicBool::new(false)),
             started: std::time::Instant::now(),
@@ -499,6 +500,7 @@ impl RequestContext {
             route: route_index,
             target,
             method,
+            version,
             uri,
             headers,
             secure: sni.is_some(),
@@ -750,6 +752,15 @@ async fn reload(
 }
 
 async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
+    // The codec configuration owns a date-cache task. Share one per listener,
+    // rather than creating another timer task for every accepted connection.
+    let h1_config = actix_http::ServiceConfig::new(
+        actix_http::KeepAlive::Timeout(seconds(state.limits.idle_timeout_seconds)),
+        seconds(state.limits.header_timeout_seconds),
+        seconds(state.limits.progress_timeout_seconds),
+        options.https,
+        Some(options.address),
+    );
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
@@ -768,6 +779,7 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
                 state.stats.accepted.fetch_add(1, Ordering::Relaxed);
                 let state = state.clone();
                 let options = options.clone();
+                let h1_config = h1_config.clone();
                 tasks.spawn_local(async move {
                     let _lease = lease;
                     let _ = socket.set_nodelay(true);
@@ -781,10 +793,10 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
                         let Some(sni) = tls.get_ref().1.server_name().map(str::to_owned) else { return; };
                         if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
                             supervise(h2::serve(tls, state.clone(), peer, sni, generation.clone()), &state, &generation).await;
-                        } else { supervise(h1::serve(tls, state.clone(), peer, Some(sni), generation.clone()), &state, &generation).await; }
+                        } else { supervise(h1::serve(tls, state.clone(), peer, Some(sni), generation.clone(), h1_config), &state, &generation).await; }
                     } else {
                         let generation = state.generation();
-                        supervise(h1::serve(socket, state.clone(), peer, None, generation.clone()), &state, &generation).await;
+                        supervise(h1::serve(socket, state.clone(), peer, None, generation.clone(), h1_config), &state, &generation).await;
                     }
                 });
             }

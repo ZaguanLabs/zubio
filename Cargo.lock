@@ -1530,6 +1530,7 @@ name = "zubio"
 version = "0.1.0"
 dependencies = [
  "actix-http",
+ "base64",
  "bytes",
  "clap",
  "futures-util",
@@ -1558,4 +1559,5 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "x509-parser",
+ "zeroize",
 ]

@@ -133,6 +133,43 @@ negotiation/tunnels, fuller failure/restart/backlog/cancellation coverage, actua
 CoreX source/persistence/three-way measurements and Nextcloud fallback tests
 remain mandatory. M0/M2 environment/resource/renewal gates remain open.
 
+## Checkpoint 5 — HTTP/1.1 WebSocket parity and private-key handling
+
+- TCP/Unix proxy routes accept ordinary HTTP/1.1 WebSockets, including TLS
+  frontends, using the shared pools and physical-IO admission reservations.
+- Validate the version, fixed-size key, backend nonce acceptance and offered
+  subprotocol; do not negotiate extensions. Preserve ordinary backend HTTP
+  authentication failures. Forward prefetched bytes in both directions and keep
+  bounded opaque duplex tunnels separate from subsequent HTTP parsing.
+- Independent blocked-write/flush/shutdown deadlines supplement meaningful-I/O
+  idle timeouts, generation retirement and graceful shutdown. Opposite-direction
+  keepalives cannot keep a blocked writer alive. Cancellation releases upstream
+  and request budgets; byte accounting survives cancellation.
+- Share the Actix date-cache configuration per listener rather than per accepted
+  connection. No custom HTTP/TLS/runtime or WebSocket frame implementation.
+- Reject world-accessible/group-writable private-key files; accept controlled
+  group-read access. Read PEM into a stable bounded allocation and zeroize the
+  temporary buffer on every exit path, without claiming complete key erasure.
+- The current protected include-dump snapshot contains 137 files/165669 bytes,
+  including the entrypoint and an external configuration path. All previous
+  135 hashes match; absolute source operands remain untouched.
+
+Four added WebSocket integration tests parameterize TCP/Unix and cover TLS,
+prefetched binary/ping/close traffic, nonce/version/key/subprotocol/extension
+failures, backend authentication, idle expiry, abrupt cancellation, reload and
+shutdown, and a flooded unread response with continuing client traffic. Existing
+TLS-preflight tests now cover private-key modes. All **62 tests**, formatting,
+safety enforcement/negative control, strict Clippy, offline release build and
+dependency checks pass locally. The graph remains 170 packages; Base64 and
+Zeroize were already transitive and now have explicit direct-use review.
+Remote CI remains unverified.
+
+This completes the WebSocket implementation checkpoint, **not M3 or the MVP**.
+Restart/rebind/backlog/failure breadth, real CoreX persistence and three-way
+benchmarks, and Nextcloud disposable-data workflows remain M3 gates. Actual
+inventory, production budgets, broader M2 qualification, FPM, conversion and
+release/cutover evidence remain mandatory. No production services were changed.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

@@ -1,7 +1,7 @@
 use std::{cell::RefCell, io, net::IpAddr, rc::Rc, sync::Arc};
 
 use actix_http::{
-    ConnectionType, KeepAlive, ServiceConfig,
+    ConnectionType, ServiceConfig,
     body::BodySize,
     h1::{Codec as ProtocolCodec, Message, MessageType},
 };
@@ -23,19 +23,14 @@ pub(super) async fn serve<T>(
     peer: IpAddr,
     sni: Option<String>,
     generation: Arc<Generation>,
+    config: ServiceConfig,
 ) -> io::Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let (mut reader, mut writer) = tokio::io::split(io);
     let limits = &state.limits;
-    let codec = Rc::new(RefCell::new(ProtocolCodec::new(ServiceConfig::new(
-        KeepAlive::Timeout(seconds(limits.idle_timeout_seconds)),
-        seconds(limits.header_timeout_seconds),
-        seconds(limits.progress_timeout_seconds),
-        sni.is_some(),
-        None,
-    ))));
+    let codec = Rc::new(RefCell::new(ProtocolCodec::new(config)));
     let mut input = BytesMut::with_capacity(8192);
     let mut first = true;
     loop {
@@ -99,6 +94,68 @@ where
             }
         };
         let message_type = codec.borrow().message_type();
+        if context.is_proxy() && super::proxy::websocket::requested(&context.headers) {
+            let mut representation = match super::proxy::upgrade(&context).await {
+                Ok(response) => response,
+                Err(status) => {
+                    let mut response = empty(status);
+                    if status == StatusCode::UPGRADE_REQUIRED {
+                        response.headers.insert(
+                            header::SEC_WEBSOCKET_VERSION,
+                            http::HeaderValue::from_static("13"),
+                        );
+                        response
+                            .headers
+                            .insert(header::UPGRADE, http::HeaderValue::from_static("websocket"));
+                    }
+                    if status == StatusCode::METHOD_NOT_ALLOWED {
+                        response
+                            .headers
+                            .insert(header::ALLOW, http::HeaderValue::from_static("GET"));
+                    }
+                    response
+                }
+            };
+            context.lease.status = representation.status.as_u16();
+            let payload = std::mem::replace(
+                &mut representation.payload,
+                crate::streaming::Payload::Empty,
+            );
+            if let crate::streaming::Payload::Upgrade(upstream) = payload {
+                send(
+                    &mut writer,
+                    &codec,
+                    representation,
+                    false,
+                    &state,
+                    Some(&mut context),
+                )
+                .await?;
+                // Both halves came from this function's one split operation.
+                let frontend = reader.unsplit(writer);
+                let result = super::proxy::websocket::tunnel(
+                    frontend,
+                    upstream,
+                    input.split().freeze(),
+                    &mut context,
+                )
+                .await;
+                context.lease.complete = result.is_ok();
+                return result;
+            }
+            representation.payload = payload;
+            send(
+                &mut writer,
+                &codec,
+                representation,
+                true,
+                &state,
+                Some(&mut context),
+            )
+            .await?;
+            context.lease.complete = true;
+            break;
+        }
         if message_type == MessageType::Stream {
             context.lease.status = 400;
             send(
@@ -489,7 +546,11 @@ async fn send<T: AsyncWrite + Unpin>(
             write(io, &output, state).await?;
             output.clear();
             if let Some(context) = context.as_deref_mut() {
-                context.lease.bytes = context.lease.bytes.saturating_add(count);
+                let _ = context.lease.bytes.fetch_update(
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                    |bytes| Some(bytes.saturating_add(count)),
+                );
             }
         }
     }

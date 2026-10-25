@@ -2,6 +2,7 @@
 
 mod headers;
 mod pool;
+pub(in crate::server) mod websocket;
 
 use std::{
     io,
@@ -28,6 +29,21 @@ use crate::{static_files::Representation, streaming::Payload};
 pub(super) async fn respond(
     context: &RequestContext,
     upload: Upload,
+) -> Result<Representation, http::StatusCode> {
+    respond_with(context, upload, None).await
+}
+
+pub(super) async fn upgrade(context: &RequestContext) -> Result<Representation, http::StatusCode> {
+    let negotiation = websocket::Negotiation::request(context)?;
+    let (sender, upload) = Upload::channel(Some(0));
+    drop(sender);
+    respond_with(context, upload, Some(&negotiation)).await
+}
+
+async fn respond_with(
+    context: &RequestContext,
+    upload: Upload,
+    websocket: Option<&websocket::Negotiation>,
 ) -> Result<Representation, http::StatusCode> {
     use http::{Request, StatusCode, Uri, header};
     let state = &context.lease.state;
@@ -73,6 +89,9 @@ pub(super) async fn respond(
             .headers_mut()
             .insert(header::CONTENT_LENGTH, http::HeaderValue::from(length));
     }
+    if let Some(negotiation) = websocket {
+        negotiation.apply(request.headers_mut())?;
+    }
     let header_bytes = request
         .headers()
         .iter()
@@ -113,7 +132,7 @@ pub(super) async fn respond(
     // This is the single send attempt. Never replay after calling send_request.
     let response = lease.sender()?.send_request(request);
     tokio::pin!(response);
-    let response = tokio::select! {
+    let mut response = tokio::select! {
         biased;
         _ = bad_informational.cancelled() => return Err(StatusCode::BAD_GATEWAY),
         response = &mut response => response,
@@ -128,7 +147,22 @@ pub(super) async fn respond(
         return Err(StatusCode::BAD_GATEWAY);
     }
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        return Err(StatusCode::BAD_GATEWAY);
+        let negotiation = websocket.ok_or(StatusCode::BAD_GATEWAY)?;
+        let headers = negotiation.response(response.version(), response.headers())?;
+        let upgraded = tokio::time::timeout(
+            seconds(state.limits.header_timeout_seconds),
+            hyper::upgrade::on(&mut response),
+        )
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        lease.finish(false);
+        return Ok(Representation {
+            status: StatusCode::SWITCHING_PROTOCOLS,
+            headers,
+            payload: Payload::Upgrade(Box::new(hyper_util::rt::TokioIo::new(upgraded))),
+            close: false,
+        });
     }
     let (head, mut body) = response.into_parts();
     let length = headers::framing(&head.headers, head.version)?;

@@ -34,6 +34,10 @@ a Tokio LocalSet. This is a standard runtime facility, not a custom scheduler or
 a thread/process per request. Filesystem operations use a bounded blocking
 pool. Worker count/CPU scaling must be measured against the actual workload
 before production qualification; a single event loop is not a throughput claim.
+The codec's ServiceConfig/date-cache task is shared per listener instead of
+creating another timer task for each connection. Validated HTTP/1.1 WebSocket
+upgrades transfer the existing frontend and Hyper-upgraded upstream into a bounded
+opaque tunnel; no additional HTTP or WebSocket frame parser is introduced.
 
 This changes the initial library selection, not the MVP's behavior or acceptance
 criteria. Required framing, keep-alive, TLS/HTTP2, limits, streaming, reload and

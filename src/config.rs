@@ -325,7 +325,7 @@ impl ValidatedConfig {
             if let Some(tls) = &site.tls
                 && load_tls_key(tls, &site.names).is_err()
             {
-                errors.push(self.issue("E_TLS", "TLS certificate/key is unreadable, invalid, mismatched or does not cover site names", entry.span()));
+                errors.push(self.issue("E_TLS", "TLS certificate/key permissions, format, validity dates, pair or site names failed validation", entry.span()));
             }
             for route in &site.routes {
                 let ok = match &route.get_ref().handler {
@@ -928,8 +928,10 @@ pub(crate) fn load_tls_key(tls: &Tls, names: &[String]) -> Result<rustls::sign::
             return Err(());
         }
     }
-    let key_pem = read_bounded(&tls.key, MAX_MATERIAL_BYTES).map_err(|_| ())?;
+    let key_pem =
+        crate::source::read_secret_bounded(&tls.key, MAX_MATERIAL_BYTES).map_err(|_| ())?;
     let key = PrivateKeyDer::from_pem_slice(&key_pem).map_err(|_| ())?;
+    drop(key_pem);
     let provider = rustls::crypto::ring::default_provider();
     let key = CertifiedKey::from_der(certs, key, &provider).map_err(|_| ())?;
     key.keys_match().map_err(|_| ())?;

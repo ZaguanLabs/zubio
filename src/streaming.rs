@@ -15,10 +15,16 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 
 pub(crate) type ResponseBody = UnsyncBoxBody<Bytes, io::Error>;
+pub(crate) trait TunnelIo:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
+{
+}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> TunnelIo for T {}
 
 pub(crate) enum Payload {
     Empty,
     Stream(ResponseBody),
+    Upgrade(Box<dyn TunnelIo>),
     File {
         file: std::fs::File,
         offset: u64,
@@ -35,6 +41,7 @@ impl Payload {
         match self {
             Self::Empty => Ok(empty()),
             Self::Stream(body) => Ok(body),
+            Self::Upgrade(_) => Err(io::Error::other("upgrade requires an HTTP1 tunnel")),
             Self::File {
                 file,
                 offset,

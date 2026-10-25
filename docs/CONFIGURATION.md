@@ -1,10 +1,11 @@
 # Native configuration and discovery CLI
 
 **Current implementation:** configuration/discovery, HTTP/TLS static serving
-and fixed TCP/Unix HTTP proxying with pooling, streaming and SSE. `run`, private
+and fixed TCP/Unix HTTP proxying with pooling, streaming, SSE and HTTP/1.1
+WebSockets. `run`, private
 `status` and `reload` are available. FastCGI declarations remain schema models
-and **block runtime activation** until their handler is implemented. WebSocket
-upgrades are not implemented in this checkpoint; full M3 remains open. Conversion/verification are not implemented.
+and **block runtime activation** until their handler is implemented. Full M3
+qualification remains open. Conversion/verification are not implemented.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:
@@ -79,7 +80,11 @@ global limit errors can point to the document start.
   material; every site requires it if any configured listener enables HTTPS.
 - `tls`: distinct absolute `certificate` and `key` paths. Preflight parses bounded
   PEM inputs using Rustls/ring and X.509 validity parsing, checks key/certificate agreement and site DNS
-  coverage. It emits no key bytes or parser excerpts.
+  coverage. Private-key files must have no world permissions or group-write
+  permission; 0600 and controlled group-readable 0640 are accepted. The bounded
+  PEM read uses one allocation, rejects observed file changes and zeroizes the
+  temporary buffer on every exit path. This does not promise erasure of all
+  provider/process-memory copies. Diagnostics emit no key bytes or parser excerpts.
 - Routes: exactly one `exact` or `prefix` plus nested `handler`. Paths must start
   with `/` and contain no controls, percent escapes, query/fragment, backslash or
   dot segments; they are canonical configuration patterns, not raw request URLs.
@@ -321,7 +326,22 @@ first-chunk delivery is tested before the fixture backend is allowed to complete
 HTTP2 uses the same proxy/stream/pool policy. Unknown-size uploads become chunked
 HTTP/1.1 upstream requests, not whole-body memory collection.
 
-These are local implementation tests, not CoreX/Nextcloud qualification.
-WebSocket negotiation/tunnels, extended restart/rebind/backlog/cancellation cases,
-real CoreX persistence/benchmarks and Nextcloud disposable-data workflows remain
-required M3 work.
+Ordinary HTTP/1.1 WebSocket upgrades use the same TCP/Unix pools and admission
+budgets. Zubio validates GET, HTTP/1.1, Connection/Upgrade, version 13, a canonical
+Base64 key decoding to 16 bytes, the backend nonce acceptance and any selected
+subprotocol (at most 16 offers). Request bodies and Expect are rejected. Extension
+offers are stripped; backend-negotiated extensions are rejected. Compression is
+not negotiated. Backend HTTP authentication failures retain their normal status
+and end-to-end headers. HTTP/2 extended CONNECT and arbitrary upgrades are excluded.
+
+After a validated 101, bytes stream in both directions with finite buffers and
+backpressure, including bytes prefetched with either handshake. The tunnel never
+returns to HTTP parsing. Physical upstream reservations and the frontend request
+lease last until closure. Meaningful-I/O idle timeout, an independent blocked-write
+deadline in each direction, generation retirement and shutdown bound its lifetime.
+Opposite-direction keepalives cannot extend a blocked writer's deadline. Zubio
+relays frames opaquely; the application remains responsible for frame semantics.
+
+These are local implementation tests, not CoreX/Nextcloud qualification. Extended
+restart/rebind/backlog/cancellation cases, real CoreX persistence/benchmarks and
+Nextcloud disposable-data workflows remain required M3 work.

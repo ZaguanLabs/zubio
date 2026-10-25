@@ -15,6 +15,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use headers::{HeaderMapExt, SecWebsocketAccept, SecWebsocketKey};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -142,11 +143,14 @@ impl Backend {
                         count.fetch_add(1, Ordering::Relaxed);
                         let records = records.clone();
                         let release = release.clone();
+                        let socket_stop = token.clone();
                         connections.spawn(async move {
-                            let service = hyper::service::service_fn(move |request: http::Request<hyper::body::Incoming>| {
+                            let service = hyper::service::service_fn(move |mut request: http::Request<hyper::body::Incoming>| {
                                 let records = records.clone();
                                 let release = release.clone();
+                                let socket_stop = socket_stop.clone();
                                 async move {
+                                    if request.uri().path().starts_with("/ws") { return Ok::<_, hyper::Error>(websocket_fixture(&mut request, records, socket_stop)); }
                                     let (head, body) = request.into_parts();
                                     if head.uri.path() == "/reject" {
                                         let mut response = http::Response::new(Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync());
@@ -174,7 +178,7 @@ impl Backend {
                                     Ok::<_, hyper::Error>(response)
                                 }
                             });
-                            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), service).await;
+                            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(socket), service).with_upgrades().await;
                         });
                     }
                 }
@@ -190,6 +194,133 @@ impl Backend {
             task,
         })
     }
+}
+
+fn websocket_fixture(
+    request: &mut http::Request<hyper::body::Incoming>,
+    records: Arc<Mutex<Vec<Record>>>,
+    stop: CancellationToken,
+) -> http::Response<http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error>> {
+    let mut response = http::Response::new(
+        Full::new(Bytes::new())
+            .map_err(|never| match never {})
+            .boxed_unsync(),
+    );
+    if request.uri().path() == "/ws-auth" {
+        *response.status_mut() = http::StatusCode::UNAUTHORIZED;
+        response
+            .headers_mut()
+            .insert("www-authenticate", http::HeaderValue::from_static("Bearer"));
+        return response;
+    }
+    let Some(key) = request.headers().typed_get::<SecWebsocketKey>() else {
+        *response.status_mut() = http::StatusCode::BAD_REQUEST;
+        return response;
+    };
+    records
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(Record {
+            uri: request.uri().to_string(),
+            headers: request.headers().clone(),
+            body: Bytes::new(),
+        });
+    *response.status_mut() = http::StatusCode::SWITCHING_PROTOCOLS;
+    response
+        .headers_mut()
+        .insert("connection", http::HeaderValue::from_static("upgrade"));
+    response
+        .headers_mut()
+        .insert("upgrade", http::HeaderValue::from_static("websocket"));
+    response
+        .headers_mut()
+        .typed_insert(SecWebsocketAccept::from(key));
+    if request.headers().contains_key("sec-websocket-protocol") {
+        response.headers_mut().insert(
+            "sec-websocket-protocol",
+            http::HeaderValue::from_static("binary.test"),
+        );
+    }
+    match request.uri().path() {
+        "/ws-bad-accept" => {
+            response.headers_mut().insert(
+                "sec-websocket-accept",
+                http::HeaderValue::from_static("incorrect"),
+            );
+        }
+        "/ws-extension" => {
+            response.headers_mut().insert(
+                "sec-websocket-extensions",
+                http::HeaderValue::from_static("permessage-deflate"),
+            );
+        }
+        "/ws-bad-protocol" => {
+            response.headers_mut().insert(
+                "sec-websocket-protocol",
+                http::HeaderValue::from_static("not-offered"),
+            );
+        }
+        _ => {}
+    }
+    let idle = request.uri().path() == "/ws-idle";
+    let flood = request.uri().path() == "/ws-flood";
+    let upgraded = hyper::upgrade::on(request);
+    tokio::spawn(async move {
+        let work = async {
+            let mut socket = TokioIo::new(upgraded.await.map_err(io::Error::other)?);
+            if idle {
+                let mut one = [0];
+                let _ = socket.read(&mut one).await?;
+                return Ok::<_, io::Error>(());
+            }
+            if flood {
+                let (reader, mut writer) = tokio::io::split(socket);
+                let sending = async {
+                    writer.write_all(&[0x82, 127]).await?;
+                    writer
+                        .write_all(&(16u64 * 1024 * 1024).to_be_bytes())
+                        .await?;
+                    let buffer = vec![0; 65536];
+                    for _ in 0..256 {
+                        writer.write_all(&buffer).await?;
+                    }
+                    Ok::<_, io::Error>(())
+                };
+                let mut reader = reader.take(1024 * 1024);
+                let mut sink = tokio::io::sink();
+                let consuming = tokio::io::copy(&mut reader, &mut sink);
+                let _ = tokio::try_join!(sending, consuming);
+                return Ok(());
+            }
+            // A bounded fixture for small masked binary/ping/close frames, not a
+            // production WebSocket implementation or frame parser in Zubio.
+            for _ in 0..16 {
+                let mut head = [0; 2];
+                socket.read_exact(&mut head).await?;
+                let count = usize::from(head[1] & 0x7f);
+                if head[1] & 0x80 == 0 || count > 125 {
+                    return Err(io::Error::other("unexpected fixture frame"));
+                }
+                let mut mask = [0; 4];
+                socket.read_exact(&mut mask).await?;
+                let mut payload = vec![0; count];
+                socket.read_exact(&mut payload).await?;
+                for (index, byte) in payload.iter_mut().enumerate() {
+                    *byte ^= mask[index % 4];
+                }
+                let opcode = if head[0] == 0x89 { 0x8a } else { head[0] };
+                socket.write_all(&[opcode, count as u8]).await?;
+                socket.write_all(&payload).await?;
+                if opcode == 0x88 {
+                    socket.shutdown().await?;
+                    return Ok(());
+                }
+            }
+            Ok(())
+        };
+        tokio::select! { _ = stop.cancelled() => {}, _ = tokio::time::timeout(Duration::from_secs(5), work) => {} }
+    });
+    response
 }
 impl Drop for Backend {
     fn drop(&mut self) {
@@ -212,6 +343,16 @@ impl Server {
         endpoint: &str,
         extra_pool: &str,
         tls: bool,
+    ) -> Result<Self> {
+        Self::start_timeouts(scratch, endpoint, extra_pool, tls, 2, 2)
+    }
+    fn start_timeouts(
+        scratch: &common::Scratch,
+        endpoint: &str,
+        extra_pool: &str,
+        tls: bool,
+        progress: u32,
+        shutdown: u32,
     ) -> Result<Self> {
         let mut tls_config = String::new();
         if tls {
@@ -256,9 +397,9 @@ impl Server {
 [runtime]
 directory = {directory:?}
 [limits]
-progress_timeout_seconds = 2
+progress_timeout_seconds = {progress}
 header_timeout_seconds = 2
-shutdown_timeout_seconds = 2
+shutdown_timeout_seconds = {shutdown}
 [[listeners]]
 name = "test"
 address = "{address}"
@@ -716,6 +857,320 @@ async fn bodyless_statuses_and_head_metadata_keep_correct_framing() -> Result {
                         .contains("content-length: 12\r\n")
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+fn websocket_opening(path: &str, extra: &str) -> Result<Vec<u8>> {
+    let mut headers = http::HeaderMap::new();
+    headers.typed_insert(SecWebsocketKey::from([7; 16]));
+    let key = headers
+        .get("sec-websocket-key")
+        .ok_or("missing fixture key")?
+        .to_str()?;
+    Ok(format!("GET {path} HTTP/1.1\r\nHost: public.test\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n{extra}\r\n").into_bytes())
+}
+
+async fn read_head<T: AsyncRead + Unpin>(socket: &mut T) -> Result<String> {
+    let mut head = Vec::new();
+    loop {
+        let mut byte = [0];
+        socket.read_exact(&mut byte).await?;
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            return Ok(String::from_utf8(head)?);
+        }
+        if head.len() > 32768 {
+            return Err("fixture response header exceeded limit".into());
+        }
+    }
+}
+
+fn masked_frame(opcode: u8, payload: &[u8]) -> Result<Vec<u8>> {
+    let length = u8::try_from(payload.len())?;
+    if length > 125 {
+        return Err("fixture frame too large".into());
+    }
+    let mask = [0x12, 0x34, 0x56, 0x78];
+    let mut frame = vec![opcode, 0x80 | length];
+    frame.extend_from_slice(&mask);
+    frame.extend(
+        payload
+            .iter()
+            .enumerate()
+            .map(|(index, byte)| byte ^ mask[index % 4]),
+    );
+    Ok(frame)
+}
+
+async fn frontend_socket(
+    server: &Server,
+    scratch: &common::Scratch,
+    tls: bool,
+) -> Result<Box<dyn Socket>> {
+    let socket = tokio::net::TcpStream::connect(server.address).await?;
+    if !tls {
+        return Ok(Box::new(socket));
+    }
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+        scratch.path().join("tls.pem"),
+    )?)?)?;
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Box::new(
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("public.test")?, socket)
+            .await?,
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls() -> Result {
+    for unix in [false, true] {
+        for tls in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server = Server::start_protocol(&scratch, &backend.endpoint, "", tls)?;
+            let mut socket = frontend_socket(&server, &scratch, tls).await?;
+            let mut opening = websocket_opening(
+                "/ws",
+                "Sec-WebSocket-Protocol: binary.test, other\r\nSec-WebSocket-Extensions: permessage-deflate\r\n",
+            )?;
+            opening.extend_from_slice(&masked_frame(0x82, b"prefetched")?);
+            socket.write_all(&opening).await?;
+            let head =
+                tokio::time::timeout(Duration::from_secs(2), read_head(&mut socket)).await??;
+            assert!(
+                head.starts_with("HTTP/1.1 101 "),
+                "upgrade failed: {head:?}"
+            );
+            assert!(
+                head.to_ascii_lowercase()
+                    .contains("sec-websocket-protocol: binary.test\r\n")
+            );
+            assert!(
+                !head
+                    .to_ascii_lowercase()
+                    .contains("sec-websocket-extensions:")
+            );
+            assert!(!head.to_ascii_lowercase().contains("content-length:"));
+            let mut echoed = vec![0; 2 + b"prefetched".len()];
+            tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut echoed)).await??;
+            assert_eq!(&echoed[..2], &[0x82, 10]);
+            assert_eq!(&echoed[2..], b"prefetched");
+            let status = zubio::server::control(&server.config, false)?;
+            assert_eq!(status["upstream_connections"], 1);
+            assert_eq!(status["active_requests"], 1);
+            assert_eq!(status["pools"][0]["idle"], 0);
+            socket.write_all(&masked_frame(0x89, b"ping")?).await?;
+            let mut pong = [0; 6];
+            socket.read_exact(&mut pong).await?;
+            assert_eq!(&pong, b"\x8a\x04ping");
+            socket.write_all(&masked_frame(0x88, b"")?).await?;
+            let mut close = [0; 2];
+            socket.read_exact(&mut close).await?;
+            assert_eq!(close, [0x88, 0]);
+            socket.shutdown().await?;
+            let mut end = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut end)).await??;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if zubio::server::control(&server.config, false)?["upstream_connections"] == 0 {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "upgrade reservation leaked");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+            assert_eq!(records.len(), 1);
+            assert!(!records[0].headers.contains_key("sec-websocket-extensions"));
+            assert_eq!(
+                records[0].headers["x-forwarded-proto"],
+                if tls { "https" } else { "http" }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_rejects_bad_keys_versions_and_backend_negotiation() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let valid = String::from_utf8(websocket_opening("/ws", "")?)?;
+        for (request, code) in [
+            (
+                valid.replace("Sec-WebSocket-Version: 13", "Sec-WebSocket-Version: 12"),
+                426,
+            ),
+            (
+                valid.replace("BwcHBwcHBwcHBwcHBwcHBw==", "not-a-valid-key"),
+                400,
+            ),
+            (valid.replace("GET /ws", "POST /ws"), 405),
+            (
+                valid.replace("Connection: upgrade", "Connection: close, upgrade"),
+                400,
+            ),
+            (
+                valid.replace(
+                    "Sec-WebSocket-Version: 13",
+                    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: duplicate",
+                ),
+                400,
+            ),
+        ] {
+            let response = server.raw(request.as_bytes()).await?;
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {code} ")),
+                "unexpected validation: {response:?}"
+            );
+        }
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
+        for path in ["/ws-bad-accept", "/ws-extension", "/ws-bad-protocol"] {
+            let response = server
+                .raw(&websocket_opening(
+                    path,
+                    "Sec-WebSocket-Protocol: binary.test\r\n",
+                )?)
+                .await?;
+            assert!(
+                response.starts_with("HTTP/1.1 502 "),
+                "bad upgrade accepted: {response:?}"
+            );
+        }
+        let response = server.raw(&websocket_opening("/ws-auth", "")?).await?;
+        assert!(response.starts_with("HTTP/1.1 401 "));
+        assert!(
+            response
+                .to_ascii_lowercase()
+                .contains("www-authenticate: bearer\r\n")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_blocked_writer_expires_despite_opposite_direction_progress() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.set_recv_buffer_size(1024)?;
+        let mut socket = socket.connect(server.address).await?;
+        socket
+            .write_all(&websocket_opening("/ws-flood", "")?)
+            .await?;
+        assert!(read_head(&mut socket).await?.starts_with("HTTP/1.1 101 "));
+        // Never read the backend flood. Client-to-backend pings must not keep
+        // an independently blocked backend-to-client writer alive.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let status = zubio::server::control(&server.config, false)?;
+            if status["upstream_connections"] == 0 && status["active_requests"] == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "blocked WebSocket retained resources"
+            );
+            let _ = socket.write_all(&masked_frame(0x89, b"keepalive")?).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_idle_cancel_reload_and_shutdown_release_budgets() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let mut idle = tokio::net::TcpStream::connect(server.address).await?;
+        idle.write_all(&websocket_opening("/ws-idle", "")?).await?;
+        assert!(read_head(&mut idle).await?.starts_with("HTTP/1.1 101 "));
+        let mut end = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), idle.read_to_end(&mut end)).await??;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["upstream_connections"] != 0 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            zubio::server::control(&server.config, false)?["active_requests"],
+            0
+        );
+        drop(server);
+        // The first child was deliberately killed by the fixture; remove only
+        // its known control path before starting another child in this scratch.
+        let _ = std::fs::remove_file(scratch.path().join("control.sock"));
+        let mut server = Server::start_timeouts(&scratch, &backend.endpoint, "", false, 30, 1)?;
+        let mut cancelled = tokio::net::TcpStream::connect(server.address).await?;
+        cancelled.write_all(&websocket_opening("/ws", "")?).await?;
+        assert!(
+            read_head(&mut cancelled)
+                .await?
+                .starts_with("HTTP/1.1 101 ")
+        );
+        drop(cancelled);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["upstream_connections"] != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "client cancellation retained upstream"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut retiring = tokio::net::TcpStream::connect(server.address).await?;
+        retiring.write_all(&websocket_opening("/ws", "")?).await?;
+        assert!(read_head(&mut retiring).await?.starts_with("HTTP/1.1 101 "));
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        let mut end = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), retiring.read_to_end(&mut end)).await??;
+        assert_eq!(
+            zubio::server::control(&server.config, false)?["active_requests"],
+            0
+        );
+        let mut stopping = tokio::net::TcpStream::connect(server.address).await?;
+        stopping.write_all(&websocket_opening("/ws", "")?).await?;
+        assert!(read_head(&mut stopping).await?.starts_with("HTTP/1.1 101 "));
+        rustix::process::kill_process(
+            rustix::process::Pid::from_child(&server.child),
+            rustix::process::Signal::TERM,
+        )?;
+        let mut end = Vec::new();
+        tokio::time::timeout(Duration::from_secs(3), stopping.read_to_end(&mut end)).await??;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = server.child.try_wait()? {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if unix {
+            use std::os::unix::fs::FileTypeExt;
+            assert!(
+                std::fs::metadata(scratch.path().join("backend.sock"))?
+                    .file_type()
+                    .is_socket()
+            );
         }
     }
     Ok(())

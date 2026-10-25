@@ -80,6 +80,7 @@ pub(super) fn request(
         .keys()
         .filter(|name| {
             name.as_str().starts_with("x-forwarded-")
+                || name.as_str().starts_with("sec-websocket-")
                 || [
                     "forwarded",
                     "x-real-ip",

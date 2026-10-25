@@ -12,18 +12,27 @@ FPM configuration diagnostics and a bounded snapshot of 285 `.conf` files
 (432046 bytes). The snapshot excludes certificate/key files; FPM/configuration
 outputs may contain secrets and must never be committed. The vhost diagnostic
 has 122 namevhost lines and the module output has 94 module lines. The exact
-include-dump extraction identifies 135 configuration paths. These are diagnostic
+initial numeric include-dump extraction identifies 135 configuration paths. These are diagnostic
 counts, **not** a deduplicated site inventory or proof of effective policy.
 
 A second capture follows the **actual include dump**, rather than assuming a
 recursive directory walk covers symlinked configuration directories. It stores
-all 135 active `.conf` files (151592 bytes, zero read failures) separately under
+those 135 active `.conf` files (151592 bytes, zero read failures) separately under
 `active-httpd/`, with SHA-256, logical/resolved paths, mode and ownership in a
 private manifest. **111 logical paths resolve through aliases.** The earlier
 285-file walk is retained as separate evidence and must not be mistaken for
 complete active coverage. No certificate/key files were copied.
 
-Heuristic literal-DocumentRoot extraction finds 51 references and 22 distinct
+A subsequent capture includes the dump's `(*)` entrypoint and the configuration
+outside `/etc/httpd` omitted by the numeric/prefix extraction: **137 files,
+165669 bytes, zero read failures**. All earlier 135 hashes match. Private
+`all-active-files/` preserves the complete absolute-path namespace beneath its
+snapshot root; `all-active-files-manifest.json` records logical/resolved paths,
+ownership, modes, byte counts and hashes. This is the current include-dump capture;
+it still does not establish effective runtime policy. No certificate/key files
+were copied and original absolute include operands were not rewritten.
+
+Heuristic literal-DocumentRoot extraction from the 135-file capture finds 51 references and 22 distinct
 absolute roots. Read-only root/ancestor/index metadata and six root/ancestor
 `.htaccess` captures are private. This is not recursive `.htaccess` coverage or
 effective configuration analysis. Apache runtime diagnostics, CoreX systemd

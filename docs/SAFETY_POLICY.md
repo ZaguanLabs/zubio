@@ -23,6 +23,12 @@ paths, directive names, file hashes and locations remain visible, so protect
 reports as infrastructure metadata. Newly written reports use mode 0600 and
 create-new semantics, never overwrite.
 
+Private-key PEM reads use bounded, stable, single-allocation zeroizing buffers;
+files with world permissions or group-write permission fail validation. Controlled
+group-read access supports a restricted service/certificate-renewal arrangement.
+This limits temporary key exposure; it does not promise erasure of every key copy
+inside upstream providers, the allocator, registers or the operating system.
+
 The compiler, standard library, OS, dependency internals, native code and build
 toolchain remain trusted implementation. A clean lint/advisory check does not
 prove soundness or complete security. Review changes crossing a security

@@ -5,8 +5,8 @@ Apache/nginx migration. Unix sockets and TCP are first-class HTTP upstreams.
 
 Implemented checkpoints provide strict native configuration, bounded read-only
 Apache/nginx inspection, HTTP/1.1 + TLS HTTP/2 static serving, and fixed HTTP
-proxying over TCP/Unix sockets with bounded pooling and streaming. Private
-status/reload is available. WebSockets, FastCGI, conversion and production
+proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
+WebSockets. Private status/reload is available. FastCGI, conversion and production
 qualification remain mandatory work. No production services have been changed.
 
 ```console

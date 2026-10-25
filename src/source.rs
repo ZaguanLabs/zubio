@@ -29,6 +29,60 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     read_file_bounded(file, limit)
 }
 
+/// Read stable private material into one allocation, cleared on every exit path.
+pub(crate) fn read_secret_bounded(
+    path: &Path,
+    limit: u64,
+) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    let mut file = open_regular(path)?;
+    let before = file.metadata()?;
+    use std::os::unix::fs::PermissionsExt;
+    if before.permissions().mode() & 0o027 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private material must not be world-accessible or group-writable",
+        ));
+    }
+    if before.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private material exceeds limit",
+        ));
+    }
+    let capacity = usize::try_from(
+        before
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("private material length overflow"))?,
+    )
+    .map_err(io::Error::other)?;
+    // Reserve the complete read window before reading any secret bytes. Growth
+    // is an error instead of reallocating and leaving an earlier heap copy.
+    let mut bytes = zeroize::Zeroizing::new(vec![0; capacity]);
+    let mut used = 0;
+    while used < capacity {
+        match file.read(&mut bytes[used..]) {
+            Ok(0) => break,
+            Ok(count) => used += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let after = file.metadata()?;
+    if used as u64 != before.len()
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+        || before.permissions().mode() != after.permissions().mode()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private material changed during read",
+        ));
+    }
+    bytes.truncate(used);
+    Ok(bytes)
+}
+
 fn read_file_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;

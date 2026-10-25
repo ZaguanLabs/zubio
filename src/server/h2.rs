@@ -260,7 +260,11 @@ async fn send_response(
                 let count = capacity.min(data.len());
                 send.send_data(data.split_to(count), false)
                     .map_err(io::Error::other)?;
-                context.lease.bytes = context.lease.bytes.saturating_add(count as u64);
+                let _ = context.lease.bytes.fetch_update(
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                    |bytes| Some(bytes.saturating_add(count as u64)),
+                );
             }
         }
         send.send_data(Bytes::new(), true)

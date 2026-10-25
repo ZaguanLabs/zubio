@@ -347,6 +347,30 @@ fn tls_preflight_accepts_matching_material_and_rejects_mismatched_keys_and_names
         .map_err(|e| format!("{e:?}"))?;
     config.preflight().map_err(|e| format!("{e:?}"))?;
     assert!(!format!("{config:?}").contains("corex.example.test"));
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o644, 0o660] {
+        std::fs::set_permissions(
+            s.path().join("good.key"),
+            std::fs::Permissions::from_mode(mode),
+        )?;
+        assert!(
+            config
+                .preflight()
+                .err()
+                .unwrap_or_default()
+                .iter()
+                .any(|error| error.code == "E_TLS")
+        );
+    }
+    std::fs::set_permissions(
+        s.path().join("good.key"),
+        std::fs::Permissions::from_mode(0o640),
+    )?;
+    config.preflight().map_err(|e| format!("{e:?}"))?;
+    std::fs::set_permissions(
+        s.path().join("good.key"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
     for (cert, key) in [("good.pem", "other.key"), ("other.pem", "other.key")] {
         let config = config::parse(Path::new("config.toml"), &site_tls(cert, key))
             .map_err(|e| format!("{e:?}"))?;

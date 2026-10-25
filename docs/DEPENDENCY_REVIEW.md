@@ -144,6 +144,26 @@ vulnerabilities or informational warnings at RustSec revision
 ban, license and source checks with the previously reviewed duplicate-version
 warnings. These observations apply to this lockfile, not future updates.
 
+WebSocket/key-buffer integration makes two already-resolved crates direct:
+**base64 0.22.1** (`std`, defaults disabled) and **zeroize 1.9.1** (`alloc`,
+defaults disabled). The graph remains 170 packages. Source/API review checked
+Base64's fixed-output decode/error behavior and Zeroizing<Vec<u8>>'s drop and
+spare-capacity clearing. The key reader allocates its entire bounded window before
+reading secrets, avoiding reallocations that could leave older PEM allocations.
+No whole-process/provider-memory erasure guarantee is made. Neither selection
+adds a native provider or procedural macro. Existing `headers` typed
+SecWebsocketKey/Accept computes the protocol-required nonce response through its
+safe API; SHA-1 is used only for that mandated handshake, not authentication or
+TLS. Tests cover malformed keys, backend nonce/subprotocol/extension validation,
+duplex/prefetched traffic, cancellation and per-direction write stalls. Private-key
+preflight tests reject world-readable/group-writable files and accept controlled
+group-read permission. These are targeted source/API reviews, not independent
+whole-crate audits. Upstream sources are
+[base64](https://github.com/marshallpierce/rust-base64) and
+[zeroize](https://github.com/RustCrypto/utils/tree/master/zeroize); versioned
+[Base64 API](https://docs.rs/base64/0.22.1/base64/) and
+[Zeroizing API](https://docs.rs/zeroize/1.9.1/zeroize/struct.Zeroizing.html).
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),
