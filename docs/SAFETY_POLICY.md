@@ -1,0 +1,60 @@
+# Safety policy
+
+Zubio-owned Rust forbids unsafe code. This includes the library, executable,
+tests, examples, build scripts, benchmarks, fuzz harnesses and generated code in
+project crates. No local helper, native implementation or fork may bypass this
+ownership boundary. Maintained upstream dependencies may encapsulate unsafe or
+native code behind safe APIs, subject to the dependency review.
+
+`Cargo.toml` sets the workspace `unsafe_code` lint to `forbid`; each workspace
+package must inherit it. Every owned crate root also declares
+`#![forbid(unsafe_code)]`. Modules inherit the crate's prohibition.
+`scripts/check_safety.py` checks all Cargo-discovered roots and inheritance,
+compiles all targets, and demonstrates rejection of the inert negative-control
+fixture. The fixture is text input to rustc, not an application module or target.
+Clippy additionally denies unwrap/expect calls in owned Rust, including tests.
+
+Use safe dependency APIs, checked lengths, bounded input and queues, and explicit
+failure paths. Do not log source excerpts, credentials, key bytes, header values
+or application bodies. Native TOML errors report source positions without
+echoing parser messages that could contain input values. Validated configuration
+Debug output omits source text. Discovery reports omit argument values entirely;
+paths, directive names, file hashes and locations remain visible, so protect
+reports as infrastructure metadata. Newly written reports use mode 0600 and
+create-new semantics, never overwrite.
+
+The compiler, standard library, OS, dependency internals, native code and build
+toolchain remain trusted implementation. A clean lint/advisory check does not
+prove soundness or complete security. Review changes crossing a security
+boundary, retain adversarial tests and monitor the deployed dependency set.
+
+Run before each milestone push:
+
+```console
+cargo fetch --locked
+cargo fmt --all -- --check
+python3 scripts/check_safety.py
+cargo clippy --all-targets --locked --offline -- -D warnings
+cargo test --locked --offline
+cargo build --release --locked --offline
+cargo audit
+cargo deny check
+```
+
+The Gitea workflow in `.gitea/workflows/ci.yml` includes weekly advisory/source/
+license checks and uses pinned, explicitly sourced external actions with
+checkout credentials not persisted. It needs repository Actions enabled and an
+`ubuntu-latest` runner supporting the declared actions/toolchain installation,
+OpenSSL and a native build toolchain; the workflow provisions Python 3.12.
+See [Gitea Actions](https://docs.gitea.com/usage/actions/quickstart/).
+Runner availability, repository Actions settings and branch protection have not
+been verified or changed; the repository API requires authentication. Remote
+check status is evidence only once the workflow actually runs; local passing
+commands must not be described as a remotely verified build.
+
+An applicable unresolved vulnerability, owned unsafe code, failed required test
+or an unreviewed significant dependency boundary blocks a release. Fix or update
+the dependency, or record precise non-applicability for review; never add an
+unexplained advisory ignore. Project owner/deployer is initially responsible for
+monitoring CI/advisories, patching and rerunning checks; actual deployment and
+response windows must be recorded before cutover.

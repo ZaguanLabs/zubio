@@ -1,0 +1,647 @@
+//! Read-only, source-aware discovery. No conversion or equivalence is claimed.
+
+mod syntax;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    diagnostic::{Diagnostic, Location},
+    source::ReadRoot,
+};
+use syntax::Node;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Apache,
+    Nginx,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Supported,
+    ReviewRequired,
+    Blocking,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intent {
+    Context,
+    Include,
+    Names,
+    StaticFiles,
+    Proxy,
+    Fastcgi,
+    Tls,
+    AccessPolicy,
+    Rewrite,
+    Headers,
+    Operational,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Rule {
+    pub id: usize,
+    pub directive: String,
+    pub context: Vec<String>,
+    pub intent: Intent,
+    pub disposition: Disposition,
+    pub code: &'static str,
+    pub reason: &'static str,
+    pub location: Location,
+    pub include_chain: Vec<Location>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceFile {
+    pub path: String,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub report_version: u32,
+    pub source_kind: SourceKind,
+    pub deployable: bool,
+    pub files: Vec<SourceFile>,
+    pub rules: Vec<Rule>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub limitations: Vec<&'static str>,
+}
+
+/// Fixed discovery budgets; deliberately separate from HTTP serving limits.
+#[derive(Clone, Debug)]
+pub struct Budgets {
+    pub file_bytes: u64,
+    pub total_bytes: u64,
+    pub files: usize,
+    pub include_depth: usize,
+    pub rules: usize,
+    pub directory_entries: usize,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            file_bytes: 1_048_576,
+            total_bytes: 8_388_608,
+            files: 128,
+            include_depth: 16,
+            rules: 10_000,
+            directory_entries: 4096,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Options {
+    pub kind: SourceKind,
+    pub source: PathBuf,
+    /// Explicit containment boundary for includes. Defaults to the source parent.
+    pub root: Option<PathBuf>,
+    /// Apache's actual ServerRoot, when not established by a literal directive.
+    pub server_root: Option<PathBuf>,
+    pub budgets: Budgets,
+}
+
+/// Inspect supplied files only. Never invoke a server, shell, module or directive.
+/// An unavailable initial source/root is an I/O error; nested failures are blocking findings.
+pub fn inspect(options: Options) -> io::Result<Report> {
+    let source = options.source.canonicalize()?;
+    let root = options
+        .root
+        .as_deref()
+        .unwrap_or_else(|| source.parent().unwrap_or(Path::new("/")))
+        .canonicalize()?;
+    if !root.is_dir() || !source.starts_with(&root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "source must be contained in the discovery root",
+        ));
+    }
+    let server_root = options.server_root.map(|p| p.canonicalize()).transpose()?;
+    if server_root
+        .as_ref()
+        .is_some_and(|p| !p.is_dir() || !p.starts_with(&root))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ServerRoot must be a directory within the discovery root",
+        ));
+    }
+    let reader = ReadRoot::new(&root)?;
+    let relative = source.strip_prefix(&root).map_err(io::Error::other)?;
+    let bytes = reader.read(relative, options.budgets.file_bytes)?;
+    let config_prefix = source.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let mut discovery = Discovery {
+        kind: options.kind,
+        root,
+        config_prefix,
+        reader,
+        server_root,
+        budgets: options.budgets,
+        total_bytes: 0,
+        reads: 0,
+        scanned_entries: 0,
+        active: BTreeSet::new(),
+        files: BTreeMap::new(),
+        report: Report {
+            report_version: 1,
+            source_kind: options.kind,
+            deployable: false,
+            files: vec![],
+            rules: vec![],
+            diagnostics: vec![],
+            limitations: vec![
+                "inspection only: no configuration conversion or behavioral equivalence is implemented",
+                "directive argument values and source excerpts are omitted to avoid credential leakage",
+                "module/define/variable evaluation and effective inheritance require external evidence",
+                "document roots and .htaccess have not been walked; native migration remains blocked",
+            ],
+        },
+    };
+    discovery.visit(source, bytes, &[], &[]);
+    discovery.report.files = discovery.files.into_values().collect();
+    if discovery.report.rules.is_empty() && discovery.report.diagnostics.is_empty() {
+        discovery.report.diagnostics.push(Diagnostic::new(
+            "E_EMPTY_SOURCE",
+            "no source directives were discovered",
+            &options.source,
+            "",
+            0..0,
+        ));
+    }
+    Ok(discovery.report)
+}
+
+struct Discovery {
+    kind: SourceKind,
+    root: PathBuf,
+    config_prefix: PathBuf,
+    reader: ReadRoot,
+    server_root: Option<PathBuf>,
+    budgets: Budgets,
+    total_bytes: u64,
+    reads: usize,
+    scanned_entries: usize,
+    active: BTreeSet<PathBuf>,
+    files: BTreeMap<PathBuf, SourceFile>,
+    report: Report,
+}
+
+impl Discovery {
+    fn visit(&mut self, path: PathBuf, bytes: Vec<u8>, context: &[String], chain: &[Location]) {
+        if self.reads >= self.budgets.files
+            || chain.len() > self.budgets.include_depth
+            || self.total_bytes.saturating_add(bytes.len() as u64) > self.budgets.total_bytes
+        {
+            self.problem(
+                "E_DISCOVERY_LIMIT",
+                "discovery file/byte/include-depth budget exceeded",
+                &path,
+                "",
+                0..0,
+            );
+            return;
+        }
+        if !self.active.insert(path.clone()) {
+            self.problem("E_INCLUDE_CYCLE", "include cycle detected", &path, "", 0..0);
+            return;
+        }
+        self.reads += 1;
+        self.total_bytes += bytes.len() as u64;
+        let digest: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if self.files.get(&path).is_some_and(|f| f.sha256 != digest) {
+            self.problem(
+                "E_SOURCE_CHANGED",
+                "source changed during discovery",
+                &path,
+                "",
+                0..0,
+            );
+        }
+        self.files.insert(
+            path.clone(),
+            SourceFile {
+                path: path.display().to_string(),
+                bytes: bytes.len(),
+                sha256: digest,
+            },
+        );
+        match String::from_utf8(bytes) {
+            Ok(text) => match syntax::parse(&text, self.kind) {
+                Ok(nodes) => self.walk(&path, &text, &nodes, context, chain),
+                Err(e) => self.problem("E_SOURCE_SYNTAX", e.message, &path, &text, e.span),
+            },
+            Err(_) => self.problem(
+                "E_SOURCE_UTF8",
+                "source configuration must be UTF-8",
+                &path,
+                "",
+                0..0,
+            ),
+        }
+        self.active.remove(&path);
+    }
+
+    fn walk(
+        &mut self,
+        path: &Path,
+        text: &str,
+        nodes: &[Node],
+        context: &[String],
+        chain: &[Location],
+    ) {
+        for node in nodes {
+            if self.report.rules.len() >= self.budgets.rules || context.len() >= syntax::MAX_DEPTH {
+                self.problem(
+                    "E_DISCOVERY_LIMIT",
+                    "discovery rule/context budget exceeded",
+                    path,
+                    text,
+                    node.span.clone(),
+                );
+                return;
+            }
+            let name = match self.kind {
+                SourceKind::Apache => node.name.to_ascii_lowercase(),
+                SourceKind::Nginx => node.name.clone(),
+            };
+            let intent = classify(&name, self.kind, node.block);
+            let conditional = context.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
+                ) || matches!(classify(s, self.kind, true), Intent::Unknown)
+            });
+            let variable = node
+                .arguments
+                .iter()
+                .any(|a| a.contains('$') || a.contains("%{"));
+            let include = matches!(intent, Intent::Include);
+            let (disposition, code, reason) = if conditional {
+                (
+                    Disposition::Blocking,
+                    "E_CONDITIONAL",
+                    "effective conditional/macro context is unresolved; nested includes are not executed",
+                )
+            } else if variable {
+                (
+                    Disposition::Blocking,
+                    "E_VARIABLE",
+                    "source variables/expressions require explicit resolution; nothing was evaluated",
+                )
+            } else if matches!(intent, Intent::Unknown) {
+                (
+                    Disposition::Blocking,
+                    "E_UNSUPPORTED",
+                    "unrecognized directive/context may affect behavior or security",
+                )
+            } else if matches!(
+                name.as_str(),
+                "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
+            ) {
+                (
+                    Disposition::Blocking,
+                    "E_CONDITIONAL",
+                    "condition or macro requires evidence and is not evaluated",
+                )
+            } else if include {
+                (
+                    Disposition::Supported,
+                    "I_INCLUDE",
+                    "literal include discovery; this does not imply effective behavior is translated",
+                )
+            } else {
+                (
+                    Disposition::ReviewRequired,
+                    "R_BEHAVIOR",
+                    "source intent identified; effective scope and native equivalence are not established",
+                )
+            };
+            let index = self.report.rules.len();
+            self.report.rules.push(Rule {
+                id: index + 1,
+                directive: node.name.clone(),
+                context: context.to_vec(),
+                intent,
+                disposition,
+                code,
+                reason,
+                location: Location::new(path, text, node.span.clone()),
+                include_chain: chain.to_vec(),
+            });
+            if self.kind == SourceKind::Apache && name == "serverroot" && !conditional && !variable
+            {
+                if !context.is_empty() {
+                    self.block_rule(
+                        index,
+                        "E_SERVER_ROOT_CONTEXT",
+                        "ServerRoot outside global scope cannot establish include semantics",
+                    );
+                } else if node.arguments.len() == 1 {
+                    let candidate = Path::new(&node.arguments[0]);
+                    match candidate.canonicalize() {
+                        Ok(p) if candidate.is_absolute() && p.is_dir() && p.starts_with(&self.root) => self.server_root = Some(p),
+                        _ => self.block_rule(index, "E_SERVER_ROOT", "literal ServerRoot must be an existing absolute directory within discovery root"),
+                    }
+                } else {
+                    self.block_rule(
+                        index,
+                        "E_SERVER_ROOT",
+                        "ServerRoot requires one literal absolute directory",
+                    );
+                }
+            }
+            if include && disposition == Disposition::Supported {
+                if node.arguments.len() != 1 {
+                    self.block_rule(
+                        index,
+                        "E_INCLUDE_ARGS",
+                        "include requires exactly one literal path",
+                    );
+                } else {
+                    let mut next_chain = chain.to_vec();
+                    next_chain.push(Location::new(path, text, node.span.clone()));
+                    let optional = name == "includeoptional"
+                        || self.kind == SourceKind::Nginx && contains_glob(&node.arguments[0]);
+                    let before = self.report.diagnostics.len();
+                    match self.resolve_include(&node.arguments[0]) {
+                        Ok(paths) if paths.is_empty() && !optional => self.block_rule(
+                            index,
+                            "E_INCLUDE_MISSING",
+                            "mandatory include matched no files",
+                        ),
+                        Ok(paths) => {
+                            for included in paths {
+                                if next_chain.len() > self.budgets.include_depth
+                                    || self.reads >= self.budgets.files
+                                {
+                                    self.block_rule(
+                                        index,
+                                        "E_DISCOVERY_LIMIT",
+                                        "include file/depth budget exceeded",
+                                    );
+                                    break;
+                                }
+                                let result = included
+                                    .strip_prefix(&self.root)
+                                    .map_err(io::Error::other)
+                                    .and_then(|relative| {
+                                        self.reader.read(relative, self.budgets.file_bytes)
+                                    });
+                                match result {
+                                Ok(bytes) => self.visit(included, bytes, context, &next_chain),
+                                Err(_) => self.block_rule(index, "E_INCLUDE_READ", "included file is unreadable, nonregular or exceeds the byte budget"),
+                            }
+                            }
+                        }
+                        Err((code, reason)) => self.block_rule(index, code, reason),
+                    }
+                    if self.report.diagnostics.len() > before {
+                        self.block_rule(
+                            index,
+                            "E_INCLUDE_INCOMPLETE",
+                            "included source has blocking discovery errors; inspect diagnostics",
+                        );
+                    }
+                }
+            }
+            if node.block {
+                let mut nested = context.to_vec();
+                nested.push(name);
+                self.walk(path, text, &node.children, &nested, chain);
+            }
+        }
+    }
+
+    fn resolve_include(
+        &mut self,
+        value: &str,
+    ) -> Result<Vec<PathBuf>, (&'static str, &'static str)> {
+        let input = Path::new(value);
+        if value.is_empty() || value.contains("**") || value.as_bytes().contains(&0) {
+            return Err((
+                "E_INCLUDE_PATH",
+                "empty, recursive-glob or invalid include path is unsupported",
+            ));
+        }
+        let base = if input.is_absolute() {
+            Path::new("/")
+        } else if self.kind == SourceKind::Apache {
+            self.server_root.as_deref().ok_or((
+                "E_SERVER_ROOT_REQUIRED",
+                "relative Apache includes require a literal ServerRoot or --server-root",
+            ))?
+        } else {
+            &self.config_prefix
+        };
+        let mut paths = vec![base.to_path_buf()];
+        for component in input.components() {
+            match component {
+                Component::RootDir => continue,
+                Component::CurDir | Component::ParentDir | Component::Prefix(_) => {
+                    return Err((
+                        "E_INCLUDE_PATH",
+                        "include dot/prefix components are unsupported",
+                    ));
+                }
+                Component::Normal(part) => {
+                    let Some(part) = part.to_str() else {
+                        return Err(("E_INCLUDE_PATH", "include path must be UTF-8"));
+                    };
+                    let mut next = BTreeSet::new();
+                    if contains_glob(part) {
+                        let pattern = glob::Pattern::new(part)
+                            .map_err(|_| ("E_INCLUDE_PATTERN", "invalid include glob pattern"))?;
+                        for parent in &paths {
+                            match parent.canonicalize() {
+                                Ok(p) if p.starts_with(&self.root) => {}
+                                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                                _ => {
+                                    return Err((
+                                        "E_INCLUDE_ESCAPE",
+                                        "include glob would scan outside the discovery root",
+                                    ));
+                                }
+                            }
+                            let entries = match std::fs::read_dir(parent) {
+                                Ok(entries) => entries,
+                                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                                Err(_) => {
+                                    return Err((
+                                        "E_INCLUDE_READ",
+                                        "include glob directory is unreadable",
+                                    ));
+                                }
+                            };
+                            for entry in entries {
+                                self.scanned_entries = self.scanned_entries.saturating_add(1);
+                                if self.scanned_entries > self.budgets.directory_entries {
+                                    return Err((
+                                        "E_DISCOVERY_LIMIT",
+                                        "directory scan budget exceeded",
+                                    ));
+                                }
+                                let entry = entry.map_err(|_| {
+                                    ("E_INCLUDE_READ", "cannot read include directory entry")
+                                })?;
+                                if pattern.matches_path(Path::new(&entry.file_name())) {
+                                    next.insert(entry.path());
+                                }
+                            }
+                        }
+                    } else {
+                        next.extend(paths.iter().map(|p| p.join(part)));
+                    }
+                    paths = next.into_iter().collect();
+                }
+            }
+        }
+        let mut result = Vec::new();
+        for path in paths {
+            match path.canonicalize() {
+                Ok(path) if path.starts_with(&self.root) => result.push(path),
+                Ok(_) => {
+                    return Err((
+                        "E_INCLUDE_ESCAPE",
+                        "include escapes the explicit discovery root, possibly through a symlink",
+                    ));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(("E_INCLUDE_READ", "cannot resolve included path")),
+            }
+        }
+        result.sort();
+        result.dedup();
+        Ok(result)
+    }
+
+    fn block_rule(&mut self, index: usize, code: &'static str, reason: &'static str) {
+        if let Some(rule) = self.report.rules.get_mut(index) {
+            rule.disposition = Disposition::Blocking;
+            rule.code = code;
+            rule.reason = reason;
+        }
+    }
+
+    fn problem(
+        &mut self,
+        code: &'static str,
+        message: &'static str,
+        path: &Path,
+        text: &str,
+        span: std::ops::Range<usize>,
+    ) {
+        // Bound diagnostics too: stopping discovery must not grow another unbounded queue.
+        if self.report.diagnostics.len() < 128 {
+            self.report
+                .diagnostics
+                .push(Diagnostic::new(code, message, path, text, span));
+        }
+    }
+}
+
+fn contains_glob(s: &str) -> bool {
+    s.bytes().any(|c| matches!(c, b'*' | b'?' | b'['))
+}
+
+fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
+    use Intent::*;
+    match (format, name) {
+        (_, "include" | "includeoptional") => Include,
+        (
+            SourceKind::Apache,
+            "virtualhost" | "directory" | "directorymatch" | "location" | "locationmatch" | "files"
+            | "filesmatch" | "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro",
+        ) if block => Context,
+        (SourceKind::Nginx, "http" | "server" | "location" | "upstream" | "events" | "if")
+            if block =>
+        {
+            Context
+        }
+        (_, "servername" | "serveralias" | "server_name" | "listen") => Names,
+        (
+            _,
+            "documentroot" | "directoryindex" | "root" | "alias" | "index" | "options"
+            | "allowoverride" | "allowoverridelist" | "accessfilename",
+        ) => StaticFiles,
+        (
+            _,
+            "proxypass"
+            | "proxypassmatch"
+            | "proxypassreverse"
+            | "proxypreservehost"
+            | "proxy_pass"
+            | "proxy_set_header"
+            | "proxy_http_version"
+            | "proxy_buffering"
+            | "proxy_request_buffering"
+            | "proxy_next_upstream"
+            | "keepalive"
+            | "keepalive_timeout"
+            | "keepalive_requests",
+        ) => Proxy,
+        (
+            _,
+            "sethandler"
+            | "addhandler"
+            | "fastcgi_pass"
+            | "fastcgi_param"
+            | "fastcgi_index"
+            | "fastcgi_split_path_info"
+            | "fastcgi_keep_conn",
+        ) => Fastcgi,
+        (
+            _,
+            "sslengine"
+            | "sslcertificatefile"
+            | "sslcertificatekeyfile"
+            | "sslcertificatechainfile"
+            | "sslprotocol"
+            | "ssl_certificate"
+            | "ssl_certificate_key"
+            | "ssl_protocols",
+        ) => Tls,
+        (
+            _,
+            "require"
+            | "order"
+            | "allow"
+            | "deny"
+            | "authtype"
+            | "authname"
+            | "authuserfile"
+            | "auth_basic"
+            | "auth_basic_user_file"
+            | "satisfy",
+        ) => AccessPolicy,
+        (
+            _,
+            "rewriteengine" | "rewritecond" | "rewriterule" | "redirect" | "redirectmatch"
+            | "return" | "rewrite" | "try_files",
+        ) => Rewrite,
+        (_, "header" | "add_header" | "expires" | "addtype" | "types") => Headers,
+        (
+            _,
+            "serverroot" | "loadmodule" | "user" | "group" | "pid" | "pidfile" | "errorlog"
+            | "customlog" | "logformat" | "error_log" | "access_log" | "worker_processes"
+            | "worker_connections" | "sendfile" | "server_tokens",
+        ) => Operational,
+        _ => Unknown,
+    }
+}

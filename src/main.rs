@@ -1,0 +1,219 @@
+#![forbid(unsafe_code)]
+
+use std::{
+    fs::OpenOptions,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use clap::{Parser, Subcommand, ValueEnum};
+use serde::Serialize;
+use zubio::{
+    config,
+    diagnostic::Diagnostic,
+    discovery::{self, Budgets, Options, SourceKind},
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Zubio configuration validation and read-only migration inspection"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Validate configuration and preflight local resources; never bind or connect.
+    Check {
+        #[arg(long)]
+        config: PathBuf,
+        /// Validate syntax/semantics only, without checking local deployment files.
+        #[arg(long)]
+        schema_only: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect source configuration without executing directives or converting sites.
+    Migrate {
+        #[arg(value_enum)]
+        server: Server,
+        #[arg(long)]
+        source: PathBuf,
+        /// Explicit containment root for included files (default: source parent).
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Actual Apache ServerRoot for relative includes when not declared literally.
+        #[arg(long)]
+        server_root: Option<PathBuf>,
+        #[arg(long, required = true)]
+        inspect: bool,
+        /// Write a redacted JSON report to a new file; never overwrite.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Server {
+    Apache,
+    Nginx,
+}
+
+#[derive(Serialize)]
+struct CheckResult {
+    valid: bool,
+    preflight: bool,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = execute(cli.command);
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            // I/O errors contain no source contents; escape paths/control characters.
+            eprintln!("E_IO: {}", e.to_string().escape_debug());
+            ExitCode::from(3)
+        }
+    }
+}
+
+fn execute(command: Command) -> io::Result<u8> {
+    match command {
+        Command::Check {
+            config: path,
+            schema_only,
+            json,
+        } => {
+            let result = config::load(&path).and_then(|config| {
+                if schema_only {
+                    Ok(())
+                } else {
+                    config.preflight()
+                }
+            });
+            let valid = result.is_ok();
+            let diagnostics = result.err().unwrap_or_default();
+            let read_failure = diagnostics.iter().any(|d| d.code == "E_CONFIG_READ");
+            let output = CheckResult {
+                valid,
+                preflight: !schema_only,
+                diagnostics,
+            };
+            if json {
+                print_json(&output)?;
+            } else {
+                let mut stdout = io::stdout().lock();
+                for diagnostic in &output.diagnostics {
+                    writeln!(stdout, "{diagnostic}")?;
+                }
+                if valid {
+                    writeln!(
+                        stdout,
+                        "configuration valid ({})",
+                        if schema_only {
+                            "schema only; deployment resources not checked"
+                        } else {
+                            "local preflight; no listeners bound or upstreams dialed"
+                        }
+                    )?;
+                }
+            }
+            Ok(if read_failure {
+                3
+            } else if valid {
+                0
+            } else {
+                1
+            })
+        }
+        Command::Migrate {
+            server,
+            source,
+            root,
+            server_root,
+            inspect: _,
+            report,
+            json,
+        } => {
+            if matches!(server, Server::Nginx) && server_root.is_some() {
+                writeln!(
+                    io::stderr().lock(),
+                    "E_ARGUMENT: --server-root is only valid for Apache"
+                )?;
+                return Ok(2);
+            }
+            let report_data = discovery::inspect(Options {
+                kind: match server {
+                    Server::Apache => SourceKind::Apache,
+                    Server::Nginx => SourceKind::Nginx,
+                },
+                source,
+                root,
+                server_root,
+                budgets: Budgets::default(),
+            })?;
+            if let Some(path) = report {
+                write_report(&path, &report_data)?;
+            }
+            if json {
+                print_json(&report_data)?;
+            } else {
+                let mut stdout = io::stdout().lock();
+                writeln!(
+                    stdout,
+                    "inspection only: {} files, {} rules; native deployment blocked",
+                    report_data.files.len(),
+                    report_data.rules.len()
+                )?;
+                for rule in &report_data.rules {
+                    writeln!(
+                        stdout,
+                        "{}:{}:{}: {:?} {} [{}]: {}",
+                        rule.location.file.escape_debug(),
+                        rule.location.line,
+                        rule.location.column,
+                        rule.disposition,
+                        rule.directive.escape_debug(),
+                        rule.code,
+                        rule.reason
+                    )?;
+                }
+                for diagnostic in &report_data.diagnostics {
+                    writeln!(stdout, "{diagnostic}")?;
+                }
+                for limitation in &report_data.limitations {
+                    writeln!(stdout, "note: {limitation}")?;
+                }
+            }
+            // Conversion and effective-security analysis are intentionally not implemented yet.
+            Ok(1)
+        }
+    }
+}
+
+fn print_json(value: &impl Serialize) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, value)?;
+    writeln!(stdout)
+}
+
+fn write_report(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let bytes = serde_json::to_vec_pretty(value)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&bytes)?;
+    file.write_all(b"\n")?;
+    file.sync_all()
+}

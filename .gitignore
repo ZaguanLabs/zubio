@@ -1,0 +1,11 @@
+# Bit Lantern local data
+.bitlantern/
+
+# Atlas Scout local data
+.atlas/
+
+# Rust builds and private deployment evidence
+/target/
+/private/
+*.pem
+*.key

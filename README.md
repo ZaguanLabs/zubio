@@ -1,3 +1,30 @@
-# zubio
+# Zubio
 
-Zubio is a minimal web server written in Rust to keep it lean, fast and secure
+A focused Rust web server for the workloads on `fidelity`, with conservative
+Apache/nginx migration. Unix sockets and TCP are first-class HTTP upstreams.
+
+The first implementation checkpoint provides strict native configuration
+validation and bounded, read-only Apache/nginx inspection. **HTTP serving is not
+implemented yet.** No production services have been changed.
+
+```console
+cargo build --locked
+cargo run --locked -- check --config config/zubio.example.toml --schema-only
+cargo run --locked -- migrate nginx --source /snapshot/nginx/nginx.conf --inspect --json
+```
+
+The example uses placeholder `.test` names and endpoints. Current inspection
+reports intentionally exit 1 and declare deployment blocked: configuration
+conversion, effective security analysis and equivalence are not implemented.
+
+- [Implementation progress](docs/PROGRESS.md)
+- [Specification](docs/ZUBIO_PROJECT_SPEC.md)
+- [MVP implementation plan](docs/MVP_IMPLEMENTATION_PLAN.md)
+- [Configuration and CLI](docs/CONFIGURATION.md)
+- [Safety policy](docs/SAFETY_POLICY.md) and [dependency review](docs/DEPENDENCY_REVIEW.md)
+- [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
+
+Use Rust 1.95.0 (2024 edition). Zubio-owned code forbids unsafe Rust; reviewed
+dependencies may contain unsafe/native internals behind safe APIs. Before a
+milestone push run formatting, safety enforcement, Clippy, tests, release build,
+cargo-audit and cargo-deny as documented in the safety policy.

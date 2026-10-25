@@ -1,0 +1,4 @@
+// Inert negative-control input. This file is not a Cargo target or Rust module.
+fn main() {
+    unsafe {}
+}

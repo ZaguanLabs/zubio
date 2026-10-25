@@ -1,0 +1,334 @@
+#![forbid(unsafe_code)]
+
+mod common;
+
+use std::path::Path;
+use zubio::config;
+
+const EXAMPLE: &str = include_str!("../config/zubio.example.toml");
+
+fn rejected(text: &str, code: &str) {
+    let errors = match config::parse(Path::new("config.toml"), text) {
+        Ok(_) => panic!("invalid configuration passed validation"),
+        Err(errors) => errors,
+    };
+    assert!(
+        errors.iter().any(|e| e.code == code),
+        "expected {code}, got {errors:?}"
+    );
+}
+
+#[test]
+fn example_preserves_distinct_tcp_and_unix_endpoints() -> Result<(), Box<dyn std::error::Error>> {
+    let compiled =
+        config::parse(Path::new("example.toml"), EXAMPLE).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(compiled.upstreams().count(), 2);
+    assert!(
+        compiled
+            .upstreams()
+            .any(|u| matches!(u.endpoint, config::Endpoint::Unix { .. }))
+    );
+    assert!(
+        compiled
+            .upstreams()
+            .any(|u| matches!(u.endpoint, config::Endpoint::Tcp { .. }))
+    );
+    assert_eq!(compiled.sites().count(), 2);
+    Ok(())
+}
+
+#[test]
+fn rejects_unknown_fields_at_all_security_boundaries() {
+    for (old, new) in [
+        ("schema_version = 1", "schema_version = 1\nunknown = true"),
+        (
+            "name = \"local-http\"",
+            "name = \"local-http\"\nunsafe_mode = true",
+        ),
+        (
+            "path = \"/run/corex/corex.sock\"",
+            "path = \"/run/corex/corex.sock\"\naddress = \"127.0.0.1:1234\"",
+        ),
+        ("kind = \"proxy\"", "kind = \"proxy\"\nignore_auth = true"),
+    ] {
+        rejected(&EXAMPLE.replacen(old, new, 1), "E_TOML");
+    }
+}
+
+#[test]
+fn rejects_missing_and_unknown_transport_variants() {
+    rejected(
+        &EXAMPLE.replace("transport = \"unix\"", "transport = \"magic\""),
+        "E_TOML",
+    );
+    rejected(&EXAMPLE.replace("transport = \"unix\"\n", ""), "E_TOML");
+}
+
+#[test]
+fn enforces_private_upstream_addresses_and_nonzero_ports() {
+    for address in [
+        "0.0.0.0:3000",
+        "8.8.8.8:80",
+        "127.0.0.1:0",
+        "[::]:3000",
+        "[2001:4860:4860::8888]:80",
+        "[::ffff:8.8.8.8]:80",
+    ] {
+        rejected(&EXAMPLE.replace("127.0.0.1:3000", address), "E_ENDPOINT");
+    }
+}
+
+#[test]
+fn rejects_socket_path_traversal_nul_and_length() {
+    for path in [
+        "relative.sock".to_string(),
+        "/run/../secret.sock".into(),
+        "/run/./app.sock".into(),
+        format!("/{}", "x".repeat(107)),
+        "/".into(),
+    ] {
+        rejected(
+            &EXAMPLE.replace("/run/corex/corex.sock", &path),
+            "E_ENDPOINT",
+        );
+    }
+    rejected(
+        &EXAMPLE.replace("/run/corex/corex.sock", "/run/\\u0000.sock"),
+        "E_ENDPOINT",
+    );
+}
+
+#[test]
+fn validates_authority_independently_of_transport() {
+    for authority in [
+        "user:pass@host.test",
+        "host.test:0",
+        "host.test:70000",
+        "[::1]:bad",
+        "/run/corex.sock",
+        "host.test/path",
+    ] {
+        rejected(
+            &EXAMPLE.replace(
+                "authority = \"corex.example.test\"",
+                &format!("authority = \"{authority}\""),
+            ),
+            "E_AUTHORITY",
+        );
+    }
+}
+
+#[test]
+fn rejects_case_insensitive_site_collisions_and_wildcards() {
+    rejected(
+        &EXAMPLE.replace(
+            "names = [\"app.example.test\"]",
+            "names = [\"COREX.EXAMPLE.TEST\"]",
+        ),
+        "E_HOST",
+    );
+    rejected(
+        &EXAMPLE.replace(
+            "names = [\"app.example.test\"]",
+            "names = [\"*.example.test\"]",
+        ),
+        "E_HOST",
+    );
+}
+
+#[test]
+fn rejects_bad_origins_without_exposing_credentials() {
+    let secret = "do-not-print-this-password";
+    let text = EXAMPLE.replace(
+        "http://corex.example.test",
+        &format!("http://user:{secret}@corex.example.test"),
+    );
+    let errors = config::parse(Path::new("config.toml"), &text)
+        .err()
+        .unwrap_or_default();
+    assert!(errors.iter().any(|e| e.code == "E_ORIGIN"));
+    assert!(!format!("{errors:?}").contains(secret));
+}
+
+#[test]
+fn rejects_unknown_upstreams_and_protocol_confusion() {
+    rejected(
+        &EXAMPLE.replace("upstream = \"corex\"", "upstream = \"missing\""),
+        "E_UPSTREAM_REF",
+    );
+    rejected(
+        &EXAMPLE.replacen("protocol = \"http\"", "protocol = \"fastcgi\"", 1),
+        "E_UPSTREAM_REF",
+    );
+}
+
+#[test]
+fn rejects_ambiguous_route_matchers() {
+    rejected(
+        &EXAMPLE.replacen("prefix = \"/\"", "prefix = \"/\"\nexact = \"/\"", 1),
+        "E_ROUTE",
+    );
+    for path in [
+        "../private",
+        "/%2e%2e",
+        "/../secret",
+        "/app?admin",
+        "//other.test",
+    ] {
+        rejected(
+            &EXAMPLE.replacen("prefix = \"/\"", &format!("prefix = \"{path}\""), 1),
+            "E_ROUTE",
+        );
+    }
+}
+
+#[test]
+fn rejects_contradictory_limits_and_pool_budgets() {
+    rejected(
+        &EXAMPLE.replace(
+            "schema_version = 1",
+            "schema_version = 1\n[limits]\nconnections = 1",
+        ),
+        "E_LIMIT_RELATION",
+    );
+    rejected(
+        &EXAMPLE.replace(
+            "[upstreams.endpoint]",
+            "[upstreams.pool]\nconnections = 2\nidle_connections = 3\n[upstreams.endpoint]",
+        ),
+        "E_POOL",
+    );
+    rejected(
+        &EXAMPLE.replace(
+            "[upstreams.endpoint]",
+            "[upstreams.pool]\nreuse = false\n[upstreams.endpoint]",
+        ),
+        "E_POOL",
+    );
+}
+
+#[test]
+fn reports_overlapping_listeners() {
+    let text = EXAMPLE.replace(
+        "[[upstreams]]",
+        "[[listeners]]\nname = \"collision\"\naddress = \"0.0.0.0:8080\"\n\n[[upstreams]]",
+    );
+    rejected(&text, "E_LISTENER_OVERLAP");
+}
+
+#[test]
+fn requires_tls_for_https_and_never_dumps_bad_source_values() {
+    rejected(
+        &EXAMPLE.replace(
+            "name = \"local-http\"",
+            "name = \"local-http\"\nhttps = true",
+        ),
+        "E_TLS_REQUIRED",
+    );
+    let secret = "do-not-print-this-value";
+    let text = EXAMPLE.replace("transport = \"unix\"", &format!("transport = \"{secret}\""));
+    let errors = config::parse(Path::new("config.toml"), &text)
+        .err()
+        .unwrap_or_default();
+    assert!(errors.iter().any(|e| e.location.line > 1));
+    assert!(!format!("{errors:?}").contains(secret));
+}
+
+#[test]
+fn preflight_rejects_missing_roots_and_tls_material() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = common::Scratch::new()?;
+    let root = scratch.path().join("absent");
+    let text = EXAMPLE.replacen(
+        "kind = \"proxy\"\nupstream = \"corex\"",
+        &format!("kind = \"static\"\nroot = {:?}", root),
+        1,
+    );
+    let config = config::parse(Path::new("config.toml"), &text).map_err(|e| format!("{e:?}"))?;
+    let errors = config.preflight().err().unwrap_or_default();
+    assert!(errors.iter().any(|e| e.code == "E_RESOURCE"));
+    let bad = scratch.write("bad-cert.pem", "invalid certificate")?;
+    let key = scratch.write("bad-key.pem", "do-not-print-key-material")?;
+    let text = EXAMPLE.replacen(
+        "[[sites.routes]]",
+        &format!("[sites.tls]\ncertificate = {bad:?}\nkey = {key:?}\n\n[[sites.routes]]"),
+        1,
+    );
+    let config = config::parse(Path::new("config.toml"), &text).map_err(|e| format!("{e:?}"))?;
+    let errors = config.preflight().err().unwrap_or_default();
+    assert!(errors.iter().any(|e| e.code == "E_TLS"));
+    assert!(!format!("{errors:?}").contains("do-not-print-key-material"));
+    Ok(())
+}
+
+#[test]
+fn tls_preflight_accepts_matching_material_and_rejects_mismatched_keys_and_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        os::unix::net::UnixListener,
+        process::{Command, Stdio},
+    };
+    let s = common::Scratch::new()?;
+    let socket = s.path().join("app.sock");
+    let _listener = UnixListener::bind(&socket)?;
+    for (name, domain) in [
+        ("good", "corex.example.test"),
+        ("other", "other.example.test"),
+    ] {
+        let status = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+            ])
+            .arg(format!("/CN={domain}"))
+            .arg("-addext")
+            .arg(format!("subjectAltName=DNS:{domain}"))
+            .arg("-keyout")
+            .arg(s.path().join(format!("{name}.key")))
+            .arg("-out")
+            .arg(s.path().join(format!("{name}.pem")))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        assert!(status.success(), "openssl fixture generation failed");
+    }
+    let text = EXAMPLE.replace(
+        "/run/corex/corex.sock",
+        socket.to_str().ok_or("non-UTF8 fixture")?,
+    );
+    let site_tls = |cert: &str, key: &str| {
+        text.replacen(
+            "[[sites.routes]]",
+            &format!(
+                "[sites.tls]\ncertificate = {:?}\nkey = {:?}\n\n[[sites.routes]]",
+                s.path().join(cert),
+                s.path().join(key)
+            ),
+            1,
+        )
+    };
+    let config = config::parse(Path::new("config.toml"), &site_tls("good.pem", "good.key"))
+        .map_err(|e| format!("{e:?}"))?;
+    config.preflight().map_err(|e| format!("{e:?}"))?;
+    assert!(!format!("{config:?}").contains("corex.example.test"));
+    for (cert, key) in [("good.pem", "other.key"), ("other.pem", "other.key")] {
+        let config = config::parse(Path::new("config.toml"), &site_tls(cert, key))
+            .map_err(|e| format!("{e:?}"))?;
+        assert!(
+            config
+                .preflight()
+                .err()
+                .unwrap_or_default()
+                .iter()
+                .any(|e| e.code == "E_TLS")
+        );
+    }
+    Ok(())
+}

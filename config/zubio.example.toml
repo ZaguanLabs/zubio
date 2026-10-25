@@ -1,0 +1,45 @@
+# Foundation schema example. These are placeholders, not fidelity inventory.
+# There is no `run` command yet. `check --schema-only` needs no deployment files.
+schema_version = 1
+
+[[listeners]]
+name = "local-http"
+address = "127.0.0.1:8080"
+
+[[upstreams]]
+name = "corex"
+protocol = "http"
+authority = "corex.example.test"
+
+[upstreams.endpoint]
+transport = "unix"
+path = "/run/corex/corex.sock"
+
+[[upstreams]]
+name = "app"
+protocol = "http"
+authority = "app.example.test"
+
+[upstreams.endpoint]
+transport = "tcp"
+address = "127.0.0.1:3000"
+
+[[sites]]
+names = ["corex.example.test"]
+public_origin = "http://corex.example.test"
+
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "corex"
+
+[[sites]]
+names = ["app.example.test"]
+public_origin = "http://app.example.test"
+
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "app"

@@ -1,0 +1,750 @@
+//! Strict native configuration parsing, semantic compilation and local preflight.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
+    ops::Range,
+    path::{Component, Path, PathBuf},
+};
+
+use http::Uri;
+use serde::Deserialize;
+use toml::Spanned;
+
+use crate::{diagnostic::Diagnostic, source::read_bounded};
+
+const MAX_CONFIG_BYTES: u64 = 1_048_576;
+const MAX_MATERIAL_BYTES: u64 = 1_048_576;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    schema_version: Spanned<u32>,
+    listeners: Vec<Spanned<Listener>>,
+    #[serde(default)]
+    limits: Limits,
+    #[serde(default)]
+    upstreams: Vec<Spanned<Upstream>>,
+    sites: Vec<Spanned<Site>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listener {
+    pub name: String,
+    pub address: SocketAddr,
+    #[serde(default)]
+    pub https: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub connections: u32,
+    pub active_requests: u32,
+    pub per_peer_connections: u32,
+    pub header_bytes: u32,
+    pub header_count: u32,
+    pub request_target_bytes: u32,
+    pub body_bytes: u64,
+    pub stream_buffer_bytes: u32,
+    pub buffered_bytes: u64,
+    pub handshake_timeout_seconds: u32,
+    pub header_timeout_seconds: u32,
+    pub progress_timeout_seconds: u32,
+    pub idle_timeout_seconds: u32,
+    pub shutdown_timeout_seconds: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 1024,
+            active_requests: 512,
+            per_peer_connections: 32,
+            header_bytes: 32768,
+            header_count: 100,
+            request_target_bytes: 8192,
+            body_bytes: 16 * 1024 * 1024,
+            stream_buffer_bytes: 65536,
+            buffered_bytes: 64 * 1024 * 1024,
+            handshake_timeout_seconds: 10,
+            header_timeout_seconds: 10,
+            progress_timeout_seconds: 30,
+            idle_timeout_seconds: 30,
+            shutdown_timeout_seconds: 30,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamProtocol {
+    Http,
+    Fastcgi,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Upstream {
+    pub name: String,
+    pub protocol: UpstreamProtocol,
+    pub endpoint: Endpoint,
+    pub authority: Option<String>,
+    #[serde(default)]
+    pub pool: Pool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Endpoint {
+    Tcp { address: SocketAddr },
+    Unix { path: PathBuf },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Pool {
+    pub connections: u32,
+    pub idle_connections: u32,
+    pub waiting_requests: u32,
+    pub wait_timeout_seconds: u32,
+    pub connect_timeout_seconds: u32,
+    pub idle_timeout_seconds: u32,
+    pub max_age_seconds: u32,
+    pub max_requests: u32,
+    pub reuse: bool,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            connections: 32,
+            idle_connections: 8,
+            waiting_requests: 32,
+            wait_timeout_seconds: 5,
+            connect_timeout_seconds: 5,
+            idle_timeout_seconds: 15,
+            max_age_seconds: 300,
+            max_requests: 1000,
+            reuse: true,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Site {
+    pub names: Vec<String>,
+    pub public_origin: String,
+    pub tls: Option<Tls>,
+    pub routes: Vec<Spanned<Route>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tls {
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+impl std::fmt::Debug for Tls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tls { certificate: [path], key: [redacted] }")
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub exact: Option<String>,
+    pub prefix: Option<String>,
+    pub handler: Handler,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Handler {
+    Static {
+        root: PathBuf,
+        #[serde(default = "index_files")]
+        index: Vec<String>,
+    },
+    Proxy {
+        upstream: String,
+    },
+    Fastcgi {
+        upstream: String,
+        script: PathBuf,
+        script_name: String,
+        #[serde(default)]
+        path_info: bool,
+    },
+    Deny,
+    Redirect {
+        location: String,
+        #[serde(default = "redirect_status")]
+        status: u16,
+    },
+}
+
+fn index_files() -> Vec<String> {
+    vec!["index.html".into()]
+}
+fn redirect_status() -> u16 {
+    308
+}
+
+/// A semantically validated configuration. Construction is restricted to this module.
+pub struct ValidatedConfig {
+    document: Document,
+    path: PathBuf,
+    text: String,
+}
+
+impl std::fmt::Debug for ValidatedConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ValidatedConfig")
+            .field("path", &self.path)
+            .field("sites", &self.document.sites.len())
+            .field("upstreams", &self.document.upstreams.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ValidatedConfig {
+    pub fn sites(&self) -> impl Iterator<Item = &Site> {
+        self.document.sites.iter().map(Spanned::get_ref)
+    }
+    pub fn upstreams(&self) -> impl Iterator<Item = &Upstream> {
+        self.document.upstreams.iter().map(Spanned::get_ref)
+    }
+    pub fn listeners(&self) -> impl Iterator<Item = &Listener> {
+        self.document.listeners.iter().map(Spanned::get_ref)
+    }
+    pub fn limits(&self) -> &Limits {
+        &self.document.limits
+    }
+
+    /// Check local resources without binding, dialing upstreams or modifying services.
+    /// These are diagnostics, not file confinement for the future request handler.
+    pub fn preflight(&self) -> Result<(), Vec<Diagnostic>> {
+        let mut errors = Vec::new();
+        for upstream in &self.document.upstreams {
+            if let Endpoint::Unix { path } = &upstream.get_ref().endpoint {
+                use std::os::unix::fs::FileTypeExt;
+                if !std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+                    errors.push(self.issue("E_SOCKET", "Unix endpoint must exist and identify an accessible socket; no connection was attempted", upstream.span()));
+                }
+            }
+        }
+        for entry in &self.document.sites {
+            let site = entry.get_ref();
+            if let Some(tls) = &site.tls
+                && check_tls(tls, &site.names).is_err()
+            {
+                errors.push(self.issue("E_TLS", "TLS certificate/key is unreadable, invalid, mismatched or does not cover site names", entry.span()));
+            }
+            for route in &site.routes {
+                let ok = match &route.get_ref().handler {
+                    Handler::Static { root, .. } => std::fs::read_dir(root).is_ok(),
+                    Handler::Fastcgi { script, .. } => crate::source::open_regular(script).is_ok(),
+                    _ => true,
+                };
+                if !ok {
+                    errors.push(self.issue(
+                        "E_RESOURCE",
+                        "handler root/script must exist and be accessible to this user",
+                        route.span(),
+                    ));
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn issue(&self, code: &'static str, message: &str, span: Range<usize>) -> Diagnostic {
+        Diagnostic::new(code, message, &self.path, &self.text, span)
+    }
+}
+
+/// Load a bounded UTF-8 document, then compile its semantic rules.
+pub fn load(path: &Path) -> Result<ValidatedConfig, Vec<Diagnostic>> {
+    let bytes = read_bounded(path, MAX_CONFIG_BYTES).map_err(|_| {
+        vec![Diagnostic::new(
+            "E_CONFIG_READ",
+            "cannot read configuration as a regular file within the 1 MiB limit",
+            path,
+            "",
+            0..0,
+        )]
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        vec![Diagnostic::new(
+            "E_CONFIG_UTF8",
+            "configuration must be UTF-8",
+            path,
+            "",
+            0..0,
+        )]
+    })?;
+    parse(path, &text)
+}
+
+/// Parse without filesystem preflight, useful for tooling and isolated tests.
+pub fn parse(path: &Path, text: &str) -> Result<ValidatedConfig, Vec<Diagnostic>> {
+    if text.len() > MAX_CONFIG_BYTES as usize {
+        return Err(vec![Diagnostic::new(
+            "E_CONFIG_SIZE",
+            "configuration exceeds 1 MiB",
+            path,
+            "",
+            0..0,
+        )]);
+    }
+    let document: Document = toml::from_str(text).map_err(|e: toml::de::Error| {
+        vec![Diagnostic::new(
+            "E_TOML",
+            "invalid TOML, unknown field or ill-typed configuration value",
+            path,
+            text,
+            e.span().unwrap_or(0..0),
+        )]
+    })?;
+    let mut config = ValidatedConfig {
+        document,
+        path: path.into(),
+        text: text.into(),
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+impl ValidatedConfig {
+    fn validate(&mut self) -> Result<(), Vec<Diagnostic>> {
+        let mut errors = Vec::new();
+        let mut add = |code, message: &str, span| {
+            if errors.len() < 128 {
+                errors.push(self.issue(code, message, span));
+            }
+        };
+        let d = &self.document;
+        if *d.schema_version.get_ref() != 1 {
+            add(
+                "E_SCHEMA",
+                "schema_version must be 1",
+                d.schema_version.span(),
+            );
+        }
+        if d.listeners.is_empty()
+            || d.listeners.len() > 32
+            || d.sites.is_empty()
+            || d.sites.len() > 1024
+            || d.upstreams.len() > 1024
+        {
+            add(
+                "E_COUNT",
+                "require 1..32 listeners, 1..1024 sites and at most 1024 upstreams",
+                0..0,
+            );
+        }
+        let mut listener_names = BTreeSet::new();
+        let mut listeners = Vec::<SocketAddr>::new();
+        for entry in &d.listeners {
+            let v = entry.get_ref();
+            if !valid_id(&v.name) || !listener_names.insert(v.name.clone()) || v.address.port() == 0
+            {
+                add(
+                    "E_LISTENER",
+                    "listener needs a unique identifier and a nonzero port",
+                    entry.span(),
+                );
+            }
+            if listeners
+                .iter()
+                .any(|previous| addresses_overlap(*previous, v.address))
+            {
+                add(
+                    "E_LISTENER_OVERLAP",
+                    "listener address overlaps another listener",
+                    entry.span(),
+                );
+            }
+            listeners.push(v.address);
+        }
+        let l = &d.limits;
+        if [
+            l.connections,
+            l.active_requests,
+            l.per_peer_connections,
+            l.header_bytes,
+            l.header_count,
+            l.request_target_bytes,
+            l.stream_buffer_bytes,
+            l.handshake_timeout_seconds,
+            l.header_timeout_seconds,
+            l.progress_timeout_seconds,
+            l.idle_timeout_seconds,
+            l.shutdown_timeout_seconds,
+        ]
+        .contains(&0)
+            || l.body_bytes == 0
+            || l.buffered_bytes == 0
+        {
+            add(
+                "E_LIMIT",
+                "resource limits and timeouts must be positive",
+                0..0,
+            );
+        }
+        if l.per_peer_connections > l.connections
+            || l.header_bytes > l.stream_buffer_bytes
+            || u64::from(l.stream_buffer_bytes) > l.buffered_bytes
+            || l.request_target_bytes > l.header_bytes
+        {
+            add(
+                "E_LIMIT_RELATION",
+                "peer/target/header/stream limits exceed their containing budgets",
+                0..0,
+            );
+        }
+        let mut upstreams = BTreeMap::new();
+        for entry in &d.upstreams {
+            let u = entry.get_ref();
+            if !valid_id(&u.name) || upstreams.insert(u.name.as_str(), &u.protocol).is_some() {
+                add(
+                    "E_UPSTREAM_NAME",
+                    "upstream identifier must be valid and unique",
+                    entry.span(),
+                );
+            }
+            let endpoint_ok = match &u.endpoint {
+                Endpoint::Tcp { address } => private_ip(address.ip()) && address.port() != 0,
+                Endpoint::Unix { path } => valid_socket_path(path),
+            };
+            if !endpoint_ok {
+                add(
+                    "E_ENDPOINT",
+                    "upstream needs a private TCP address/nonzero port or an absolute Unix socket path of at most 107 bytes without dot components",
+                    entry.span(),
+                );
+            }
+            if (u.protocol == UpstreamProtocol::Http
+                && !u.authority.as_deref().is_some_and(valid_authority))
+                || (u.protocol == UpstreamProtocol::Fastcgi && u.authority.is_some())
+            {
+                add(
+                    "E_AUTHORITY",
+                    "HTTP upstream requires a valid authority; FastCGI must not define one",
+                    entry.span(),
+                );
+            }
+            let p = &u.pool;
+            if p.connections == 0
+                || p.connections > l.connections
+                || p.idle_connections > p.connections
+                || (!p.reuse && p.idle_connections != 0)
+                || p.waiting_requests > l.active_requests
+                || [
+                    p.wait_timeout_seconds,
+                    p.connect_timeout_seconds,
+                    p.idle_timeout_seconds,
+                    p.max_age_seconds,
+                    p.max_requests,
+                ]
+                .contains(&0)
+            {
+                add(
+                    "E_POOL",
+                    "pool limits/timeouts must be positive and fit global budgets; disabled reuse requires zero idle connections",
+                    entry.span(),
+                );
+            }
+            if u.protocol == UpstreamProtocol::Fastcgi && (p.reuse || p.idle_connections != 0) {
+                add(
+                    "E_FCGI_POOL",
+                    "FastCGI requires reuse = false and idle_connections = 0 in this release",
+                    entry.span(),
+                );
+            }
+        }
+        let needs_tls = d.listeners.iter().any(|l| l.get_ref().https);
+        let mut host_owners = BTreeSet::new();
+        for entry in &d.sites {
+            let site = entry.get_ref();
+            if site.names.is_empty()
+                || site.names.len() > 100
+                || site.routes.is_empty()
+                || site.routes.len() > 1024
+            {
+                add(
+                    "E_SITE_COUNT",
+                    "site needs 1..100 names and 1..1024 explicit routes",
+                    entry.span(),
+                );
+            }
+            for name in &site.names {
+                if !valid_hostname(name) || !host_owners.insert(name.to_ascii_lowercase()) {
+                    add(
+                        "E_HOST",
+                        "hostname must be an explicit ASCII DNS name with unique ownership; wildcards/trailing dots are unsupported",
+                        entry.span(),
+                    );
+                }
+            }
+            if needs_tls && site.tls.is_none() {
+                add(
+                    "E_TLS_REQUIRED",
+                    "every site needs TLS material when an HTTPS listener is configured",
+                    entry.span(),
+                );
+            }
+            if let Some(tls) = &site.tls
+                && (!normal_absolute(&tls.certificate)
+                    || !normal_absolute(&tls.key)
+                    || tls.key == tls.certificate)
+            {
+                add(
+                    "E_TLS_PATH",
+                    "TLS certificate/key require distinct absolute paths without dot components",
+                    entry.span(),
+                );
+            }
+            let origin_ok = site.public_origin.parse::<Uri>().ok().is_some_and(|uri| {
+                matches!(uri.scheme_str(), Some("http" | "https"))
+                    && uri.authority().is_some_and(|a| valid_authority(a.as_str()))
+                    && uri
+                        .host()
+                        .is_some_and(|h| site.names.iter().any(|n| n.eq_ignore_ascii_case(h)))
+                    && matches!(uri.path(), "" | "/")
+                    && uri.query().is_none()
+                    && (uri.scheme_str() != Some("https") || site.tls.is_some())
+            });
+            if !origin_ok {
+                add(
+                    "E_ORIGIN",
+                    "public_origin must be an http(s) origin owned by this site; HTTPS requires TLS material",
+                    entry.span(),
+                );
+            }
+            let mut matches = BTreeSet::new();
+            for route_entry in &site.routes {
+                let route = route_entry.get_ref();
+                let matcher = match (&route.exact, &route.prefix) {
+                    (Some(p), None) => Some((true, p)),
+                    (None, Some(p)) => Some((false, p)),
+                    _ => None,
+                };
+                if !matcher.is_some_and(|(exact, path)| {
+                    valid_route_path(path) && matches.insert((exact, path.clone()))
+                }) {
+                    add(
+                        "E_ROUTE",
+                        "route requires one unique exact or segment-boundary prefix path; percent/query/fragment and dot segments are forbidden",
+                        route_entry.span(),
+                    );
+                }
+                match &route.handler {
+                    Handler::Static { root, index } => {
+                        if !normal_absolute(root)
+                            || index.is_empty()
+                            || index.iter().any(|s| !valid_index(s))
+                        {
+                            add(
+                                "E_STATIC",
+                                "static root must be absolute; indexes must be plain nonhidden filenames without separators",
+                                route_entry.span(),
+                            );
+                        }
+                    }
+                    Handler::Proxy { upstream } | Handler::Fastcgi { upstream, .. } => {
+                        let expected = if matches!(route.handler, Handler::Proxy { .. }) {
+                            UpstreamProtocol::Http
+                        } else {
+                            UpstreamProtocol::Fastcgi
+                        };
+                        if upstreams
+                            .get(upstream.as_str())
+                            .is_none_or(|p| **p != expected)
+                        {
+                            add(
+                                "E_UPSTREAM_REF",
+                                "handler references a missing upstream or incompatible protocol",
+                                route_entry.span(),
+                            );
+                        }
+                        if let Handler::Fastcgi {
+                            script,
+                            script_name,
+                            ..
+                        } = &route.handler
+                            && (!normal_absolute(script)
+                                || script.extension().is_none_or(|x| x != "php")
+                                || !valid_route_path(script_name))
+                        {
+                            add(
+                                "E_SCRIPT",
+                                "FastCGI needs an absolute .php script and a validated script_name",
+                                route_entry.span(),
+                            );
+                        }
+                    }
+                    Handler::Redirect { location, status } => {
+                        if ![301, 302, 303, 307, 308].contains(status) || !valid_redirect(location)
+                        {
+                            add(
+                                "E_REDIRECT",
+                                "redirect needs an allowed status and an absolute-path or http(s) target without controls/userinfo",
+                                route_entry.span(),
+                            );
+                        }
+                    }
+                    Handler::Deny => {}
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        for site in &mut self.document.sites {
+            for name in &mut site.get_mut().names {
+                name.make_ascii_lowercase();
+            }
+        }
+        Ok(())
+    }
+}
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+fn valid_hostname(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn valid_authority(s: &str) -> bool {
+    !s.contains('@')
+        && !s.bytes().any(|b| b.is_ascii_control())
+        && s.parse::<http::uri::Authority>().ok().is_some_and(|a| {
+            !a.host().is_empty()
+                && (a.host().parse::<IpAddr>().is_ok()
+                    || (a.host().starts_with('[')
+                        && a.host().ends_with(']')
+                        && a.host()
+                            .get(1..a.host().len().saturating_sub(1))
+                            .is_some_and(|h| h.parse::<std::net::Ipv6Addr>().is_ok()))
+                    || valid_hostname(a.host()))
+                && s.strip_prefix(a.host()).is_some_and(|suffix| {
+                    suffix.is_empty()
+                        || suffix
+                            .strip_prefix(':')
+                            .is_some_and(|p| p.parse::<u16>().is_ok_and(|p| p != 0))
+                })
+        })
+}
+
+fn private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.is_loopback() || v.is_private(),
+        IpAddr::V6(v) => v.to_ipv4_mapped().map_or_else(
+            || v.is_loopback() || v.is_unique_local(),
+            |v| private_ip(v.into()),
+        ),
+    }
+}
+
+fn addresses_overlap(a: SocketAddr, b: SocketAddr) -> bool {
+    a.port() == b.port()
+        && (a.ip() == b.ip()
+            || (a.is_ipv4() == b.is_ipv4() && (a.ip().is_unspecified() || b.ip().is_unspecified())))
+}
+
+fn normal_absolute(p: &Path) -> bool {
+    p.is_absolute()
+        && !p.as_os_str().as_encoded_bytes().contains(&0)
+        && !p
+            .as_os_str()
+            .as_encoded_bytes()
+            .split(|b| *b == b'/')
+            .any(|s| s == b"." || s == b"..")
+        && p.components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+}
+
+fn valid_socket_path(p: &Path) -> bool {
+    normal_absolute(p) && p.as_os_str().as_encoded_bytes().len() <= 107 && p.file_name().is_some()
+}
+
+fn valid_route_path(s: &str) -> bool {
+    s.starts_with('/')
+        && !s.starts_with("//")
+        && s.len() <= 8192
+        && !s
+            .bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b'%' | b'?' | b'#' | b'\\'))
+        && !s.split('/').any(|p| matches!(p, "." | ".."))
+}
+
+fn valid_index(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('.')
+        && s.len() <= 255
+        && !s
+            .bytes()
+            .any(|c| c.is_ascii_control() || matches!(c, b'/' | b'\\' | b'%' | b'?' | b'#'))
+}
+
+fn valid_redirect(s: &str) -> bool {
+    if s.bytes().any(|b| b.is_ascii_control() || b == b'\\') || s.starts_with("//") {
+        return false;
+    }
+    if s.starts_with('/') {
+        return s.parse::<Uri>().is_ok();
+    }
+    s.parse::<Uri>().ok().is_some_and(|u| {
+        matches!(u.scheme_str(), Some("http" | "https"))
+            && u.authority().is_some_and(|a| valid_authority(a.as_str()))
+    })
+}
+
+fn check_tls(tls: &Tls, names: &[String]) -> Result<(), ()> {
+    use rustls::{
+        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+        sign::CertifiedKey,
+    };
+    let pem = read_bounded(&tls.certificate, MAX_MATERIAL_BYTES).map_err(|_| ())?;
+    let certs = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ())?;
+    if certs.is_empty() {
+        return Err(());
+    }
+    let key_pem = read_bounded(&tls.key, MAX_MATERIAL_BYTES).map_err(|_| ())?;
+    let key = PrivateKeyDer::from_pem_slice(&key_pem).map_err(|_| ())?;
+    let provider = rustls::crypto::ring::default_provider();
+    let key = CertifiedKey::from_der(certs, key, &provider).map_err(|_| ())?;
+    key.keys_match().map_err(|_| ())?;
+    let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
+    for name in names {
+        resolver.add(name, key.clone()).map_err(|_| ())?;
+    }
+    Ok(())
+}
