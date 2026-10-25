@@ -3,9 +3,10 @@
 A focused Rust web server for the workloads on `fidelity`, with conservative
 Apache/nginx migration. Unix sockets and TCP are first-class HTTP upstreams.
 
-The first implementation checkpoint provides strict native configuration
-validation and bounded, read-only Apache/nginx inspection. **HTTP serving is not
-implemented yet.** No production services have been changed.
+Implemented checkpoints provide strict native configuration, bounded read-only
+Apache/nginx inspection, and an initial HTTP/1.1 + TLS HTTP/2 static runtime with
+private status/reload. Proxy and FastCGI handlers and production qualification
+remain mandatory work. No production services have been changed.
 
 ```console
 cargo build --locked

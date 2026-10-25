@@ -96,7 +96,7 @@ impl Default for Budgets {
         Self {
             file_bytes: 1_048_576,
             total_bytes: 8_388_608,
-            files: 128,
+            files: 512,
             include_depth: 16,
             rules: 10_000,
             directory_entries: 4096,

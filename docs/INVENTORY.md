@@ -1,10 +1,31 @@
 # Deployment inventory — evidence pending
 
-This is a collection template, not an audit of `fidelity`. No SSH connection,
-service inspection or production change has been performed. Do not fill blanks
-from example hostnames, ports or socket paths. Store source snapshots, module
-lists, credentials and private findings under protected storage outside git
-(`private/` is ignored), and retain a redacted evidence index here.
+Read-only SSH collection on 25 October 2026 established that `fidelity` is
+Linux x86-64, with Apache and PHP-FPM active. Direct `httpd -S`, `-M` and
+`-t -D DUMP_INCLUDES` were captured privately; the installed `apachectl` wrapper
+does not support the first two diagnostic flags. No service/configuration changes
+were made and no load was generated.
+
+Protected local evidence is under ignored `private/fidelity-inventory/` (directory
+0700, files 0600): host/service metadata, Apache include/vhost/module diagnostics,
+FPM configuration diagnostics and a bounded snapshot of 285 `.conf` files
+(432046 bytes). The snapshot excludes certificate/key files; FPM/configuration
+outputs may contain secrets and must never be committed. The vhost diagnostic
+has 122 namevhost lines, the module output has 94 module lines, and active
+includes reference roughly 140 unique configuration paths. These are diagnostic
+counts, **not** a deduplicated site inventory or proof of effective policy.
+
+The discovered configuration count justifies raising the inspector's bounded
+file-read budget from 128 to 512; the 8 MiB aggregate byte bound remains. Absolute
+paths in the original snapshot remain untouched. Explicit source-path mapping
+is needed before using that local snapshot as importer evidence; do not rewrite
+it to silently alter include semantics.
+
+M0 remains incomplete. Root/`.htaccess` policy, deployment-user access, renewal
+arrangements, actual CoreX socket/persistence, per-site normalization, baseline
+measurements and production budgets still require evidence. Never fill these
+from example names/ports/socket paths. Store sensitive findings privately and
+retain only a redacted evidence index here.
 
 For each actual site record:
 

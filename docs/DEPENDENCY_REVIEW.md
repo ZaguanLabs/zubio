@@ -1,10 +1,11 @@
 # Initial dependency review
 
-**Scope:** configuration/discovery foundations, reviewed 25 October 2026.
-No production server/runtime is implemented or approved for cutover here.
+**Scope:** configuration/discovery and initial static HTTP/TLS runtime, reviewed
+25 October 2026. This is not production/cutover approval.
 `Cargo.lock` is the exact dependency and checksum inventory; enabled direct
 features are in `Cargo.toml`. Initial development/check target is Linux x86-64;
-the architecture and kernel on `fidelity` still require inventory.
+read-only host inventory confirms Linux x86-64 on `fidelity`. Full production
+resource/operational qualification remains pending.
 
 | Direct dependency | Selected release | Purpose and trust decision |
 |---|---|---|
@@ -16,7 +17,7 @@ the architecture and kernel on `fidelity` still require inventory.
 | glob | 0.3.4 | Pattern matching only; Zubio controls bounded directory enumeration and forbids recursive globs |
 | sha2 | 0.11.1 | Fingerprint source snapshots; default optional features disabled; not a replacement TLS/cryptographic design |
 | rustls | 0.23.46 | Stable 0.23 TLS API for certificate/key/name preflight; explicit std/ring/tls12, no default provider selection; 0.24 prerelease deliberately not selected |
-| rustix | 1.1.5 | Safe OS file APIs: nonblocking regular-file reads and directory-descriptor-relative discovery opens; std/fs only |
+| rustix | 1.1.5 | Safe OS file APIs: nonblocking regular-file reads and directory-descriptor-relative discovery opens; std/fs/process only |
 
 The Rustls cryptographic provider is **ring 0.17.14**, including its native
 crypto/compiler inputs. This is deliberate reuse of an established supported
@@ -54,13 +55,61 @@ duplicate versions. `Cargo.lock` includes conditional targets; cargo-audit scans
 the lockfile while cargo-deny is scoped to the current Linux development target.
 Update that target policy when the production architecture is confirmed.
 
-Tokio, Hyper/hyper-util, tokio-rustls, tracing and a confined static-file API are
-still planned M2/M3 integrations, not unused dependencies added to this crate.
-Review exact versions/features, maintenance/security information and native/
-build implications when introduced. Every dependency update requires a graph
-diff, fresh advisory checks and the affected tests. Material new APIs, ownership
-changes or maintenance concerns reopen the decision; ordinary updates do not
-require proving every upstream unsafe block correct.
+## Runtime additions
+
+The exact new source/checksum inventory remains `Cargo.lock`. No git dependencies
+or local unsafe shims are introduced. Crates.io metadata and the selected source
+packages identify the upstream repositories below. A current known-advisory scan
+is required with the finished lockfile; an absence of a published independent
+audit for this complete integration is explicitly recorded. These components
+have safe public APIs, but their unsafe/native internals remain trusted.
+
+| Direct component | Selected version | Exposure, features and review decision |
+|---|---|---|
+| actix-http | 3.20.0 | Sole untrusted HTTP/1 parser/encoder; optional framework TLS/compression/WS features disabled. Targeted decoder/codec/encoder review and raw framing tests. Historical framing advisory linked in the protocol decision; enforce CL+TE, duplicate Host/length and chunk regressions on upgrades. Codec is local-thread state and runs on Tokio LocalSet. |
+| h2 | 0.4.20 | HTTP/2 pseudo-headers/HPACK/frames/flow control through its public server API, including informational responses. Inspected content-length underflow/overflow checks, windows, reset/header limits, send capacity and graceful shutdown APIs. Interop tests pass; continuation/control-frame stress remains a release gate. |
+| tokio | 1.54.1 | Standard scheduler, sockets, bounded semaphores, signals and file I/O; explicit rt-multi-thread/macros/net/io-util/fs/signal/sync/time. No owned scheduler/waker or unsafe glue. Blocking thread count finite; async file operations may outlive cancellation and require resource qualification. |
+| tokio-rustls | 0.26.6 | Safe Tokio TLS transport, defaults disabled, ring/tls12 explicit; no extra crypto provider. Unknown/missing SNI fails, chain validity and site names checked before activation. |
+| tokio-util | 0.7.20 | Codec traits and cancellation; defaults disabled, codec/io/rt. Maintains finite connection/drain lifetimes; no unbounded application channels. |
+| bytes | 1.12.1 | Shared I/O buffers, established unsafe internals; lengths bounded by application/codec settings and lifetimes held by admission leases. |
+| futures-util | 0.3.34 | std only, safe poll_fn for HTTP/2 send capacity. Upstream unification may enable additional features; review resolved features, not only direct settings. |
+| headers | 0.4.2 | Typed ETag/conditional/If-Range semantics; tests cover weak/strong comparisons and condition ordering. Transitive SHA-1 is header/WebSocket support, not TLS or integrity authentication. |
+| httpdate | 1.0.3 | HTTP date parsing/formatting for conditional metadata. |
+| mime_guess | 2.0.5 | Static MIME lookup; explicit overrides and nosniff. Extension classification does not authorize file access. |
+| x509-parser | 0.18.1 | Bounded, privileged local certificate DER validity dates; defaults disabled (no new cryptographic verification backend). Rustls continues to validate key/name compatibility. Includes ASN.1 parsers and build-time derive macros; not used on client certificate inputs. |
+| tracing | 0.1.44 | std/attributes only; application fields omit untrusted raw values and upstream targets are filtered out. |
+| tracing-subscriber | 0.3.23 | std/fmt/json/registry, no environment log filter. JSON request/lifecycle output. |
+| tracing-appender | 0.2.5 | Finite lossy queue and a single logging worker; saturation counter exposed. Worker shutdown can drop remaining records; logging is not an audit durability guarantee. |
+
+On this runtime lockfile, cargo-audit 0.22.2 reports zero known vulnerabilities
+and no informational warnings across 163 dependencies using the same RustSec
+revision above. cargo-deny 0.20.2 passes advisories/bans/licenses/sources with
+reviewed duplicate-version warnings, no advisory ignores.
+
+New significant transitives include httparse, http 0.2 (Actix; application/h2 use
+http 1), actix-codec/actix-utils/actix-rt, mio/socket2, signal-hook-registry,
+crossbeam-channel, ASN.1/DER/oid parsers and their derive/build macros. No new
+cryptographic provider or build-time network download is selected. Ring remains
+the only selected TLS native cryptographic provider. Dual http/syn/digest/CPU
+feature helper versions are reviewed dependency compatibility boundaries, not
+ignored advisory findings; cargo-deny reports them as warnings. Avoid importing
+optional response compression/framework capabilities to resolve those duplicates.
+
+Actix uses **foldhash 0.2.0** for its header map. Its Zlib license was read and
+accepted: preserve the upstream notice in source redistribution, identify altered
+sources and never misrepresent origin. `deny.toml` now explicitly permits Zlib.
+The map is not a cryptographic primitive; the 96-field/64 KiB header ceilings
+bound adversarial collision work. Keep license notices with vendored sources and
+produce the binary's complete third-party notice bundle during release packaging.
+
+Source/API review plus tests is not proof of soundness. Monitor the upstream
+[Actix security advisories](https://github.com/actix/actix-web/security/advisories),
+[h2 advisories](https://github.com/hyperium/h2/security/advisories),
+[Tokio security policy](https://github.com/tokio-rs/tokio/security/policy),
+[Rustls security policy](https://github.com/rustls/rustls/security/policy), RustSec
+and the exact lockfile weekly/in CI. A material ownership/maintenance change or
+applicable finding reopens the decision. Full fuzz/resource qualification is
+pending; passing initial interop tests does not clear that release gate.
 
 Primary documentation:
 

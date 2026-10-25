@@ -5,4 +5,7 @@
 pub mod config;
 pub mod diagnostic;
 pub mod discovery;
+mod routing;
+pub mod server;
 mod source;
+mod static_files;

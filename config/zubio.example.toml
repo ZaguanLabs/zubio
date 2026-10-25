@@ -2,6 +2,9 @@
 # There is no `run` command yet. `check --schema-only` needs no deployment files.
 schema_version = 1
 
+[runtime]
+directory = "/run/zubio"
+
 [[listeners]]
 name = "local-http"
 address = "127.0.0.1:8080"

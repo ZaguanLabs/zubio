@@ -1,9 +1,10 @@
 # Native configuration and discovery CLI
 
-**Current implementation:** configuration/discovery foundations. The schema is
-version 1 and remains deliberately small. There is no `run`, reload, conversion
-or verification command yet. Handler declarations are validated models, not a
-claim that the HTTP handlers exist. Unknown features/keys fail closed.
+**Current implementation:** configuration/discovery plus an initial HTTP/TLS
+static runtime. `run`, private `status` and `reload` are available. Proxy and
+FastCGI declarations remain schema models and **block runtime activation** until
+their handlers are implemented. Conversion/verification are not implemented.
+The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:
 
@@ -16,7 +17,7 @@ cargo run --locked -- migrate apache --source /snapshot/httpd/conf/httpd.conf --
 cargo run --locked -- migrate nginx --source /snapshot/nginx/nginx.conf --root /snapshot/nginx --inspect --json --report /protected/new-report.json
 ```
 
-These commands do not bind listeners, connect to upstreams, execute server
+The check and inspect commands do not bind listeners, connect to upstreams, execute server
 commands, load modules, modify source files or activate configurations. Report
 writing requires an explicit path and never overwrites an existing file. New
 reports are private (0600 before umask). A filesystem/write failure can leave an
@@ -37,11 +38,12 @@ Unix socket and one using TCP, plus explicit proxy routes. Its `.test` names,
 ports and `/run/corex/corex.sock` path are placeholders. Schema-only checking
 needs no deployment resources. Ordinary preflight checks Unix endpoint file
 types, static-root access, PHP-script regular-file access and TLS material. It
-does not dial to establish readiness, prove socket identity/ACLs, bind a port,
-validate certificate expiry/trust, or implement request-time file confinement.
-Those remain runtime/integration gates.
+does not dial upstreams, prove socket identity/ACLs, bind a port or validate
+CA trust. TLS preflight
+now rejects expired/not-yet-valid chain certificates. Request-time file
+confinement belongs to the runtime, not the check command.
 
-Top-level fields are `schema_version = 1`, `listeners`, `limits`, `upstreams`
+Top-level fields are `schema_version = 1`, `runtime`, `listeners`, `limits`, `upstreams`
 and `sites`. At least one listener/site is required. Maximums: 32 listeners,
 1024 sites/upstreams/routes per site, 100 names per site. Native documents must
 be UTF-8 regular files at most 1 MiB; reads remain bounded if a file grows.
@@ -49,6 +51,10 @@ Diagnostics include source file, line/column and issue code, without excerpts.
 Semantic locations currently identify the affected table; omitted/defaulted
 global limit errors can point to the document start.
 
+- `runtime`: required absolute `directory`, which must already exist as a real
+  directory owned by the service UID with no group/other permissions (0700
+  recommended); `blocking_tasks` defaults to 16, range 1..128. Keep it outside
+  every document root. Checking never creates it.
 - Listeners: unique `name`, IP `address` with nonzero port, optional `https`
   (false). Duplicate or same-family wildcard-overlapping binds fail. Cross-family
   IPv6 dual-stack behavior still needs explicit runtime policy/tests in M2.
@@ -63,13 +69,14 @@ global limit errors can point to the document start.
   in this foundation schema. Unix paths forbid NUL/dot components and exceed no
   more than 107 encoded bytes (Linux pathname socket limit excluding terminator).
 - Sites: nonempty unique ASCII DNS `names`, `public_origin`, optional `tls`,
-  explicit `routes`. Wildcards/trailing dots/duplicate host ownership fail;
+  optional `well_known` explicit prefixes under `/.well-known/`, and explicit
+  `routes`. The exception does not expose other hidden children. Wildcards/trailing dots/duplicate host ownership fail;
   names normalize to lowercase. No Unicode/IDNA conversion is performed.
 - `public_origin`: http(s) origin with a hostname owned by this site, optional
   valid nonzero port, no userinfo/query/path beyond `/`. HTTPS requires TLS
   material; every site requires it if any configured listener enables HTTPS.
 - `tls`: distinct absolute `certificate` and `key` paths. Preflight parses bounded
-  PEM inputs using Rustls/ring, checks key/certificate agreement and site DNS
+  PEM inputs using Rustls/ring and X.509 validity parsing, checks key/certificate agreement and site DNS
   coverage. It emits no key bytes or parser excerpts.
 - Routes: exactly one `exact` or `prefix` plus nested `handler`. Paths must start
   with `/` and contain no controls, percent escapes, query/fragment, backslash or
@@ -81,6 +88,10 @@ global limit errors can point to the document start.
   `fastcgi` plus FPM `upstream`, absolute `.php` `script`, URL `script_name` and
   optional `path_info` (false); `deny`; `redirect` plus `location` and allowed
   status (301/302/303/307/308, default 308). No handler fallback on error is implied.
+  Static also accepts `mime_types` extension-to-type overrides (max 128),
+  `cache_control` (default `no-cache`) and `utf8_text` (default true, adding UTF-8
+  to inferred text/JavaScript types). TLS material and runtime directories must
+  stay outside static roots, including after canonical resolution.
   Redirects prohibit controls/userinfo/network-path targets and require an
   absolute path or http(s) URL. Future request-dependent redirect construction
   must separately preserve escaping/public-origin policy.
@@ -89,16 +100,20 @@ global limit errors can point to the document start.
 
 All fields are strict; counts/timeouts must be positive except explicitly noted
 pool capacities. These are initial development defaults, not production tuning.
-Integer storage bounds are u32 except the two u64 byte budgets below; M2 must
-verify actual allocation/admission behavior under these declared budgets.
+Integer storage bounds are u32 except the two u64 byte budgets below. The
+runtime uses fail-fast admission; production memory/load qualification remains
+a separate M0/M6 gate.
 
 | `[limits]` field | Default | Unit |
 |---|---:|---|
 | connections | 1024 | accepted sockets |
 | active_requests | 512 | requests across protocols |
 | per_peer_connections | 32 | sockets per observed peer |
+| per_peer_requests | 32 | active requests per observed peer |
+| handshakes | 32 | concurrent TLS handshakes |
+| http2_streams_per_connection | 16 | concurrent HTTP/2 streams |
 | header_bytes | 32768 | bytes |
-| header_count | 100 | fields |
+| header_count | 96 | fields |
 | request_target_bytes | 8192 | bytes |
 | body_bytes | 16777216 | bytes, u64 |
 | stream_buffer_bytes | 65536 | bytes |
@@ -110,8 +125,11 @@ verify actual allocation/admission behavior under these declared budgets.
 | shutdown_timeout_seconds | 30 | seconds |
 
 Validation requires peer connections ≤ global connections, target bytes ≤ header
-bytes ≤ per-stream buffer bytes ≤ global buffered bytes. A successful validation
-does not mean those limits are enforced by a runtime that has not been built.
+bytes ≤ per-stream buffer bytes ≤ global buffered bytes. Peer requests/handshakes/HTTP2 streams must fit their containing count limits.
+Header bytes are restricted to 1024..65536, header count to 96, stream buffers to
+16384..1048576 and connection/request counts to 100000. The aggregate buffer
+budget is a conservative reservation for payload/protocol buffers, not a bound
+on total RSS, allocator overhead or every TLS/library allocation.
 
 | `[upstreams.pool]` field | Default | Unit/policy |
 |---|---:|---|
@@ -164,7 +182,7 @@ unreadable directory/file is not an optional success.
 |---|---:|
 | bytes per source file | 1 MiB |
 | total bytes, including repeated includes | 8 MiB |
-| file reads, including repeats | 128 |
+| file reads, including repeats | 512 |
 | include depth | 16 |
 | effective context depth | 32 |
 | tokens per source file | 20000 |
@@ -180,3 +198,52 @@ supported. Recognized behavior requires review; unknown/conditional/variable
 behavior blocks. Effective inheritance, site normalization, `.htaccess` walking,
 module inventories, conversion and equivalence verification remain later gates.
 All reports state these limitations and forbid native deployment.
+
+## Initial runtime
+
+See [ADR_HTTP_PROTOCOLS.md](ADR_HTTP_PROTOCOLS.md) for the maintained codecs.
+The example proxy configuration cannot run at this checkpoint. For a configured
+static site, prepare its private runtime directory as the service user, then:
+
+```console
+zubio check --config /absolute/path/zubio.toml
+zubio run --config /absolute/path/zubio.toml
+zubio status --config /absolute/path/zubio.toml
+zubio reload --config /absolute/path/zubio.toml
+```
+
+`run` binds all listeners before accepting work. Static GET/HEAD uses anchored
+directory descriptors and no-follow component opens; symlinks, special files,
+script source and protected paths are denied. It streams files with fixed-size
+buffers, weak metadata ETags, conditional requests and single byte ranges.
+Malformed/multiple ranges return the full representation; unsatisfiable valid
+ranges return 416. HEAD ignores Range. Directory redirects use the configured
+public origin and preserve query bytes. There is no directory listing.
+
+TLS accepts explicit SNI only, with TLS 1.2/1.3 and ALPN h2/http1.1. Each request
+checks authority ownership; cross-site requests return 421, while aliases within
+the handshake-selected site work. Reload retires existing persistent connections
+and sends HTTP/2 GOAWAY, permitting active work to finish within the shutdown
+deadline. It does not reuse an old TLS identity for newly assigned site names.
+
+The runtime directory contains `control.sock` mode 0600. No public status endpoint
+is registered. The server never removes a pre-existing control path, even if it
+appears stale; an operator must investigate it before removal. Cleanup removes
+only the inode created by this process. The control channel and SIGHUP prepare
+all candidate roots/keys/routes before publishing a generation. A failed
+candidate leaves the current generation active. Listener, resource-limit and
+runtime changes require restart. At most four retained generations are allowed;
+retired connections have a finite drain deadline. SIGTERM/SIGINT stop accepting
+work and drain until that deadline. Restart is not zero downtime.
+
+JSON logs use a lossy bounded 512-line queue so slow log consumers do not block
+HTTP tasks. Status reports dropped-log counts. Request logs include numeric
+request/generation/site IDs, status, elapsed time, completion and body bytes
+submitted to the protocol; that byte count is not proof of client receipt. Raw
+URLs, queries, headers, bodies, TLS keys and upstream debug logs are omitted.
+
+This is an implementation checkpoint, not production qualification. HTTP/2
+continuation/control-frame stress, cancellation/slow-writer/RSS tests, IPv6 bind
+policy, full rejected-request telemetry, fuzzing and live certificate-renewal
+rehearsals still require evidence. Proxy/FPM workloads and real CoreX parity are
+mandatory later milestones, not optional extensions.

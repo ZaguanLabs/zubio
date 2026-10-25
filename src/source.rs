@@ -59,8 +59,24 @@ impl ReadRoot {
     }
 
     pub(crate) fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let file = self.open(relative)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular included file",
+            ));
+        }
+        read_file_bounded(file, limit)
+    }
+
+    /// Open beneath the retained directory without following any symlink.
+    /// Callers must inspect descriptor metadata before reading regular data.
+    pub(crate) fn open(&self, relative: &Path) -> io::Result<File> {
         use rustix::fs::{Mode, OFlags};
         let mut parent = self.directory.try_clone()?;
+        if relative.as_os_str().is_empty() {
+            return Ok(File::from(parent));
+        }
         let mut parts = relative.components().peekable();
         while let Some(part) = parts.next() {
             let std::path::Component::Normal(name) = part else {
@@ -81,14 +97,7 @@ impl ReadRoot {
                 };
             let fd = rustix::fs::openat(&parent, name, flags, Mode::empty())?;
             if last {
-                let file = File::from(fd);
-                if !file.metadata()?.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "expected a regular included file",
-                    ));
-                }
-                return read_file_bounded(file, limit);
+                return Ok(File::from(fd));
             }
             parent = fd;
         }

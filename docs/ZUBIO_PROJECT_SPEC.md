@@ -220,7 +220,7 @@ Use the **documentation matching the deployed Nextcloud version**, not a blindly
 | Concern | Candidate | Reason |
 |---|---|---|
 | Async runtime | `tokio` | Established multi-threaded asynchronous networking and timers |
-| HTTP/1.1 and HTTP/2 | `hyper` + `hyper-util` | Mature protocol implementation; avoid writing an HTTP parser |
+| HTTP/1.1 and HTTP/2 | `actix-http` codec + `h2` | Maintained protocol implementations; see [protocol decision](ADR_HTTP_PROTOCOLS.md) for framing and 100-continue requirements |
 | TLS | `rustls` + compatible Tokio integration | Modern TLS with SNI/ALPN support |
 | Configuration | `serde` + `toml` | Typed configuration and validation |
 | Logging/diagnostics | `tracing` | Structured diagnostics and instrumentation |

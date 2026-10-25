@@ -20,6 +20,7 @@ const MAX_MATERIAL_BYTES: u64 = 1_048_576;
 #[serde(deny_unknown_fields)]
 struct Document {
     schema_version: Spanned<u32>,
+    runtime: Runtime,
     listeners: Vec<Spanned<Listener>>,
     #[serde(default)]
     limits: Limits,
@@ -28,7 +29,7 @@ struct Document {
     sites: Vec<Spanned<Site>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Listener {
     pub name: String,
@@ -37,12 +38,15 @@ pub struct Listener {
     pub https: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
     pub connections: u32,
     pub active_requests: u32,
     pub per_peer_connections: u32,
+    pub per_peer_requests: u32,
+    pub handshakes: u32,
+    pub http2_streams_per_connection: u32,
     pub header_bytes: u32,
     pub header_count: u32,
     pub request_target_bytes: u32,
@@ -62,8 +66,11 @@ impl Default for Limits {
             connections: 1024,
             active_requests: 512,
             per_peer_connections: 32,
+            per_peer_requests: 32,
+            handshakes: 32,
+            http2_streams_per_connection: 16,
             header_bytes: 32768,
-            header_count: 100,
+            header_count: 96,
             request_target_bytes: 8192,
             body_bytes: 16 * 1024 * 1024,
             stream_buffer_bytes: 65536,
@@ -75,6 +82,18 @@ impl Default for Limits {
             shutdown_timeout_seconds: 30,
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Runtime {
+    pub directory: PathBuf,
+    #[serde(default = "blocking_tasks")]
+    pub blocking_tasks: u32,
+}
+
+fn blocking_tasks() -> u32 {
+    16
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -138,6 +157,8 @@ pub struct Site {
     pub names: Vec<String>,
     pub public_origin: String,
     pub tls: Option<Tls>,
+    #[serde(default)]
+    pub well_known: Vec<String>,
     pub routes: Vec<Spanned<Route>>,
 }
 
@@ -169,6 +190,12 @@ pub enum Handler {
         root: PathBuf,
         #[serde(default = "index_files")]
         index: Vec<String>,
+        #[serde(default)]
+        mime_types: BTreeMap<String, String>,
+        #[serde(default = "cache_control")]
+        cache_control: String,
+        #[serde(default = "utf8_text")]
+        utf8_text: bool,
     },
     Proxy {
         upstream: String,
@@ -190,6 +217,12 @@ pub enum Handler {
 
 fn index_files() -> Vec<String> {
     vec!["index.html".into()]
+}
+fn cache_control() -> String {
+    "no-cache".into()
+}
+fn utf8_text() -> bool {
+    true
 }
 fn redirect_status() -> u16 {
     308
@@ -225,11 +258,27 @@ impl ValidatedConfig {
     pub fn limits(&self) -> &Limits {
         &self.document.limits
     }
+    pub fn runtime(&self) -> &Runtime {
+        &self.document.runtime
+    }
 
     /// Check local resources without binding, dialing upstreams or modifying services.
     /// These are diagnostics, not file confinement for the future request handler.
     pub fn preflight(&self) -> Result<(), Vec<Diagnostic>> {
         let mut errors = Vec::new();
+        use std::os::unix::fs::PermissionsExt;
+        if !std::fs::symlink_metadata(&self.document.runtime.directory).is_ok_and(|m| {
+            m.is_dir() && m.permissions().mode() & 0o077 == 0 && {
+                use std::os::unix::fs::MetadataExt;
+                m.uid() == rustix::process::geteuid().as_raw()
+            }
+        }) {
+            errors.push(self.issue(
+                "E_RUNTIME",
+                "runtime directory must exist, be a real directory and allow no group/other access",
+                0..0,
+            ));
+        }
         for upstream in &self.document.upstreams {
             if let Endpoint::Unix { path } = &upstream.get_ref().endpoint {
                 use std::os::unix::fs::FileTypeExt;
@@ -241,7 +290,7 @@ impl ValidatedConfig {
         for entry in &self.document.sites {
             let site = entry.get_ref();
             if let Some(tls) = &site.tls
-                && check_tls(tls, &site.names).is_err()
+                && load_tls_key(tls, &site.names).is_err()
             {
                 errors.push(self.issue("E_TLS", "TLS certificate/key is unreadable, invalid, mismatched or does not cover site names", entry.span()));
             }
@@ -333,6 +382,14 @@ impl ValidatedConfig {
             }
         };
         let d = &self.document;
+        if !normal_absolute(&d.runtime.directory) || !(1..=128).contains(&d.runtime.blocking_tasks)
+        {
+            add(
+                "E_RUNTIME",
+                "runtime needs an absolute private directory and 1..128 blocking tasks",
+                0..0,
+            );
+        }
         if *d.schema_version.get_ref() != 1 {
             add(
                 "E_SCHEMA",
@@ -381,6 +438,9 @@ impl ValidatedConfig {
             l.connections,
             l.active_requests,
             l.per_peer_connections,
+            l.per_peer_requests,
+            l.handshakes,
+            l.http2_streams_per_connection,
             l.header_bytes,
             l.header_count,
             l.request_target_bytes,
@@ -402,6 +462,9 @@ impl ValidatedConfig {
             );
         }
         if l.per_peer_connections > l.connections
+            || l.per_peer_requests > l.active_requests
+            || l.handshakes > l.connections
+            || l.http2_streams_per_connection > l.per_peer_requests
             || l.header_bytes > l.stream_buffer_bytes
             || u64::from(l.stream_buffer_bytes) > l.buffered_bytes
             || l.request_target_bytes > l.header_bytes
@@ -409,6 +472,21 @@ impl ValidatedConfig {
             add(
                 "E_LIMIT_RELATION",
                 "peer/target/header/stream limits exceed their containing budgets",
+                0..0,
+            );
+        }
+        if l.header_bytes < 1024
+            || l.header_bytes > 65536
+            || l.header_count > 96
+            || l.stream_buffer_bytes < 16384
+            || l.stream_buffer_bytes > 1048576
+            || l.connections > 100000
+            || l.active_requests > 100000
+            || l.buffered_bytes > 1024 * 1024 * 1024 * 1024
+        {
+            add(
+                "E_LIMIT_RANGE",
+                "protocol limits exceed supported ranges (headers 1..64 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1 TiB buffer budget)",
                 0..0,
             );
         }
@@ -476,6 +554,18 @@ impl ValidatedConfig {
         let mut host_owners = BTreeSet::new();
         for entry in &d.sites {
             let site = entry.get_ref();
+            if site.well_known.len() > 64
+                || site
+                    .well_known
+                    .iter()
+                    .any(|p| !p.starts_with("/.well-known/") || !valid_route_path(p))
+            {
+                add(
+                    "E_WELL_KNOWN",
+                    "well_known must list at most 64 explicit paths/prefixes under /.well-known/",
+                    entry.span(),
+                );
+            }
             if site.names.is_empty()
                 || site.names.len() > 100
                 || site.routes.is_empty()
@@ -549,7 +639,13 @@ impl ValidatedConfig {
                     );
                 }
                 match &route.handler {
-                    Handler::Static { root, index } => {
+                    Handler::Static {
+                        root,
+                        index,
+                        mime_types,
+                        cache_control,
+                        ..
+                    } => {
                         if !normal_absolute(root)
                             || index.is_empty()
                             || index.iter().any(|s| !valid_index(s))
@@ -557,6 +653,39 @@ impl ValidatedConfig {
                             add(
                                 "E_STATIC",
                                 "static root must be absolute; indexes must be plain nonhidden filenames without separators",
+                                route_entry.span(),
+                            );
+                        }
+                        if mime_types.len() > 128
+                            || mime_types.iter().any(|(ext, value)| {
+                                ext.is_empty()
+                                    || ext.len() > 32
+                                    || !ext.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+                                    })
+                                    || value.parse::<mime_guess::mime::Mime>().is_err()
+                                    || value.parse::<http::HeaderValue>().is_err()
+                            })
+                            || cache_control.len() > 1024
+                            || cache_control.parse::<http::HeaderValue>().is_err()
+                        {
+                            add(
+                                "E_STATIC_HEADERS",
+                                "MIME overrides/cache policy must be bounded valid MIME/header values",
+                                route_entry.span(),
+                            );
+                        }
+                        if d.sites
+                            .iter()
+                            .filter_map(|s| s.get_ref().tls.as_ref())
+                            .any(|tls| {
+                                tls.certificate.starts_with(root) || tls.key.starts_with(root)
+                            })
+                            || d.runtime.directory.starts_with(root)
+                        {
+                            add(
+                                "E_SECRET_ROOT",
+                                "static roots must not contain TLS material or the runtime directory",
                                 route_entry.span(),
                             );
                         }
@@ -640,7 +769,7 @@ fn valid_hostname(s: &str) -> bool {
         })
 }
 
-fn valid_authority(s: &str) -> bool {
+pub(crate) fn valid_authority(s: &str) -> bool {
     !s.contains('@')
         && !s.bytes().any(|b| b.is_ascii_control())
         && s.parse::<http::uri::Authority>().ok().is_some_and(|a| {
@@ -725,7 +854,7 @@ fn valid_redirect(s: &str) -> bool {
     })
 }
 
-fn check_tls(tls: &Tls, names: &[String]) -> Result<(), ()> {
+pub(crate) fn load_tls_key(tls: &Tls, names: &[String]) -> Result<rustls::sign::CertifiedKey, ()> {
     use rustls::{
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
         sign::CertifiedKey,
@@ -737,6 +866,14 @@ fn check_tls(tls: &Tls, names: &[String]) -> Result<(), ()> {
     if certs.is_empty() {
         return Err(());
     }
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    for certificate in &certs {
+        let (rest, certificate) =
+            X509Certificate::from_der(certificate.as_ref()).map_err(|_| ())?;
+        if !rest.is_empty() || !certificate.validity().is_valid() {
+            return Err(());
+        }
+    }
     let key_pem = read_bounded(&tls.key, MAX_MATERIAL_BYTES).map_err(|_| ())?;
     let key = PrivateKeyDer::from_pem_slice(&key_pem).map_err(|_| ())?;
     let provider = rustls::crypto::ring::default_provider();
@@ -746,5 +883,5 @@ fn check_tls(tls: &Tls, names: &[String]) -> Result<(), ()> {
     for name in names {
         resolver.add(name, key.clone()).map_err(|_| ())?;
     }
-    Ok(())
+    Ok(key)
 }

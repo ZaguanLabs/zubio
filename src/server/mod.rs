@@ -1,0 +1,740 @@
+//! Bounded listener/runtime integration. Protocol syntax belongs to dependencies.
+
+mod h1;
+mod h2;
+
+use std::{
+    collections::BTreeMap,
+    io,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
+use serde::Serialize;
+use tokio::{
+    net::TcpListener,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    config::{self, Handler, Limits, Listener, ValidatedConfig},
+    routing::{self, Target},
+    static_files::{Representation, StaticFiles, StaticRequest},
+};
+
+struct Generation {
+    id: u64,
+    config: ValidatedConfig,
+    files: BTreeMap<(usize, usize), StaticFiles>,
+    hosts: BTreeMap<String, usize>,
+    tls: Arc<rustls::ServerConfig>,
+    retired: CancellationToken,
+}
+
+fn failure(message: &'static str) -> io::Error {
+    io::Error::other(message)
+}
+
+impl Generation {
+    fn prepare(path: &Path, id: u64) -> io::Result<Self> {
+        let config = config::load(path)
+            .map_err(|_| failure("configuration rejected; use check for located diagnostics"))?;
+        config.preflight().map_err(|_| {
+            failure("resource/TLS preflight rejected; use check for located diagnostics")
+        })?;
+        let mut files = BTreeMap::new();
+        let mut hosts = BTreeMap::new();
+        let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
+        for (site_index, site) in config.sites().enumerate() {
+            for name in &site.names {
+                hosts.insert(name.clone(), site_index);
+            }
+            if let Some(tls) = &site.tls {
+                let key = config::load_tls_key(tls, &site.names)
+                    .map_err(|_| failure("TLS material rejected"))?;
+                for name in &site.names {
+                    resolver
+                        .add(name, key.clone())
+                        .map_err(|_| failure("TLS name rejected"))?;
+                }
+            }
+            for (route_index, route) in site.routes.iter().enumerate() {
+                match &route.get_ref().handler {
+                    Handler::Static {
+                        root,
+                        index,
+                        mime_types,
+                        cache_control,
+                        utf8_text,
+                    } => {
+                        let root = root.canonicalize()?;
+                        let runtime = config.runtime().directory.canonicalize()?;
+                        if runtime.starts_with(&root) {
+                            return Err(failure("runtime directory is inside a document root"));
+                        }
+                        for other in config.sites() {
+                            if let Some(tls) = &other.tls {
+                                for path in [&tls.certificate, &tls.key] {
+                                    if path.canonicalize()?.starts_with(&root) {
+                                        return Err(failure(
+                                            "TLS material is inside a document root",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        files.insert(
+                            (site_index, route_index),
+                            StaticFiles::new(&root, index, mime_types, cache_control, *utf8_text)?,
+                        );
+                    }
+                    Handler::Proxy { .. } | Handler::Fastcgi { .. } => {
+                        return Err(failure(
+                            "this runtime checkpoint cannot activate proxy/FastCGI routes",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|_| failure("TLS provider configuration rejected"))?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(resolver));
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(Self {
+            id,
+            config,
+            files,
+            hosts,
+            tls: Arc::new(tls),
+            retired: CancellationToken::new(),
+        })
+    }
+}
+
+#[derive(Default)]
+struct Peer {
+    connections: u32,
+    requests: u32,
+}
+
+struct State {
+    generation: RwLock<Arc<Generation>>,
+    connections: Arc<Semaphore>,
+    requests: Arc<Semaphore>,
+    handshakes: Arc<Semaphore>,
+    buffers: Arc<Semaphore>,
+    blocking: Arc<Semaphore>,
+    peers: Mutex<BTreeMap<IpAddr, Peer>>,
+    limits: Limits,
+    stop: CancellationToken,
+    stats: Counters,
+    dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+}
+
+#[derive(Default)]
+struct Counters {
+    accepted: AtomicU64,
+    rejected: AtomicU64,
+    requests: AtomicU64,
+    completed: AtomicU64,
+    partial: AtomicU64,
+}
+
+#[derive(Serialize)]
+struct Status {
+    ready: bool,
+    generation: u64,
+    connections: usize,
+    active_requests: usize,
+    accepted: u64,
+    rejected: u64,
+    requests: u64,
+    completed: u64,
+    partial: u64,
+    dropped_logs: usize,
+}
+
+impl State {
+    fn generation(&self) -> Arc<Generation> {
+        self.generation
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+    fn peer(&self, ip: IpAddr, connection: bool) -> Result<(), StatusCode> {
+        let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
+        let peer = peers.entry(ip).or_default();
+        let (count, limit) = if connection {
+            (&mut peer.connections, self.limits.per_peer_connections)
+        } else {
+            (&mut peer.requests, self.limits.per_peer_requests)
+        };
+        if *count >= limit {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        *count += 1;
+        Ok(())
+    }
+    fn release_peer(&self, ip: IpAddr, connection: bool) {
+        let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(peer) = peers.get_mut(&ip) {
+            let count = if connection {
+                &mut peer.connections
+            } else {
+                &mut peer.requests
+            };
+            *count = count.saturating_sub(1);
+            if peer.connections == 0 && peer.requests == 0 {
+                peers.remove(&ip);
+            }
+        }
+    }
+    fn status(&self) -> Status {
+        let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
+        Status {
+            ready: !self.stop.is_cancelled(),
+            generation: self.generation().id,
+            connections: self.limits.connections as usize - self.connections.available_permits(),
+            active_requests: self.limits.active_requests as usize
+                - self.requests.available_permits(),
+            accepted: load(&self.stats.accepted),
+            rejected: load(&self.stats.rejected),
+            requests: load(&self.stats.requests),
+            completed: load(&self.stats.completed),
+            partial: load(&self.stats.partial),
+            dropped_logs: self.dropped_logs.dropped_lines(),
+        }
+    }
+    fn buffer(self: &Arc<Self>, count: u32) -> Result<OwnedSemaphorePermit, StatusCode> {
+        self.buffers
+            .clone()
+            .try_acquire_many_owned(count)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+}
+
+struct ConnectionLease {
+    state: Arc<State>,
+    peer: IpAddr,
+    _permit: OwnedSemaphorePermit,
+    _buffer: OwnedSemaphorePermit,
+}
+impl Drop for ConnectionLease {
+    fn drop(&mut self) {
+        self.state.release_peer(self.peer, true);
+    }
+}
+
+struct RequestLease {
+    state: Arc<State>,
+    peer: IpAddr,
+    _permit: OwnedSemaphorePermit,
+    _buffer: OwnedSemaphorePermit,
+    id: u64,
+    generation: u64,
+    site: usize,
+    status: u16,
+    bytes: u64,
+    complete: bool,
+    started: std::time::Instant,
+}
+impl Drop for RequestLease {
+    fn drop(&mut self) {
+        self.state.release_peer(self.peer, false);
+        let counter = if self.complete {
+            &self.state.stats.completed
+        } else {
+            &self.state.stats.partial
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
+            site = self.site, status = self.status, body_bytes_submitted = self.bytes, complete = self.complete,
+            elapsed_us = self.started.elapsed().as_micros() as u64);
+    }
+}
+
+struct RequestContext {
+    generation: Arc<Generation>,
+    site: usize,
+    route: usize,
+    target: Target,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    lease: RequestLease,
+}
+
+impl RequestContext {
+    fn begin(
+        state: &Arc<State>,
+        peer: IpAddr,
+        sni: Option<&str>,
+        method: Method,
+        uri: Uri,
+        version: Version,
+        headers: HeaderMap,
+    ) -> Result<Self, StatusCode> {
+        let limits = &state.limits;
+        if state.stop.is_cancelled() {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        if headers.len() > limits.header_count as usize {
+            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+        }
+        let header_bytes = headers
+            .iter()
+            .try_fold(0usize, |size, (name, value)| {
+                size.checked_add(name.as_str().len() + value.as_bytes().len() + 4)
+            })
+            .ok_or(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)?;
+        if header_bytes > limits.header_bytes as usize {
+            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+        }
+        if uri.to_string().len() > limits.request_target_bytes as usize {
+            return Err(StatusCode::URI_TOO_LONG);
+        }
+        if !matches!(
+            version,
+            Version::HTTP_10 | Version::HTTP_11 | Version::HTTP_2
+        ) {
+            return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED);
+        }
+        let host = routing::hostname(&headers, &uri, version)?;
+        let generation = state.generation();
+        let site_index = *generation.hosts.get(&host).ok_or(StatusCode::NOT_FOUND)?;
+        if let Some(sni) = sni
+            && generation.hosts.get(sni) != Some(&site_index)
+        {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
+        let site = generation
+            .config
+            .sites()
+            .nth(site_index)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        if method == Method::CONNECT {
+            return Err(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        if uri.path() == "*" {
+            return Err(if method == Method::OPTIONS {
+                StatusCode::METHOD_NOT_ALLOWED
+            } else {
+                StatusCode::BAD_REQUEST
+            });
+        }
+        let target = routing::target(uri.path())?;
+        if routing::protected(&target.file_path, &site.well_known) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let (route_index, route) =
+            routing::select(site, &target.route_path).ok_or(StatusCode::NOT_FOUND)?;
+        match &route.handler {
+            Handler::Deny => return Err(StatusCode::FORBIDDEN),
+            Handler::Static { .. } if !matches!(method, Method::GET | Method::HEAD) => {
+                return Err(StatusCode::METHOD_NOT_ALLOWED);
+            }
+            _ => {}
+        }
+        if headers.get_all(header::CONTENT_LENGTH).iter().count() > 1 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if let Some(length) = headers.get(header::CONTENT_LENGTH) {
+            if length.is_empty() || !length.as_bytes().iter().all(u8::is_ascii_digit) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let length = length
+                .to_str()
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(StatusCode::BAD_REQUEST)?;
+            if length > limits.body_bytes {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+        }
+        if headers.contains_key(header::EXPECT)
+            && (headers.get_all(header::EXPECT).iter().count() != 1
+                || !headers
+                    .get(header::EXPECT)
+                    .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"100-continue")))
+        {
+            return Err(StatusCode::EXPECTATION_FAILED);
+        }
+        let permit = state
+            .requests
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let buffer = state.buffer(limits.stream_buffer_bytes.saturating_mul(2))?;
+        state.peer(peer, false)?;
+        let id = state
+            .stats
+            .requests
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let lease = RequestLease {
+            state: state.clone(),
+            peer,
+            _permit: permit,
+            _buffer: buffer,
+            id,
+            generation: generation.id,
+            site: site_index,
+            status: 500,
+            bytes: 0,
+            complete: false,
+            started: std::time::Instant::now(),
+        };
+        Ok(Self {
+            generation,
+            site: site_index,
+            route: route_index,
+            target,
+            method,
+            uri,
+            headers,
+            lease,
+        })
+    }
+    async fn representation(&self) -> Result<Representation, StatusCode> {
+        let site = self
+            .generation
+            .config
+            .sites()
+            .nth(self.site)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let route = site
+            .routes
+            .get(self.route)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+            .get_ref();
+        match &route.handler {
+            Handler::Static { .. } => {
+                self.generation
+                    .files
+                    .get(&(self.site, self.route))
+                    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+                    .prepare(
+                        StaticRequest {
+                            method: &self.method,
+                            uri: &self.uri,
+                            target: &self.target,
+                            headers: &self.headers,
+                            public_origin: &site.public_origin,
+                            well_known: &site.well_known,
+                        },
+                        self.lease.state.blocking.clone(),
+                    )
+                    .await
+            }
+            Handler::Redirect { location, status } => {
+                let mut response = empty(
+                    StatusCode::from_u16(*status).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                );
+                response.headers.insert(
+                    header::LOCATION,
+                    HeaderValue::from_str(location)
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                );
+                Ok(response)
+            }
+            _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    }
+}
+
+fn empty(status: StatusCode) -> Representation {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        headers.insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+    }
+    Representation {
+        status,
+        headers,
+        file: None,
+        offset: 0,
+        length: 0,
+    }
+}
+
+fn seconds(value: u32) -> Duration {
+    Duration::from_secs(u64::from(value))
+}
+
+/// Run the currently implemented handlers. Unsupported handlers fail activation.
+pub fn run(path: &Path) -> io::Result<()> {
+    let path = path.canonicalize()?;
+    let generation = Arc::new(Generation::prepare(&path, 1)?);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .max_blocking_threads(generation.config.runtime().blocking_tasks as usize)
+        .build()?;
+    let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+        .buffered_lines_limit(512)
+        .lossy(true)
+        .finish(std::io::stderr());
+    let dropped_logs = writer.error_counter();
+    let shutdown = seconds(generation.config.limits().shutdown_timeout_seconds);
+    use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+    let layer = tracing_subscriber::fmt::layer()
+        .json()
+        .with_writer(writer)
+        .with_filter(tracing_subscriber::filter::filter_fn(|metadata| {
+            metadata.target() == "zubio" && *metadata.level() <= tracing::Level::INFO
+        }));
+    let _ = tracing_subscriber::registry().with(layer).try_init();
+    let result = runtime.block_on(tokio::task::LocalSet::new().run_until(serve(
+        path,
+        generation,
+        dropped_logs,
+    )));
+    runtime.shutdown_timeout(shutdown);
+    drop(guard);
+    result
+}
+
+async fn serve(
+    path: PathBuf,
+    generation: Arc<Generation>,
+    dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+) -> io::Result<()> {
+    let limits = generation.config.limits().clone();
+    let state = Arc::new(State {
+        generation: RwLock::new(generation.clone()),
+        connections: Arc::new(Semaphore::new(limits.connections as usize)),
+        requests: Arc::new(Semaphore::new(limits.active_requests as usize)),
+        handshakes: Arc::new(Semaphore::new(limits.handshakes as usize)),
+        buffers: Arc::new(Semaphore::new(
+            usize::try_from(limits.buffered_bytes)
+                .map_err(|_| failure("buffer budget exceeds platform"))?,
+        )),
+        blocking: Arc::new(Semaphore::new(
+            generation.config.runtime().blocking_tasks as usize,
+        )),
+        peers: Mutex::new(BTreeMap::new()),
+        limits: limits.clone(),
+        stop: CancellationToken::new(),
+        stats: Counters::default(),
+        dropped_logs,
+    });
+    let mut bound = Vec::new();
+    for listener in generation.config.listeners() {
+        bound.push((TcpListener::bind(listener.address).await?, listener.clone()));
+    }
+    let control = ControlSocket::bind(&generation.config.runtime().directory)?;
+    let mut listeners = JoinSet::new();
+    for (socket, listener) in bound {
+        listeners.spawn_local(accept(socket, listener, state.clone()));
+    }
+    let mut signals = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    tracing::info!(target: "zubio", event = "ready", generation = generation.id);
+    drop(generation);
+    let mut retired: Vec<std::sync::Weak<Generation>> = Vec::new();
+    loop {
+        tokio::select! {
+            _ = signals.recv() => break,
+            _ = interrupt.recv() => break,
+            _ = hangup.recv() => { let _ = reload(&state, &path, &mut retired).await; }
+            accepted = control.listener.accept() => {
+                if let Ok((mut socket, _)) = accepted {
+                    // One bounded local command at a time; the socket is private to the service UID.
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut command = [0; 16];
+                    let result = tokio::time::timeout(Duration::from_secs(2), async { let mut n = 0; loop { if n == command.len() { return Err(failure("control command too long")); } socket.read_exact(&mut command[n..n+1]).await?; n += 1; if command[n-1] == b'\n' { return Ok(n); } } }).await;
+                    let response = match result {
+                        Ok(Ok(n)) if &command[..n] == b"status\n" => serde_json::to_vec(&state.status())?,
+                        Ok(Ok(n)) if &command[..n] == b"reload\n" => {
+                            let ok = reload(&state, &path, &mut retired).await.is_ok();
+                            serde_json::to_vec(&serde_json::json!({ "reloaded": ok, "generation": state.generation().id }))?
+                        }
+                        _ => b"{\"error\":\"invalid command\"}".to_vec(),
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(2), socket.write_all(&response)).await;
+                }
+            }
+            ended = listeners.join_next(), if !listeners.is_empty() => {
+                if ended.is_some() { state.stop.cancel(); return Err(failure("listener task ended unexpectedly")); }
+            }
+        }
+    }
+    state.stop.cancel();
+    tracing::info!(target: "zubio", event = "draining");
+    let drain = async { while listeners.join_next().await.is_some() {} };
+    if tokio::time::timeout(seconds(limits.shutdown_timeout_seconds), drain)
+        .await
+        .is_err()
+    {
+        listeners.abort_all();
+    }
+    // LocalSet drop cancels any remaining protocol tasks, after the drain deadline.
+    Ok(())
+}
+
+async fn reload(
+    state: &Arc<State>,
+    path: &Path,
+    retired: &mut Vec<std::sync::Weak<Generation>>,
+) -> io::Result<()> {
+    retired.retain(|generation| generation.strong_count() > 0);
+    if retired.len() >= 4 {
+        return Err(failure("retained generation limit reached"));
+    }
+    let current = state.generation();
+    let id = current
+        .id
+        .checked_add(1)
+        .ok_or_else(|| failure("generation limit reached"))?;
+    let path = path.to_owned();
+    let permit = state
+        .blocking
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| failure("blocking work budget exhausted"))?;
+    let candidate = Arc::new(
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            Generation::prepare(&path, id)
+        })
+        .await
+        .map_err(|_| failure("candidate preparation failed"))??,
+    );
+    if current.config.limits() != candidate.config.limits()
+        || current.config.runtime() != candidate.config.runtime()
+        || !current.config.listeners().eq(candidate.config.listeners())
+    {
+        return Err(failure("listener/runtime/limit changes require restart"));
+    }
+    *state.generation.write().unwrap_or_else(|p| p.into_inner()) = candidate;
+    current.retired.cancel();
+    retired.push(Arc::downgrade(&current));
+    tracing::info!(target: "zubio", event = "reloaded", generation = id);
+    Ok(())
+}
+
+async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = state.stop.cancelled() => break,
+            _ = tasks.join_next(), if !tasks.is_empty() => {},
+            accepted = listener.accept() => {
+                let Ok((socket, remote)) = accepted else { break; };
+                let peer = match remote.ip() { IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4), ip => ip };
+                let permit = state.connections.clone().try_acquire_owned();
+                let buffer = state.buffer(state.limits.header_bytes.saturating_mul(2).saturating_add(state.limits.stream_buffer_bytes.saturating_mul(2)));
+                let lease = match (permit, buffer) {
+                    (Ok(permit), Ok(buffer)) if state.peer(peer, true).is_ok() => ConnectionLease { state: state.clone(), peer, _permit: permit, _buffer: buffer },
+                    _ => { state.stats.rejected.fetch_add(1, Ordering::Relaxed); continue; }
+                };
+                state.stats.accepted.fetch_add(1, Ordering::Relaxed);
+                let state = state.clone();
+                let options = options.clone();
+                tasks.spawn_local(async move {
+                    let _lease = lease;
+                    let _ = socket.set_nodelay(true);
+                    if options.https {
+                        let Ok(_handshake) = state.handshakes.clone().try_acquire_owned() else { return; };
+                        let generation = state.generation();
+                        let acceptor = tokio_rustls::TlsAcceptor::from(generation.tls.clone());
+                        let Ok(Ok(mut tls)) = tokio::time::timeout(seconds(state.limits.handshake_timeout_seconds), acceptor.accept(socket)).await else { return; };
+                        drop(_handshake);
+                        tls.get_mut().1.set_buffer_limit(Some(state.limits.stream_buffer_bytes as usize));
+                        let Some(sni) = tls.get_ref().1.server_name().map(str::to_owned) else { return; };
+                        if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
+                            supervise(h2::serve(tls, state.clone(), peer, sni, generation.clone()), &state, &generation).await;
+                        } else { supervise(h1::serve(tls, state.clone(), peer, Some(sni), generation.clone()), &state, &generation).await; }
+                    } else {
+                        let generation = state.generation();
+                        supervise(h1::serve(socket, state.clone(), peer, None, generation.clone()), &state, &generation).await;
+                    }
+                });
+            }
+        }
+    }
+    while tasks.join_next().await.is_some() {}
+}
+
+async fn supervise<F: std::future::Future<Output = io::Result<()>>>(
+    work: F,
+    state: &State,
+    generation: &Generation,
+) {
+    tokio::pin!(work);
+    tokio::select! {
+        _ = &mut work => return,
+        _ = state.stop.cancelled() => {},
+        _ = generation.retired.cancelled() => {},
+    }
+    // Active work may finish, but cannot retain a retired generation forever.
+    let _ = tokio::time::timeout(seconds(state.limits.shutdown_timeout_seconds), &mut work).await;
+}
+
+struct ControlSocket {
+    listener: tokio::net::UnixListener,
+    path: PathBuf,
+    identity: (u64, u64),
+}
+impl ControlSocket {
+    fn bind(directory: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let path = directory.join("control.sock");
+        // Never unlink an existing path, even if it appears stale.
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        let socket = Self {
+            listener,
+            path,
+            identity: (meta.dev(), meta.ino()),
+        };
+        std::fs::set_permissions(&socket.path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(socket)
+    }
+}
+impl Drop for ControlSocket {
+    fn drop(&mut self) {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.identity)
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Query the private control socket. This never starts or binds a server.
+pub fn control(path: &Path, reload: bool) -> io::Result<serde_json::Value> {
+    use std::io::{Read, Write};
+    let config = config::load(path)
+        .map_err(|_| failure("configuration rejected; use check for diagnostics"))?;
+    let mut socket =
+        std::os::unix::net::UnixStream::connect(config.runtime().directory.join("control.sock"))?;
+    socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+    socket.write_all(if reload { b"reload\n" } else { b"status\n" })?;
+    let mut bytes = Vec::new();
+    socket.take(65537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65536 {
+        return Err(failure("control response exceeds limit"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| failure("invalid control response"))
+}

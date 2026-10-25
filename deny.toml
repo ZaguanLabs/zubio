@@ -8,7 +8,8 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-allow = ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause", "Unicode-3.0", "Unlicense", "Apache-2.0 WITH LLVM-exception"]
+# Zlib: foldhash 0.2.0, used by the bounded Actix header map; see dependency review.
+allow = ["Apache-2.0", "MIT", "ISC", "BSD-3-Clause", "Unicode-3.0", "Unlicense", "Apache-2.0 WITH LLVM-exception", "Zlib"]
 confidence-threshold = 0.8
 
 [bans]

@@ -27,6 +27,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start the currently implemented handlers after full local preflight.
+    Run {
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Query private local readiness and counters.
+    Status {
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Prepare and atomically publish a configuration/certificate generation.
+    Reload {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Validate configuration and preflight local resources; never bind or connect.
     Check {
         #[arg(long)]
@@ -87,6 +102,20 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> io::Result<u8> {
     match command {
+        Command::Run { config } => {
+            zubio::server::run(&config)?;
+            Ok(0)
+        }
+        Command::Status { config } => {
+            print_json(&zubio::server::control(&config, false)?)?;
+            Ok(0)
+        }
+        Command::Reload { config } => {
+            let result = zubio::server::control(&config, true)?;
+            let ok = result.get("reloaded").and_then(serde_json::Value::as_bool) == Some(true);
+            print_json(&result)?;
+            Ok(if ok { 0 } else { 1 })
+        }
         Command::Check {
             config: path,
             schema_only,

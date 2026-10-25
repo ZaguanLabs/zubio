@@ -299,10 +299,15 @@ fn tls_preflight_accepts_matching_material_and_rejects_mismatched_keys_and_names
             .status()?;
         assert!(status.success(), "openssl fixture generation failed");
     }
-    let text = EXAMPLE.replace(
-        "/run/corex/corex.sock",
-        socket.to_str().ok_or("non-UTF8 fixture")?,
-    );
+    let text = EXAMPLE
+        .replace(
+            "directory = \"/run/zubio\"",
+            &format!("directory = {:?}", s.path()),
+        )
+        .replace(
+            "/run/corex/corex.sock",
+            socket.to_str().ok_or("non-UTF8 fixture")?,
+        );
     let site_tls = |cert: &str, key: &str| {
         text.replacen(
             "[[sites.routes]]",
