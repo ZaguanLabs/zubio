@@ -1,15 +1,20 @@
-# Performance baseline — measurements pending
+# Performance baseline — target qualification pending
 
-No workload throughput/latency or Zubio capacity/overhead claim has been made.
 The actual Apache/CoreX workloads and acceptance budgets remain to be measured.
 Keep private data and authentication fixtures outside git.
+
+The original, isolated three-way harness is documented in
+[COREX_BENCHMARK.md](COREX_BENCHMARK.md). It holds one existing CoreX executable
+and a synthetic local provider constant while comparing Apache/TCP, Zubio/TCP
+and Zubio/Unix. Its development-host measurements are separate from the required
+fidelity workload/capacity qualification below.
 
 Authorized [CoreX functional qualification](COREX_QUALIFICATION.md) now proves
 live TCP/Unix persistence and one connect/three reuses through temporary Zubio
 TLS listeners on fidelity. It does not supply load percentiles or a comparable
 three-way benchmark. Public-API routing versus the verified Unix instance still
 needs association; do not compare different instances and attribute the result
-to transport. All measurement/budget requirements below remain open.
+to transport. All target measurement/budget requirements below remain open.
 
 Read-only host observation at **2026-10-26 06:58:25 UTC**:
 
@@ -28,13 +33,14 @@ properties do not identify worker UIDs or the Nextcloud PHP pool. Cgroup/affinit
 service allocation, runtime/spool filesystems, actual workload costs and target
 budgets still need evidence. No load generator or application request was used.
 
-Required comparable scenarios:
+Required comparable scenarios; the local controlled result does not complete
+target workload qualification:
 
 | Scenario | Purpose | Evidence |
 |---|---|---|
-| Apache → TCP → CoreX | Existing baseline | Pending |
-| Zubio → TCP → CoreX | Proxy implementation difference | Pending M3 |
-| Zubio → Unix socket → CoreX | Transport difference with proxy held fixed | Pending M3 |
+| Apache → TCP → CoreX | Existing baseline | Local controlled result recorded; fidelity pending |
+| Zubio → TCP → CoreX | Proxy implementation difference | Local controlled result recorded; fidelity pending |
+| Zubio → Unix socket → CoreX | Transport difference with proxy held fixed | Local controlled result recorded; fidelity pending |
 
 Keep CoreX build/state, client HTTP/TLS, request corpus, payloads, concurrency,
 reuse policy and resource limits equivalent. Record differences explicitly.

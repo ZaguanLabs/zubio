@@ -1171,3 +1171,53 @@ budgets, actual application/site qualifications, remaining conversion, renewal,
 service/rollback, notice packaging and authorized cutover gates remain open.
 No production configuration/service changes or upstream source copying occurs.
 All owned Rust continues to forbid unsafe code.
+
+## Checkpoint 26 — repeatable controlled CoreX three-way comparison
+
+Add an original Python-stdlib harness that stages inspected existing binaries,
+starts one isolated dual-transport CoreX instance and an owned loopback provider,
+and compares Apache/TCP, Zubio/TCP and Zubio/Unix. It exercises CoreX's normal
+authenticated chat handler with small answers, 1 MiB uploads and 1 MiB downloads.
+No CoreX compilation/source changes, real inference, production credentials or
+service changes occur. Executables/keys/runtime paths and timed evidence use
+private tmpfs paths; verified reports/logs are archived afterward.
+
+Independent spawned client processes verify TLS/name/ALPN, exact application
+content and finish reason, with separate warm/fresh modes and synchronized
+warmup. The final run holds connection lifetimes non-binding and checks actual
+frontend/native backend connect/reuse behavior. A preliminary full run exposed
+the native default 1,000-request lifetime binding warm-small cases; it is archived
+and excluded from the published comparison. Final assertions reject that policy
+mismatch instead of silently treating reconnections as a warm baseline.
+
+The final **54 trials** complete **90,889 measured requests**, **432 warmups** and
+**zero response failures/unexpected provider requests**, at two clients and at
+least two seconds per trial, three repetitions with rotated proxy order. Native
+warm cases reuse existing connections for all 39,766 requests; fresh cases open
+21,629 connections for 21,629 requests. Native queue durations/outcomes are zero
+at this offered concurrency. Apache warm cases each observe two backend source
+ports; two fresh trials demonstrate source-port recycling, so no exact accept
+count is inferred from distinct ports. Apache queue timing stays unavailable.
+
+[COREX_BENCHMARK.md](COREX_BENCHMARK.md) records binary/source/report identities,
+configuration, methodology, repeated throughput/percentile ranges, CPU/RSS/FD,
+client/provider headroom and remaining gates. Its
+[54-row numeric export](COREX_BENCHMARK_RESULTS.csv) preserves separate user/system
+CPU and per-trial measurements. TCP/Unix throughput median changes range from
+−1.4% to +2.8%, with overlapping repeated ranges. No general Unix advantage or
+production capacity/resource budget is established. Streaming/restart-load and
+fidelity workload qualification remain required.
+
+All **nine Python tests** pass, including the two new original local-provider
+tests covering real wire reuse, exact large-body content, rejected credentials,
+corpus/quantile bounds and generated Apache path controls. The completed run
+checks every measured response, policy assertion and source hash. The CSV and
+published table are checked against the protected raw report; private archive
+file hashes/modes and child/runtime cleanup are checked. Rust source, Cargo graph
+and features are unchanged from checkpoint 25. Its 175 tests, compiler safety
+negative control, Clippy, optimized build and dependency checks remain applicable.
+Remote CI remains unverified. All owned Rust continues to forbid unsafe code.
+
+This advances M0/M3 benchmark tooling and measured development-host evidence.
+Target endpoint/permission association, accepted budgets, remaining application/
+conversion/renewal/service/rollback/notice and reviewed cutover gates remain open.

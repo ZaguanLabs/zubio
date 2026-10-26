@@ -3,8 +3,9 @@
 Status: actual deployed executable identified; bounded live persistence and
 Zubio TCP/Unix comparisons pass. Isolated TLS/HTTP2/authentication/restart fixture
 implemented. The user-selected live model also passes bounded SSE checks through
-both Zubio transports. Full application corpus, three-way performance comparison and
-production migration remain open.
+both Zubio transports. A repeated controlled local three-way comparison is now
+recorded. Full target workload/performance qualification and production migration
+remain open.
 
 ## Application identity and source review
 
@@ -206,6 +207,23 @@ fixture sends a valid stream followed by continuous heartbeat progress: the real
 checker fails at 45 seconds, returns a failed private report and closes physical
 IO after exactly one connection. It makes no real inference.
 
+## Controlled local chat benchmark
+
+The same inspected 0.53.10 executable serves normal authenticated chat requests
+over both transports against an original owned loopback provider. Small answers,
+1 MiB uploads and 1 MiB downloads are checked exactly. The 54-trial release-build
+comparison completes 90,889 measured requests and 432 warmups with zero failures
+or unexpected provider requests. It compares Apache/TCP, Zubio/TCP and Zubio/Unix,
+with matched finite concurrency and separately verified warm/fresh behavior.
+No real model inference, production key or service configuration is used.
+
+[COREX_BENCHMARK.md](COREX_BENCHMARK.md) records the experiment, repeated ranges,
+CPU/RSS/FD/pool evidence and limitations. The TCP/Unix throughput ranges overlap;
+Unix superiority is not established. Apache port identities cannot supply exact
+accept counts when numbers recycle, and its queue timing is unavailable. This
+development-host experiment does not complete fidelity capacity/budget or
+streaming/restart-load qualification.
+
 ## Protected evidence and remaining gates
 
 Evidence is ignored and protected under `private/`:
@@ -227,6 +245,10 @@ Evidence is ignored and protected under `private/`:
   hashes, pool counters and completed temporary-process/file cleanup.
 - `corex-stream-tools/deadline-result.json` and `deadline-proof.json` record the
   progressing-stream deadline rejection and physical connection closure.
+- `corex-bench-tools/benchmark26-final/` and `benchmark26-final-inputs.json` bind
+  the controlled benchmark's binaries, exact harness/fixture snapshots, release
+  inputs, measured cases, counters, resource samples and logs. The separate
+  preliminary archive/assessment records a corrected non-binding lifetime policy.
 
 The 137 protected Apache snapshot files retain their captured hashes. API
 credentials, real socket paths/PIDs, source paths, ownership, compiler flags and
@@ -236,6 +258,6 @@ Still required: exact site/backend and service-permission association, the wider
 applicable authenticated AI/Realtime and disconnect corpus, workload
 connection-state assumptions and counter ownership, backlog/permission/restart
 behavior for the intended deployment, accepted resource budgets and the
-[three-way benchmark](BASELINE.md). A live production restart/rebind and public
+[target three-way benchmark](BASELINE.md). A live production restart/rebind and public
 cutover are separate reviewed actions. Nextcloud/custom PHP/static-site and
 remaining M0–M6 qualification are not replaced by these CoreX observations.

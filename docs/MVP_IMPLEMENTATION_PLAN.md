@@ -396,6 +396,11 @@ Changes to security boundaries require independent review before public deployme
 
 ### Required three-way CoreX benchmark
 
+Current evidence: a repeated [controlled local comparison](COREX_BENCHMARK.md)
+records the existing CoreX executable, exact workloads, warm/fresh behavior and
+resource/latency/throughput results. Fidelity workload/capacity budgets and the
+streaming/restart-load qualification below remain open.
+
 | Scenario | Comparison it supports |
 |---|---|
 | Apache → TCP → CoreX | Current production-path baseline |
