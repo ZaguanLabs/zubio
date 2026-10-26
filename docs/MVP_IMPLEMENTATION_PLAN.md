@@ -281,6 +281,12 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 
 **Deliverables:** `docs/SAFETY_POLICY.md`, `docs/DEPENDENCY_REVIEW.md`, `docs/INVENTORY.md`, `docs/BASELINE.md`, integration-risk notes and selected dependency versions/features. Keep private snapshots, keys and credentials outside git.
 
+Current real-site evidence and the next concrete migration work items are in
+[SITE_CANDIDATES.md](SITE_CANDIDATES.md): a verified four-asset static Apache
+baseline/blocked native export, a current public Nextcloud status and declared
+FPM socket association, plus unresolved custom-PHP/selected-app qualification.
+No fixture result substitutes for these application/deployment gates.
+
 **Done when:** The initial stack and significant trust boundaries have documented decisions, with integration risks assigned to explicit tests; each real site has requirements, unknowns and a native/fallback candidate; deployment budgets have recorded values. Offline M1 work can proceed while environment evidence is pending, but production gates cannot.
 
 ### M1 — Build foundations and read-only discovery

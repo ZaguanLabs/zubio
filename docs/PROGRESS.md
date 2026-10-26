@@ -1459,3 +1459,61 @@ policy, multiplexed pressure, lifecycle/large-upload/external-storage requiremen
 and actual deployed application profiles remain open. Static/Next.js/custom PHP,
 accepted budgets, renewal/service/rollback/notices/independent review and
 separately authorized cutover still gate the MVP.
+
+## Checkpoint 31 — concrete site selection and live source association
+
+Recheck all **137 captured configuration files/165,669 bytes** on fidelity:
+every hash and resolved alias target still matches. Capture the declared
+67,454-byte MIME asset read-only into the protected logical namespace. The
+current inspector still discovers 136 files/2,324 rules/123 VirtualHost
+occurrences, with no syntax diagnostics and one captured file outside traversal.
+TypesConfig is inside an unresolved IfModule, so the compiler correctly leaves
+`mime_files` empty; the separate capture does not resolve or fingerprint it.
+
+Use parent occurrence IDs to build a private, explicitly heuristic navigation
+index, then choose an actual small static work item (scope 1198). Its bounded
+tree has exactly four flat regular HTML/CSS/JS/SVG files, 45,065 bytes, with no
+links/hidden entries or truncated traversal. Preserve public asset bytes/hashes/
+times privately. Initial loopback TLS probes select another certificate: this
+VirtualHost binds a specific local address. An unverified certificate-only
+observation diagnoses that mismatch and sends no HTTP. No insecure application
+request or TLS-verification bypass is used.
+
+After independently checking the configured address belongs to fidelity,
+checked TLS 1.3/Host/SNI/chain/time/name and exact configured public leaf identity
+yield five successful GETs (`/` plus four known public assets), matching captured
+filesystem lengths/SHA-256. Extract only public certificates with `openssl x509`;
+no private key is copied. This supplies a real **Apache baseline**, not a native
+static qualification. The snapshot-bound native dry run emits only a blocked
+report/provenance, with 309 applicable findings and no runnable configuration.
+Wildcard aliases, unresolved inherited policy and relative Options declarations
+remain concrete work; source rules are not deleted or overridden to force a pass.
+
+For the identified Nextcloud root, source scope 1745 has a literal Unix FastCGI
+handler matching one captured pool. Checked TLS to its configured local address/
+public Host/SNI and matching leaf returns `/status.php`: installed 34.0.2,
+maintenance false, no database upgrade needed. This is one public read, with no
+production authentication, write, database, `occ` or application-code execution.
+Separate bounded metadata checks correlate the listening socket's master with
+the current systemd unit/executable, reporting FPM **8.3.36**, with unchanged
+pool-file hash. A process metadata PermissionError remains in the initial report;
+the separate read-only owner check completes that association. No permission,
+socket, process or service setting is changed.
+
+[SITE_CANDIDATES.md](SITE_CANDIDATES.md) records the evidence binding, private
+artifact index, actual static proposal, stronger Nextcloud source/runtime
+association and unresolved custom-PHP/Node-app selections. It also separates
+the six known public reads from all private metadata/config inspection. No
+target files are written or actors started in this checkpoint. Reports/captures
+remain private; public docs contain only redacted scope/count/hash information.
+
+Verification checks the complete source/asset hashes, successful TLS/public body
+oracles, socket/unit/pool association, private modes, blocked export and document
+links. Rust/Python code, dependency graph/features and optimized executable are
+unchanged from checkpoint 30; prior relevant tests/safety checks remain applicable.
+All owned Rust continues to forbid unsafe code. Remote CI remains unverified.
+
+This advances M0/M2/M3/M5 from generic fixtures toward actual site requirements.
+Native static conversion/staging, effective routing/access/alias/module policy,
+full application profiles, accepted budgets and remaining release/authorized
+cutover gates stay open. A verified finite baseline is not a completed migration.

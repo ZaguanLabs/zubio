@@ -22,6 +22,16 @@ effective configuration. No application PHP, `occ`, database command, production
 HTTP request or mutation was executed. Active routing and runtime identity still
 need independent evidence.
 
+A subsequent **27 October** check adds current runtime evidence: checked TLS
+against the configured local address and public Host/SNI returns the public
+status for installed **34.0.2**, maintenance false and no database upgrade needed.
+The literal source Unix FastCGI handler matches a captured pool whose listening
+socket/master/unit/executable is independently associated with **FPM 8.3.36**.
+The pool-file hash is unchanged. Full effective mapping, opcode-cache build,
+enabled apps, trust/upload policy and the proposed fallback listener remain
+unqualified. No authenticated production request or mutation occurs. See
+[SITE_CANDIDATES.md](SITE_CANDIDATES.md#nextcloud-runtime-association-and-limits).
+
 Private evidence indices under `private/fidelity-inventory/`:
 
 - `application-version-probe-1792996507295569100.json`: literal version file,

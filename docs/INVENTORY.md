@@ -61,8 +61,10 @@ measurements and production budgets still require evidence. Never fill these
 from example names/ports/socket paths. Store sensitive findings privately and
 retain only a redacted evidence index here.
 
-Static qualification additionally needs the effective global Apache TypesConfig
-asset in the protected logical snapshot namespace. Inspection captures its data
+Static qualification needs the effective global Apache TypesConfig
+asset in the protected logical snapshot namespace. The 67,454-byte asset is now
+captured read-only, but its IfModule remains unresolved, so inspection does not
+activate/fingerprint it as a MIME input. For supported unconditional sources, inspection captures its data
 separately and binds its hash into source_sha256; missing assets do not fall back
 to local host files. The existing configuration-capture counts above do not prove
 that MIME assets or application trees have been captured/qualified. See
@@ -117,6 +119,13 @@ No application/configuration code or production request was executed. Version-
 matched upstream documentation and the remaining acceptance matrix are recorded
 in [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md).
 
+On 27 October, a checked read-only `/status.php` request to the configured local
+address/public Host/SNI reports installed Nextcloud 34.0.2, maintenance false and
+no database upgrade needed. Literal source handler/pool matching plus current
+socket/master/unit/executable metadata associates the declared Unix FPM endpoint
+with PHP-FPM 8.3.36. This does not establish every effective mapping or enabled
+app/configuration. See [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+
 Nextcloud: verify the active version/build, public path, DAV/client/upload requirements,
 Apache fallback endpoint, trusted domains/proxies and public HTTPS detection.
 Custom PHP: establish whether FPM exists or the site currently uses mod_php,
@@ -145,3 +154,9 @@ A separate read-only capacity probe captures **16 logical CPUs** and kernel
 MemTotal **62.20 GiB**, plus point-in-time memory/load and current Apache/FPM
 systemd limit properties. See [BASELINE.md](BASELINE.md) for scope and timestamp.
 These observations do not select Zubio budgets or establish workload capacity.
+
+The current [site candidate index](SITE_CANDIDATES.md) records an actual four-file
+static baseline, a blocked native proposal, source/runtime Nextcloud association
+and concrete remaining application selections. All 137 original configuration
+hashes and resolved aliases are freshly rechecked unchanged on the target.
+123 VirtualHost occurrences remain distinct from a deduplicated site inventory.

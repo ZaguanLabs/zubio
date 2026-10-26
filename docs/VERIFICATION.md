@@ -21,7 +21,11 @@ The connection URLs accept HTTP/HTTPS, numeric IPv4 or bracketed IPv6, optional
 nonzero ports and an optional single `/`. DNS, URL credentials, query strings,
 fragments and path prefixes are rejected. Pinning connection endpoints avoids
 changing public DNS or connecting to the public server by accident. Use the
-actual approved baseline/candidate addresses. The example ports are placeholders.
+actual approved baseline/candidate addresses. A name-based VirtualHost can also
+depend on the accepted local address: on fidelity, a selected address-specific
+site presents a different certificate when reached through loopback. Confirm
+the configured address/listener cohort instead of assuming that 127.0.0.1 reaches
+the desired site; keep public authority/SNI independent. The example ports are placeholders.
 HTTPS requires explicit PEM trust roots, with ordinary chain/time/name validation
 and TLS 1.2/1.3 through the reviewed provider. There is no insecure mode. TLS
 resumption and early data are disabled so each endpoint receives a fresh checked
