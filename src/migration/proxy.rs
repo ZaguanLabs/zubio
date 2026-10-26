@@ -1,4 +1,5 @@
 mod access;
+mod redirects;
 mod response_headers;
 mod static_files;
 
@@ -27,6 +28,8 @@ pub(super) struct Plan {
     response_headers: Vec<config::ResponseHeader>,
     pub header_rules: BTreeSet<usize>,
     pub file_rules: BTreeSet<usize>,
+    redirects: Vec<redirects::Plan>,
+    slash_rules: BTreeSet<usize>,
 }
 
 enum HandlerPlan {
@@ -38,9 +41,48 @@ enum HandlerPlan {
         pool: config::Pool,
     },
     Static(static_files::Plan),
+    Redirect(redirects::Plan),
 }
 
 impl Plan {
+    pub(super) fn generated(&self, index: usize, rule: usize) -> Vec<String> {
+        let mut result = Vec::new();
+        if self.slash_rules.contains(&rule) {
+            result.push(format!("sites[{index}].merge_slashes"));
+        }
+        let root = format!("sites[{index}].routes[0]");
+        if self.access_rules.contains(&rule) {
+            result.push(format!("{root}.access"));
+        }
+        if self.header_rules.contains(&rule) {
+            result.push(format!("{root}.response_headers"));
+        }
+        if self.file_rules.contains(&rule)
+            || matches!(&self.handler, HandlerPlan::Redirect(plan) if plan.rules.contains(&rule))
+        {
+            result.push(format!("{root}.handler"));
+        }
+        for (route, plan) in self.redirects.iter().enumerate() {
+            if !plan.rules.contains(&rule) && !plan.header_rules.contains(&rule) {
+                continue;
+            }
+            let base = format!("sites[{index}].routes[{}]", route + 1);
+            if plan.rules.contains(&rule) {
+                result.push(format!("{base}.handler"));
+            }
+            if plan.header_rules.contains(&rule) {
+                result.push(format!("{base}.response_headers"));
+            }
+        }
+        if result.is_empty() {
+            result.push(format!("sites[{index}]"));
+        }
+        result
+    }
+
+    pub(super) fn redirect_count(&self) -> usize {
+        self.redirects.len() + usize::from(matches!(self.handler, HandlerPlan::Redirect(_)))
+    }
     pub(super) fn mime_entries(&self) -> usize {
         match &self.handler {
             HandlerPlan::Static(files) => files.mime_types.len(),
@@ -107,6 +149,13 @@ pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str,
             Disposition::Supported,
             "S_STATIC_SUBSET",
             "literal static-file declaration; root mapping, MIME/index inheritance, override/symlink policy and effective site checks are required before output",
+        );
+    }
+    if redirects::supports(source, r) {
+        return (
+            Disposition::Supported,
+            "S_REDIRECT_SUBSET",
+            "literal redirect or location; target/query behavior, early-response phases and effective route order require complete site checks",
         );
     }
     let a = args(source, r.id);
@@ -295,8 +344,9 @@ pub(super) fn plan(
     ids: &[usize],
     origin: String,
     files: Option<StaticDeployment>,
+    redirect_policy: Option<String>,
 ) -> Result<Plan, Vec<Issue>> {
-    build_plan(source, scope, ids, origin, files).map_err(|issue| vec![issue])
+    build_plan(source, scope, ids, origin, files, redirect_policy).map_err(|issue| vec![issue])
 }
 
 fn build_plan(
@@ -305,6 +355,7 @@ fn build_plan(
     ids: &[usize],
     origin: String,
     files: Option<StaticDeployment>,
+    redirect_policy: Option<String>,
 ) -> Result<Plan, Issue> {
     let site_names = names(source, scope)?;
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
@@ -353,17 +404,7 @@ fn build_plan(
                 .ok_or_else(|| {
                     fail("E_SITE_SCOPE", "server must be a direct HTTP context child")
                 })?;
-            let locations: Vec<_> = ids
-                .iter()
-                .filter_map(|id| rule(source, *id))
-                .filter(|r| r.block && r.parent == Some(scope) && name(source, r) == "location")
-                .collect();
-            if locations.len() != 1 || args(source, locations[0].id) != ["/"] {
-                return Err(fail(
-                    "E_PROXY_ROUTE",
-                    "require exactly one literal root prefix location; nested/regex/ordered alternatives remain blocked",
-                ));
-            }
+            let location = redirects::root_location(source, scope, ids)?;
             let listen =
                 scalar(source, scope, ids, "listen", &[Some(scope)])?.ok_or_else(|| {
                     fail(
@@ -379,7 +420,10 @@ fn build_plan(
                 )
             })?;
             (
-                vec![None, Some(http), Some(scope), Some(locations[0].id)],
+                [None, Some(http), Some(scope)]
+                    .into_iter()
+                    .chain(location.map(Some))
+                    .collect::<Vec<_>>(),
                 cohort,
                 a.iter().skip(1).any(|v| v == "ssl"),
             )
@@ -415,8 +459,35 @@ fn build_plan(
             "explicit public origin scheme must match source TLS policy",
         ));
     }
+    let mut redirects = redirects::plan(source, scope, ids)?;
+    if (!redirects.is_empty() || redirect_policy.is_some())
+        && redirect_policy.as_deref() != Some("zubio_redirect_v1")
+    {
+        return Err(fail(
+            "E_REDIRECT_CONTRACT",
+            "literal redirect conversion requires explicit zubio_redirect_v1 policy for native empty bodies, bounded output and strict namespace guards",
+        ));
+    }
+    let root_redirect = redirects
+        .iter()
+        .position(|r| !r.exact && r.path == "/")
+        .map(|i| redirects.remove(i));
     let (access, access_rules) = access::plan(source, scope, ids, &levels)?;
-    let (handler, file_rules) = if let Some(files) = files {
+    let (mut handler, file_rules) = if let Some(root) = root_redirect {
+        if files.is_some()
+            || static_files::present(source, ids)
+            || ids
+                .iter()
+                .filter_map(|id| rule(source, *id))
+                .any(|r| matches!(name(source, r).as_str(), "proxy_pass" | "proxypass"))
+        {
+            return Err(fail(
+                "E_REDIRECT_HANDLER",
+                "a whole-site redirect cannot discard file/proxy declarations or an explicit files deployment; remove unresolved content policy",
+            ));
+        }
+        (HandlerPlan::Redirect(root), BTreeSet::new())
+    } else if let Some(files) = files {
         if origin_uri
             .host()
             .is_none_or(|host| !host.eq_ignore_ascii_case(&site_names[0]))
@@ -448,12 +519,28 @@ fn build_plan(
         }
         (proxy_handler(source, scope, ids, &levels)?, BTreeSet::new())
     };
-    let header_levels = match &handler {
-        HandlerPlan::Static(files) => &files.policy_levels,
-        _ => &levels,
+    let (response_headers, header_rules) = match &mut handler {
+        HandlerPlan::Redirect(root) => (
+            std::mem::take(&mut root.response_headers),
+            std::mem::take(&mut root.header_rules),
+        ),
+        HandlerPlan::Static(files) => {
+            response_headers::plan(source, scope, ids, &files.policy_levels)?
+        }
+        _ => response_headers::plan(source, scope, ids, &levels)?,
     };
-    let (response_headers, header_rules) =
-        response_headers::plan(source, scope, ids, header_levels)?;
+    if ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
+        response_headers::supports(source, r)
+            && !header_rules.contains(&r.id)
+            && !redirects
+                .iter()
+                .any(|plan| plan.header_rules.contains(&r.id))
+    }) {
+        return Err(fail(
+            "E_HEADER_SCOPE",
+            "a recognized response header has no effective native route; unresolved contexts cannot be discarded",
+        ));
+    }
     Ok(Plan {
         scope,
         cohort,
@@ -466,6 +553,16 @@ fn build_plan(
         response_headers,
         header_rules,
         file_rules,
+        redirects,
+        slash_rules: ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                rule(source, *id).is_some_and(|r| {
+                    matches!(name(source, r).as_str(), "mergeslashes" | "merge_slashes")
+                })
+            })
+            .collect(),
     })
 }
 
@@ -774,6 +871,8 @@ fn fallback_inner(
         response_headers: vec![],
         header_rules: BTreeSet::new(),
         file_rules: BTreeSet::new(),
+        redirects: vec![],
+        slash_rules: BTreeSet::new(),
     })
 }
 
@@ -958,8 +1057,9 @@ pub(super) fn emit(
             .collect::<io::Result<Vec<_>>>()?
             .join(", ");
         text.push_str(&format!(
-            "\n[[sites]]\nnames = [{names}]\npublic_origin = {}\n",
-            q(&plan.origin)?
+            "\n[[sites]]\nnames = [{names}]\npublic_origin = {}\nmerge_slashes = {}\n",
+            q(&plan.origin)?,
+            !matches!(plan.handler, HandlerPlan::Proxy { fallback: true, .. })
         ));
         if let Some((cert, key)) = &plan.certificate {
             text.push_str(&format!(
@@ -973,37 +1073,11 @@ pub(super) fn emit(
             ));
         }
         text.push_str("[[sites.routes]]\nprefix = \"/\"\n");
-        if !plan.header_rules.is_empty() {
-            text.push_str("response_headers = [\n");
-            for rule in &plan.response_headers {
-                let operation = match rule.operation {
-                    config::HeaderOperation::Set => "set",
-                    config::HeaderOperation::Add => "add",
-                    config::HeaderOperation::Prepend => "prepend",
-                    config::HeaderOperation::Remove => "remove",
-                };
-                text.push_str(&format!(
-                    "  {{ name = {}, operation = {}",
-                    q(&rule.name)?,
-                    q(operation)?
-                ));
-                if let Some(value) = &rule.value {
-                    text.push_str(&format!(", value = {}", q(value)?));
-                }
-                if let Some(statuses) = &rule.statuses {
-                    text.push_str(&format!(
-                        ", statuses = [{}]",
-                        statuses
-                            .iter()
-                            .map(u16::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                text.push_str(" },\n");
-            }
-            text.push_str("]\n");
-        }
+        emit_headers(
+            &mut text,
+            &plan.response_headers,
+            !plan.header_rules.is_empty(),
+        )?;
         if !plan.access_rules.is_empty()
             || plan.access.allow.is_some()
             || !plan.access.deny.is_empty()
@@ -1025,6 +1099,7 @@ pub(super) fn emit(
         }
         match &plan.handler {
             HandlerPlan::Static(files) => text.push_str(&static_files::emit(files)?),
+            HandlerPlan::Redirect(redirect) => text.push_str(&redirects::emit_handler(redirect)?),
             HandlerPlan::Proxy {
                 original, fallback, ..
             } => {
@@ -1037,8 +1112,62 @@ pub(super) fn emit(
                 }
             }
         }
+        for redirect in &plan.redirects {
+            text.push_str(&format!(
+                "[[sites.routes]]\n{} = {}\n",
+                if redirect.exact { "exact" } else { "prefix" },
+                q(&redirect.path)?
+            ));
+            emit_headers(
+                &mut text,
+                &redirect.response_headers,
+                !redirect.header_rules.is_empty(),
+            )?;
+            text.push_str(&redirects::emit_handler(redirect)?);
+        }
     }
     Ok(text)
+}
+
+fn emit_headers(
+    text: &mut String,
+    rules: &[config::ResponseHeader],
+    declared: bool,
+) -> io::Result<()> {
+    if !declared {
+        return Ok(());
+    }
+    let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
+    text.push_str("response_headers = [\n");
+    for rule in rules {
+        let operation = match rule.operation {
+            config::HeaderOperation::Set => "set",
+            config::HeaderOperation::Add => "add",
+            config::HeaderOperation::Prepend => "prepend",
+            config::HeaderOperation::Remove => "remove",
+        };
+        text.push_str(&format!(
+            "  {{ name = {}, operation = {}",
+            q(&rule.name)?,
+            q(operation)?
+        ));
+        if let Some(value) = &rule.value {
+            text.push_str(&format!(", value = {}", q(value)?));
+        }
+        if let Some(statuses) = &rule.statuses {
+            text.push_str(&format!(
+                ", statuses = [{}]",
+                statuses
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        text.push_str(" },\n");
+    }
+    text.push_str("]\n");
+    Ok(())
 }
 
 fn numeric_table<T: serde::Serialize>(text: &mut String, table: &str, data: &T) -> io::Result<()> {

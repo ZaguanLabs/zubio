@@ -505,7 +505,10 @@ impl RequestContext {
                 StatusCode::BAD_REQUEST
             });
         }
-        let target = routing::target(uri.path())?;
+        let mut target = routing::target(uri.path())?;
+        if site.merge_slashes {
+            target.merge_slashes();
+        }
         let selected = routing::select(site, &target.route_path);
         if let Some(policy) = response_policy {
             policy.route = selected.map(|(index, _)| index);
@@ -665,14 +668,21 @@ impl RequestContext {
                     )
                     .await
             }
-            Handler::Redirect { location, status } => {
+            Handler::Redirect { status, .. } => {
                 let mut response = empty(
                     StatusCode::from_u16(*status).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
                 );
                 response.headers.insert(
                     header::LOCATION,
-                    HeaderValue::from_str(location)
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+                    crate::redirect::location(
+                        route,
+                        &self.target,
+                        &self.uri,
+                        (self.generation.config.limits().request_target_bytes as usize).min(
+                            (self.generation.config.limits().header_bytes as usize)
+                                .saturating_sub(512),
+                        ),
+                    )?,
                 );
                 Ok(response)
             }

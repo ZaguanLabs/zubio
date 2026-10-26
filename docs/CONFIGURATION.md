@@ -6,7 +6,8 @@ WebSockets. `run`, private
 `status`, `reload` and local `doctor` diagnostics are available. Fixed-script FastCGI/PHP-FPM over both
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
-initial snapshot-bound static/fixed-root HTTP proxy conversion is available for both
+initial snapshot-bound conversion of static files, literal redirects and fixed-root
+HTTP proxies is available for both
 source formats, including the literal address/response-header subsets, plus
 explicit whole-site Apache fallback. The remaining conversion/application corpus
 stays open.
@@ -106,6 +107,10 @@ global limit errors can point to the document start.
   optional `well_known` explicit prefixes under `/.well-known/`, and explicit
   `routes`. The exception does not expose other hidden children. Wildcards/trailing dots/duplicate host ownership fail;
   names normalize to lowercase. No Unicode/IDNA conversion is performed.
+- Site `merge_slashes` (default false) collapses repeated separators after target
+  safety validation and before routing/decoded file selection. It leaves raw URI
+  query/original-target forwarding intact. Converted native sites enable it for
+  the qualified source On/default policy; explicit Apache fallback keeps it off.
 - `public_origin`: http(s) origin with a hostname owned by this site, optional
   valid nonzero port, no userinfo/query/path beyond `/`. HTTPS requires TLS
   material; every site requires it if any configured listener enables HTTPS.
@@ -160,8 +165,17 @@ global limit errors can point to the document start.
   are never transcoded. Static conversion selects its explicit representation
   profile; see [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md).
   Redirects prohibit controls/userinfo/network-path targets and require an
-  absolute path or http(s) URL. Future request-dependent redirect construction
-  must separately preserve escaping/public-origin policy.
+  absolute path or http(s) URL, at most 8192 bytes, without literal spaces.
+  `append_path = true` requires a plain prefix matcher and an absolute URL with
+  explicit path; it appends the unmatched canonical path using lowercase percent
+  escapes. Default false preserves a constant target. `query` is `discard`
+  (default) or `preserve_if_absent`: append raw request query bytes only when
+  the complete target has no literal question mark, including inside a fragment.
+  Append suffixes before that query decision, after the complete target literal;
+  targets with fixed queries/fragments retain Apache's literal composition.
+  Rendered targets must fit request_target_bytes and header_bytes minus 512;
+  overflow returns empty 500 without Location. See
+  [ADR_REDIRECT_CONVERSION.md](ADR_REDIRECT_CONVERSION.md).
 
   FastCGI also accepts `authorization` (default false), controlling whether
   Authorization becomes HTTP_AUTHORIZATION. Only the configured `script_name`

@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    Result, apache, common, deployment, file_deployment, inspect, nginx, scopes, static_source,
+    Result, apache, common, deployment, file_deployment, inspect, nginx, nginx_locations,
+    redirect_source, scopes, static_source,
 };
 use std::{
     fs,
@@ -448,6 +449,15 @@ fn source_command(
                 source_command.arg("-C").arg(format!(
                     "LoadModule {module} {}",
                     modules.join(file).display()
+                ));
+            }
+            if source_text
+                .lines()
+                .any(|line| line.trim_start().starts_with("Redirect"))
+            {
+                source_command.arg("-C").arg(format!(
+                    "LoadModule alias_module {}",
+                    modules.join("mod_alias.so").display()
                 ));
             }
             if source_text
@@ -917,6 +927,330 @@ fn real_source_literal_response_headers_preserve_tables_inheritance_and_statuses
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
+fn real_source_literal_redirects_preserve_targets_order_and_content_boundaries() -> Result {
+    use zubio::{discovery::SourceKind, migration};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison must run unprivileged".into());
+    }
+    fn field<'a>(response: &'a str, key: &str) -> Vec<&'a str> {
+        response
+            .split_once("\r\n\r\n")
+            .map_or(response, |(h, _)| h)
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim())
+            .collect()
+    }
+    let mut paired = 0usize;
+    for (kind, variant) in [
+        (SourceKind::Apache, 0),
+        (SourceKind::Apache, 1),
+        (SourceKind::Nginx, 0),
+        (SourceKind::Nginx, 1),
+        (SourceKind::Nginx, 2),
+        (SourceKind::Nginx, 3),
+        (SourceKind::Nginx, 4),
+    ] {
+        let scratch = common::Scratch::new()?;
+        let root = scratch.path().join("public");
+        scratch.write("public/index.html", "root bytes")?;
+        scratch.write("public/data.txt", "content route bytes")?;
+        scratch.write("public/.env", "private fixture")?;
+        let mime = scratch.write("source/mime.types", "text/html html\ntext/plain txt\n")?;
+        let backend = if kind == SourceKind::Nginx && variant >= 3 {
+            Some(Backend::start(&scratch, variant == 4)?)
+        } else {
+            None
+        };
+        let apache_rules = "Redirect 307 /move/special https://destination.test/special\nRedirectPermanent /move https://destination.test/new\nRedirect seeother /query https://destination.test/fixed?owned=1\nRedirectTemp /temporary https://destination.test/temp\nRedirect 302 /anchor \"https://destination.test/page#part\"";
+        let locations = "location /move/ {return 307 https://destination.test/group?owned=1;}\nlocation = /move/special {return 303 https://destination.test/special; add_header X-Redirect local always;}\nlocation /temporary/ {return https://destination.test/temp;}\nlocation = /anchor {return 302 \"https://destination.test/page#part\";}";
+        let source = match kind {
+            SourceKind::Apache if variant == 0 => redirect_source(kind, apache_rules).replacen(
+                "<VirtualHost",
+                "Redirect 308 / https://destination.test/root/\n<VirtualHost",
+                1,
+            ),
+            SourceKind::Apache => static_source(
+                kind,
+                &root,
+                &mime,
+                &format!("Header always set X-Redirect common\n{apache_rules}"),
+            )
+            .replacen(
+                "<VirtualHost",
+                "Redirect 302 /legacy https://destination.test/legacy\n<VirtualHost",
+                1,
+            )
+            .replacen(
+                "<Directory />",
+                "<Directory />\nHeader always set X-Base-Directory active",
+                1,
+            ),
+            SourceKind::Nginx => match variant {
+                0 => redirect_source(
+                    kind,
+                    &format!(
+                        "location / {{return 308 https://destination.test/root?owned=1;}}\n{locations}"
+                    ),
+                ),
+                1 => redirect_source(kind, "return 301 https://destination.test/server?owned=1;"),
+                2 => nginx_locations(&static_source(kind, &root, &mime, ""), locations)?.replacen(
+                    "http {",
+                    "http {add_header X-Redirect common always;",
+                    1,
+                ),
+                _ => nginx_locations(
+                    &nginx("")
+                        .replace(
+                            "server_name public.test;",
+                            "server_name public.test alias.test;",
+                        )
+                        .replace(
+                            "http://127.0.0.1:5880",
+                            &backend.as_ref().ok_or("missing backend")?.nginx,
+                        ),
+                    locations,
+                )?
+                .replacen(
+                    "http {",
+                    "http {add_header X-Redirect common always;",
+                    1,
+                ),
+            },
+        };
+        let cases: Vec<(&str, u16, &str, &str)> = match kind {
+            SourceKind::Apache => {
+                let mut cases = vec![
+                    ("/move", 301, "https://destination.test/new", "common"),
+                    (
+                        "/%6dove/child?q=a%26b",
+                        301,
+                        "https://destination.test/new/child?q=a%26b",
+                        "common",
+                    ),
+                    (
+                        "/move//special/space%20name/%25/%23/%3f/%C3%A6?x=1",
+                        307,
+                        "https://destination.test/special/space%20name/%25/%23/%3f/%c3%a6?x=1",
+                        "common",
+                    ),
+                    (
+                        "/query/tail?ignored=1",
+                        303,
+                        "https://destination.test/fixed?owned=1/tail",
+                        "common",
+                    ),
+                    ("/temporary", 302, "https://destination.test/temp", "common"),
+                    (
+                        "/anchor/tail?q=1",
+                        302,
+                        "https://destination.test/page#part/tail?q=1",
+                        "common",
+                    ),
+                ];
+                if variant == 0 {
+                    cases.push((
+                        "/unmatched?q=%25",
+                        308,
+                        "https://destination.test/root/unmatched?q=%25",
+                        "common",
+                    ));
+                } else {
+                    cases.push((
+                        "/legacy/child?x=1",
+                        302,
+                        "https://destination.test/legacy/child?x=1",
+                        "common",
+                    ));
+                }
+                cases
+            }
+            SourceKind::Nginx if variant == 1 => vec![
+                (
+                    "/unmatched?q=discard",
+                    301,
+                    "https://destination.test/server?owned=1",
+                    "common",
+                ),
+                (
+                    "/move//special?discard=1",
+                    301,
+                    "https://destination.test/server?owned=1",
+                    "common",
+                ),
+            ],
+            SourceKind::Nginx => {
+                let mut cases = vec![
+                    (
+                        "/anchor?discard=1",
+                        302,
+                        "https://destination.test/page#part",
+                        "common",
+                    ),
+                    (
+                        "/move/child?q=discard",
+                        307,
+                        "https://destination.test/group?owned=1",
+                        "common",
+                    ),
+                    (
+                        "/move//special?discard=1",
+                        303,
+                        "https://destination.test/special",
+                        "local",
+                    ),
+                    (
+                        "/move/special/child?discard=1",
+                        307,
+                        "https://destination.test/group?owned=1",
+                        "common",
+                    ),
+                    (
+                        "/temporary/?discard=1",
+                        302,
+                        "https://destination.test/temp",
+                        "common",
+                    ),
+                ];
+                if variant == 0 {
+                    cases.push((
+                        "/move?discard=1",
+                        308,
+                        "https://destination.test/root?owned=1",
+                        "common",
+                    ));
+                }
+                cases
+            }
+        };
+        let launch = common::process_lock();
+        let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+        let baseline = baseline_port.local_addr()?;
+        let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+        let candidate = candidate_port.local_addr()?;
+        let source = source.replace("127.0.0.1:18080", &baseline.to_string());
+        let report = inspect(&scratch, kind, &source)?;
+        let fingerprint = report.source_sha256.clone();
+        let profile = if kind == SourceKind::Apache && variant == 1
+            || kind == SourceKind::Nginx && variant == 2
+        {
+            file_deployment(&report, scratch.path(), &root)
+        } else {
+            deployment(
+                &report,
+                scratch.path(),
+                &[(scopes(&report)[0], "http://public.test")],
+            )
+        };
+        let profile = profile.replace("127.0.0.1:19090", &candidate.to_string());
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(
+            compiled.report.compatible,
+            "{kind:?} variant={variant} {compiled:?}"
+        );
+        let output = scratch.path().join("export");
+        compiled.write_output(&output)?;
+        let command = source_command(kind, &source, &scratch)?;
+        drop(baseline_port);
+        let mut original = Process::start(command, &scratch, "source-redirect", &launch)?;
+        original.ready(baseline)?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+        command
+            .arg("run")
+            .arg("--config")
+            .arg(output.join("zubio.toml"));
+        drop(candidate_port);
+        let mut native = Process::start(command, &scratch, "native-redirect", &launch)?;
+        drop(launch);
+        native.ready(candidate)?;
+        let request = |address, method: &str, path: &str| {
+            request_from(address,"127.0.0.1".parse()?,format!("{method} {path} HTTP/1.1\r\nHost: alias.test\r\nX-Forwarded-Host: hostile.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+        };
+        for method in ["GET", "HEAD", "POST"] {
+            for (path, status, location, policy) in &cases {
+                for (side, address) in [("source", baseline), ("native", candidate)] {
+                    let response = request(address, method, path)?;
+                    assert!(
+                        response.starts_with(&format!("HTTP/1.1 {status} ")),
+                        "{kind:?} {variant} {side} {method} {path}: {response}"
+                    );
+                    assert_eq!(
+                        field(&response, "location"),
+                        [*location],
+                        "{kind:?} {variant} {side} {method} {path}: {response}"
+                    );
+                    assert_eq!(
+                        field(&response, "x-redirect"),
+                        [*policy],
+                        "{kind:?} {variant} {side} {path}: {response}"
+                    );
+                    assert!(
+                        field(&response, "x-static-policy").is_empty(),
+                        "filesystem/root-location filters cannot run on this redirect"
+                    );
+                    assert!(
+                        field(&response, "x-base-directory").is_empty(),
+                        "global Directory filters cannot run on this early redirect"
+                    );
+                    if side == "native" {
+                        assert_eq!(field(&response, "content-length"), ["0"]);
+                        assert!(
+                            response
+                                .split_once("\r\n\r\n")
+                                .is_some_and(|(_, b)| b.is_empty())
+                        );
+                    }
+                }
+                paired += 1;
+            }
+        }
+        if let Some(backend) = &backend {
+            assert_eq!(
+                backend.accepted.load(Ordering::SeqCst),
+                0,
+                "redirects must not contact the content upstream"
+            );
+            for address in [baseline, candidate] {
+                assert!(request(address, "GET", "/content?x=1")?.starts_with("HTTP/1.1 200 "));
+            }
+            assert_eq!(backend.accepted.load(Ordering::SeqCst), 2);
+            paired += 1;
+        } else if kind == SourceKind::Apache && variant == 1
+            || kind == SourceKind::Nginx && variant == 2
+        {
+            for address in [baseline, candidate] {
+                let response = request(address, "GET", "/data.txt")?;
+                assert!(response.starts_with("HTTP/1.1 200 "));
+                assert!(response.ends_with("content route bytes"));
+                assert_eq!(field(&response, "x-static-policy"), ["active"]);
+                if kind == SourceKind::Apache {
+                    assert_eq!(field(&response, "x-base-directory"), ["active"]);
+                }
+            }
+            paired += 1;
+        }
+        for path in ["/move/.env", "/move%2fchild"] {
+            let response = request(candidate, "GET", path)?;
+            assert!(response.starts_with(if path.contains("%2f") {
+                "HTTP/1.1 400 "
+            } else {
+                "HTTP/1.1 403 "
+            }));
+            assert!(field(&response, "location").is_empty());
+        }
+        assert_eq!(
+            fs::read_to_string(scratch.path().join("source/server.conf"))?,
+            source
+        );
+        assert_eq!(inspect(&scratch, kind, &source)?.source_sha256, fingerprint);
+    }
+    assert_eq!(paired, 115);
     Ok(())
 }
 

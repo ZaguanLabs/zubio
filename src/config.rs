@@ -166,6 +166,8 @@ impl Default for Pool {
 pub struct Site {
     pub names: Vec<String>,
     pub public_origin: String,
+    #[serde(default)]
+    pub merge_slashes: bool,
     pub tls: Option<Tls>,
     #[serde(default)]
     pub well_known: Vec<String>,
@@ -363,7 +365,19 @@ pub enum Handler {
         location: String,
         #[serde(default = "redirect_status")]
         status: u16,
+        #[serde(default)]
+        append_path: bool,
+        #[serde(default)]
+        query: RedirectQuery,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RedirectQuery {
+    #[default]
+    Discard,
+    PreserveIfAbsent,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1072,12 +1086,23 @@ impl ValidatedConfig {
                             }
                         }
                     }
-                    Handler::Redirect { location, status } => {
-                        if ![301, 302, 303, 307, 308].contains(status) || !valid_redirect(location)
+                    Handler::Redirect {
+                        location,
+                        status,
+                        append_path,
+                        ..
+                    } => {
+                        if ![301, 302, 303, 307, 308].contains(status)
+                            || !valid_redirect(location)
+                            || *append_path
+                                && !route.prefix.as_deref().is_some_and(|prefix| {
+                                    valid_redirect_prefix(prefix)
+                                        && redirect_append_target(location)
+                                })
                         {
                             add(
                                 "E_REDIRECT",
-                                "redirect needs an allowed status and an absolute-path or http(s) target without controls/userinfo",
+                                "redirect needs an allowed status and a bounded path/http(s) target without controls/spaces/userinfo; append_path requires a plain prefix and absolute URL with explicit path",
                                 route_entry.span(),
                             );
                         }
@@ -1193,8 +1218,12 @@ fn valid_index(s: &str) -> bool {
             .any(|c| c.is_ascii_control() || matches!(c, b'/' | b'\\' | b'%' | b'?' | b'#'))
 }
 
-fn valid_redirect(s: &str) -> bool {
-    if s.bytes().any(|b| b.is_ascii_control() || b == b'\\') || s.starts_with("//") {
+pub(crate) fn valid_redirect(s: &str) -> bool {
+    if s.len() > 8192
+        || s.bytes()
+            .any(|b| b.is_ascii_control() || matches!(b, b'\\' | b' '))
+        || s.starts_with("//")
+    {
         return false;
     }
     if s.starts_with('/') {
@@ -1204,6 +1233,22 @@ fn valid_redirect(s: &str) -> bool {
         matches!(u.scheme_str(), Some("http" | "https"))
             && u.authority().is_some_and(|a| valid_authority(a.as_str()))
     })
+}
+
+pub(crate) fn valid_redirect_prefix(s: &str) -> bool {
+    valid_route_path(s)
+        && !s.contains("//")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
+}
+
+pub(crate) fn redirect_append_target(s: &str) -> bool {
+    valid_redirect(s)
+        && s.split_once("://").is_some_and(|(_, rest)| {
+            rest.split(['?', '#'])
+                .next()
+                .is_some_and(|s| s.contains('/'))
+        })
 }
 
 pub(crate) fn load_tls_key(tls: &Tls, names: &[String]) -> Result<rustls::sign::CertifiedKey, ()> {

@@ -159,7 +159,14 @@ impl Backend {
                                 if let Mode::Wire(wire) = &mode { socket.write_all(wire).await?; return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(()); }
                                 if matches!(mode, Mode::Early) {
                                     socket.write_all(&frame(6, b"Status: 413 Too Large\r\nContent-Length: 0\r\n\r\n")?).await?;
-                                    socket.write_all(&end()?).await?; return Ok(());
+                                    socket.write_all(&end()?).await?;
+                                    // Closing with unread STDIN can reset TCP and
+                                    // discard a valid rejection. Finish output,
+                                    // then drain until Zubio closes;
+                                    // the client still withholds the upload.
+                                    socket.shutdown().await?;
+                                    tokio::io::copy(&mut socket,&mut tokio::io::sink()).await?;
+                                    return Ok(());
                                 }
                                 if matches!(mode, Mode::Duplex) {
                                     socket.write_all(&frame(6, b"Content-Type: application/octet-stream\r\n\r\n")?).await?;
@@ -926,11 +933,15 @@ async fn duplex_output_and_early_rejections_do_not_wait_for_the_entire_upload() 
                 Ok::<_, io::Error>(())
             })
             .await??;
-            assert!(prefix.starts_with(if early {
-                b"HTTP/1.1 413 "
-            } else {
-                b"HTTP/1.1 200 "
-            }));
+            assert!(
+                prefix.starts_with(if early {
+                    b"HTTP/1.1 413 "
+                } else {
+                    b"HTTP/1.1 200 "
+                }),
+                "unix={unix} early={early} response={:?}",
+                String::from_utf8_lossy(&prefix)
+            );
             if !early {
                 socket.write_all(&vec![b'y'; 262143]).await?;
             }

@@ -9,7 +9,8 @@ proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
 WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
 Private status/reload, local `doctor` diagnostics and bounded read-only behavioral
 comparison are available.
-Initial static and fixed-root HTTP proxy conversion supports Apache and nginx,
+Initial conversion supports static files, literal redirects and fixed-root HTTP
+proxies from Apache and nginx,
 including the literal IP/response-header subsets, plus explicit whole-site Apache
 fallback. Broader conversion and application/production qualification remain
 mandatory work.

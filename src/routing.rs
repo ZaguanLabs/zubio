@@ -10,6 +10,19 @@ pub(crate) struct Target {
     pub file_path: String,
 }
 
+impl Target {
+    pub(crate) fn merge_slashes(&mut self) {
+        for path in [&mut self.route_path, &mut self.file_path] {
+            let mut slash = false;
+            path.retain(|c| {
+                let keep = c != '/' || !slash;
+                slash = c == '/';
+                keep
+            });
+        }
+    }
+}
+
 pub(crate) fn target(path: &str) -> Result<Target, StatusCode> {
     if !path.starts_with('/') || path.starts_with("//") {
         return Err(StatusCode::BAD_REQUEST);
@@ -97,6 +110,14 @@ pub(crate) fn target(path: &str) -> Result<Target, StatusCode> {
 /// Encode the already validated, once-decoded path using RFC 3986 path
 /// characters. Canonical proxy mode also merges adjacent path separators.
 pub(crate) fn canonical_proxy_path(target: &Target) -> String {
+    canonical_path(target, false)
+}
+
+pub(crate) fn canonical_redirect_path(target: &Target) -> String {
+    canonical_path(target, true)
+}
+
+fn canonical_path(target: &Target, lowercase_hex: bool) -> String {
     let mut output = String::with_capacity(target.file_path.len());
     let mut slash = false;
     for byte in target.file_path.bytes() {
@@ -129,7 +150,13 @@ pub(crate) fn canonical_proxy_path(target: &Target) -> String {
             output.push(char::from(byte));
         } else {
             output.push('%');
-            let digit = |n: u8| char::from(if n < 10 { b'0' + n } else { b'A' + n - 10 });
+            let digit = |n: u8| {
+                char::from(if n < 10 {
+                    b'0' + n
+                } else {
+                    (if lowercase_hex { b'a' } else { b'A' }) + n - 10
+                })
+            };
             output.push(digit(byte >> 4));
             output.push(digit(byte & 15));
         }

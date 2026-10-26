@@ -779,3 +779,65 @@ qualification, CoreX persistence/three-way benchmarks and M0/M6 production
 inventory, budgets, renewal, reproducible release, service/rollback rehearsal
 and authorized cutover remain open. No production workload, service or
 configuration was changed.
+
+## Checkpoint 19 — literal redirects and effective route composition
+
+- Convert qualified Apache global/VirtualHost literal prefix redirects with
+  explicit status, local-before-global inheritance and first-match overlap
+  checks. Preserve lowercase escaped suffixes and literal query/fragment
+  composition; keep the existing proxy encoder's uppercase escapes.
+- Convert nginx server returns and exact/slash-ending prefix locations with
+  literal HTTP(S) targets. Preserve constant destinations, status and scoped
+  header inheritance. Additional redirect locations can accompany the qualified
+  static or TCP/Unix proxy root. Redirects never contact the content upstream.
+- Require explicit `zubio_redirect_v1` deployment policy for empty native
+  response bodies, generic metadata, namespace guards and finite construction.
+  Access-phase ambiguity, Apache ProxyPass interaction, masked ordering, unknown
+  security policy and concealed handlers block output. Whole-site redirects
+  cannot discard content declarations. Actual verifier differences stay visible.
+- Add native suffix/query options, target validation and length checks before
+  output assembly. Overflow emits empty 500 without a partial Location. Native
+  imported sites merge slashes before route selection under the qualified source
+  On/default policy; raw query/original-target forwarding stays separate.
+  Emit real per-route handler/header provenance, including inherited fields.
+- Bound redirects to 128 and 65536 literal target bytes per site, 4096 associated
+  source occurrences and 2048 per compile selection, alongside existing native
+  output/association budgets. Source reports classify redirect aliases and slash
+  policy explicitly; private targets remain absent from JSON/Debug.
+- Correct the fake FPM early-rejection fixture's reset-prone teardown: finish
+  output, then drain until Zubio closes. The client still withholds nearly all
+  its upload while awaiting the rejection. Add scenario/response diagnostics;
+  no production FPM behavior or expected status/admission check was weakened.
+
+Seven new source/candidate pairs cover Apache inherited and partial static
+redirects, nginx server/exact/prefix returns and static/TCP/Unix proxy coexistence.
+They check **115 paired cases plus 14 native guard requests: 244 requests total**.
+GET/HEAD/POST preserve qualified status, exact Location, UTF-8/escaped suffixes,
+queries/fragments and scoped headers. Both global/local Directory filters stay
+out of early redirects; file filters remain active on content. Source bytes/
+fingerprints stay unchanged, and redirected requests make zero backend
+connections. Native checks include HTTP/2, failed reload retention, output limits
+and protected paths. Compiler tests include the explicit policy, deterministic
+private provenance/output and redirect count/byte boundaries.
+
+The final complete run passes all **164 tests**, including seven explicitly
+enabled external-runtime tests; default execution is **157 plus seven ignores**.
+Formatting, strict all-target Clippy, ownership safety/negative control (ten
+roots), offline release build and audit/deny gates pass locally. No dependency
+or feature changed: 170 packages; RustSec has 1378 advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, with no findings or informational
+warnings. Remote CI remains unverified.
+
+Contracts and observed legacy behavior are in
+[ADR_REDIRECT_CONVERSION.md](ADR_REDIRECT_CONVERSION.md),
+[CONVERSION.md](CONVERSION.md) and [CONFIGURATION.md](CONFIGURATION.md). The
+isolated source binaries remain Apache 2.4.68/nginx 1.30.4, not qualification of
+the target's actual modules/sites. No upstream implementation, comment, sample
+or test was copied or translated; all owned Rust remains safe.
+
+This advances the planned literal-redirect work, not full M5/MVP completion.
+PHP entry-point conversion, wider routing/access/header policy, active .htaccess
+analysis, actual static/application qualification, CoreX persistence/three-way
+benchmarks and M0/M6 production inventory, budgets, renewal, reproducible release,
+service/rollback rehearsal and authorized cutover remain open. No production
+workload, service or configuration was changed.

@@ -421,6 +421,110 @@ fn response_headers_cover_selected_errors_order_status_and_atomic_reload() -> Re
 }
 
 #[test]
+fn explicit_redirect_suffix_query_limits_and_reload_preserve_safe_locations() -> Result {
+    let server = Server::new(false, "")?;
+    let routes = r#"
+[[sites.routes]]
+prefix = "/old"
+response_headers = [{name="x-redirect",operation="set",value="once"}]
+[sites.routes.handler]
+kind = "redirect"
+location = "https://destination.test/new"
+status = 307
+append_path = true
+query = "preserve_if_absent"
+[[sites.routes]]
+prefix = "/old/special"
+[sites.routes.handler]
+kind = "redirect"
+location = "https://destination.test/special?fixed=1"
+append_path = true
+query = "preserve_if_absent"
+[[sites.routes]]
+exact = "/fixed"
+[sites.routes.handler]
+kind = "redirect"
+location = "https://destination.test/fixed?owned=1"
+status = 303
+[[sites.routes]]
+prefix = "/large"
+[sites.routes.handler]
+kind = "redirect"
+location = "https://destination.test/long-prefix"
+append_path = true
+query = "preserve_if_absent"
+"#;
+    let text = server
+        .text
+        .replace(
+            "public_origin = \"http://one.test\"",
+            "public_origin = \"http://one.test\"\nmerge_slashes = true",
+        )
+        .replace(
+            "[[sites]]\nnames = [\"two.test\"]",
+            &format!("{routes}\n[[sites]]\nnames = [\"two.test\"]"),
+        );
+    fs::write(&server.config, &text)?;
+    assert!(server.reload()?);
+    for method in ["GET", "HEAD", "POST"] {
+        for (path, code, location) in [
+            ("/old", 307, "https://destination.test/new"),
+            (
+                "/%6Fld/space%20name/%25/%23/%3f?q=a%26b&x=2",
+                307,
+                "https://destination.test/new/space%20name/%25/%23/%3f?q=a%26b&x=2",
+            ),
+            (
+                "/old//special/child?drop=1",
+                308,
+                "https://destination.test/special?fixed=1/child",
+            ),
+            (
+                "/fixed?drop=1",
+                303,
+                "https://destination.test/fixed?owned=1",
+            ),
+        ] {
+            let response = server.request(method, path, "")?;
+            status(&response, code);
+            assert_eq!(header(&response, "location"), Some(location), "{response}");
+            assert!(body(&response).is_empty());
+        }
+    }
+    assert_eq!(
+        header(&server.request("GET", "/old/x", "")?, "x-redirect"),
+        Some("once")
+    );
+    status(&server.request("GET", "/older", "")?, 404);
+    status(&server.request("GET", "/old/.env", "")?, 403);
+    status(&server.request("GET", "/old%2fx", "")?, 400);
+    assert_eq!(body(&server.request("GET", "/data.txt", "")?), "0123456789");
+    let overflow = server.request("GET", &format!("/large/{}", "x".repeat(8165)), "")?;
+    status(&overflow, 500);
+    assert_eq!(header(&overflow, "location"), None);
+    assert!(body(&overflow).is_empty());
+    fs::write(
+        &server.config,
+        text.replace("preserve_if_absent", "unknown"),
+    )?;
+    let mut control =
+        std::os::unix::net::UnixStream::connect(server.scratch.path().join("control.sock"))?;
+    control.set_read_timeout(Some(Duration::from_secs(5)))?;
+    control.write_all(b"reload\n")?;
+    let mut reply = String::new();
+    control.read_to_string(&mut reply)?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply)?["reloaded"],
+        false
+    );
+    assert_eq!(
+        header(&server.request("GET", "/old/x?q=1", "")?, "location"),
+        Some("https://destination.test/new/x?q=1")
+    );
+    Ok(())
+}
+
+#[test]
 fn static_representation_modes_preserve_closed_mime_maps_disabled_etags_and_indexes() -> Result {
     let server = Server::new(false, "")?;
     server
@@ -1011,7 +1115,9 @@ fn slow_readers_release_budgets_without_buffering_whole_files() -> Result {
 #[test]
 fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
     let server = Server::new(true, "")?;
-    fs::write(&server.config, server.text.replacen("names = [\"one.test\", \"alias.test\"]", "names = [\"one.test\", \"alias.test\"]\nresponse_headers = [{name='X-TLS-Policy', operation='add', value='once'}]", 1))?;
+    let text = server.text.replacen("names = [\"one.test\", \"alias.test\"]", "names = [\"one.test\", \"alias.test\"]\nresponse_headers = [{name='X-TLS-Policy', operation='add', value='once'}]", 1)
+        .replace("[[sites]]\nnames = [\"two.test\"]", "[[sites.routes]]\nprefix='/moved'\n[sites.routes.handler]\nkind='redirect'\nlocation='https://destination.test/new'\nstatus=308\nappend_path=true\nquery='preserve_if_absent'\n[[sites]]\nnames = [\"two.test\"]");
+    fs::write(&server.config, text)?;
     assert!(server.reload()?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1090,6 +1196,19 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
             bytes.extend_from_slice(&data);
         }
         assert_eq!(bytes, b"2345");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("https://alias.test/moved/space%20name?q=%26")
+            .body(())?;
+        let (response, _) = client.send_request(request, true)?;
+        let response = response.await?;
+        assert_eq!(response.status(), 308);
+        assert_eq!(
+            response.headers()["location"],
+            "https://destination.test/new/space%20name?q=%26"
+        );
+        assert_eq!(response.headers().get_all("x-tls-policy").iter().count(), 1);
+        assert!(response.into_body().data().await.is_none());
         let request = http::Request::builder()
             .uri("https://one.test/denied")
             .body(())?;

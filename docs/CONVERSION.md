@@ -1,9 +1,9 @@
-# Native static/proxy, address and response-header conversion
+# Native configuration conversion
 
-`migrate --dry-run` compiles the documented static and fixed-root HTTP proxy
-subsets of both source formats, including literal address/response headers, or an
+`migrate --dry-run` compiles the documented static, literal redirect and fixed-root
+HTTP proxy subsets of both source formats, including literal address/response headers, or an
 explicitly selected whole-site Apache fallback, into staging configuration. It
-does not activate it or approve a production migration. PHP/redirect conversion,
+does not activate it or approve a production migration. PHP conversion,
 broader access/header policy, active `.htaccess` analysis and the full real-site
 corpus remain required M5 work. Unknown behavior never becomes a fallback
 automatically.
@@ -78,6 +78,15 @@ file-policy requirements, documented in
 route with MIME/index inheritance, 301 canonical directory redirects and known
 override/symlink restrictions. The HTTP proxy requirements below apply to proxy
 handlers. Static declarations cannot be dropped by choosing a proxy-only contract.
+
+Literal redirect conversion additionally requires `redirect_policy =
+"zubio_redirect_v1"` on each affected native selection. The supported prefix/
+exact forms, query/escaping/order rules, independent route header policies and
+explicit native response differences are in
+[ADR_REDIRECT_CONVERSION.md](ADR_REDIRECT_CONVERSION.md). Qualified additional
+nginx redirect locations may accompany the single root content handler; broader
+location selection remains blocked. Generated native sites enable slash merging
+before route selection to preserve the source's qualified On/default behavior.
 
 Both formats require literal nonoverlapping ASCII DNS names, one resolved source
 address/port/TLS cohort for emitted sites and an explicitly selected target

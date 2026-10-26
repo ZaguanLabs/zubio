@@ -8,6 +8,56 @@ use zubio::config;
 const EXAMPLE: &str = include_str!("../config/zubio.example.toml");
 
 #[test]
+fn redirects_require_bounded_safe_targets_and_explicit_suffix_policy() {
+    let text = "schema_version=1\n[runtime]\ndirectory='/run/zubio'\n[[listeners]]\nname='public'\naddress='127.0.0.1:19090'\nhttps=false\n[[sites]]\nnames=['public.test']\npublic_origin='http://public.test'\nmerge_slashes=true\n[[sites.routes]]\nprefix='/old'\n[sites.routes.handler]\nkind='redirect'\nlocation='https://destination.test/new'\nappend_path=true\nquery='preserve_if_absent'\nstatus=308\n";
+    assert!(config::parse(Path::new("redirect.toml"), text).is_ok());
+    for target in [
+        "//hostile.test/path",
+        "https://user@host.test/path",
+        "https://destination.test",
+        "/new",
+        "https://destination.test/new#fragment with-space",
+        "file:///private",
+        "https://destination.test/new\\tail",
+    ] {
+        rejected(
+            &text.replace("https://destination.test/new", target),
+            "E_REDIRECT",
+        );
+    }
+    assert!(
+        config::parse(
+            Path::new("redirect.toml"),
+            &text.replace(
+                "https://destination.test/new",
+                "https://destination.test/new#fragment"
+            )
+        )
+        .is_ok()
+    );
+    rejected(&text.replace("prefix='/old'", "exact='/old'"), "E_REDIRECT");
+    rejected(
+        &text.replace("prefix='/old'", "prefix='/old//nested'"),
+        "E_REDIRECT",
+    );
+    rejected(&text.replace("status=308", "status=305"), "E_REDIRECT");
+    rejected(
+        &text.replace(
+            "https://destination.test/new",
+            &format!("https://destination.test/{}", "x".repeat(8192)),
+        ),
+        "E_REDIRECT",
+    );
+    assert!(
+        config::parse(
+            Path::new("redirect.toml"),
+            &text.replace("query='preserve_if_absent'", "query='implicit'")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn apache_fallback_requires_an_exclusive_site_and_matching_public_transport() {
     let text = r#"schema_version=1
 [runtime]

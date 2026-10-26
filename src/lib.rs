@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod fastcgi;
 mod framing;
 pub mod migration;
+mod redirect;
 mod routing;
 pub mod server;
 mod source;

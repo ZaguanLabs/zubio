@@ -1,6 +1,6 @@
 # Conversion decision and isolated source-server evidence
 
-Status: initial static/proxy and literal address/response-header conversion implemented.
+Status: initial static/redirect/proxy and literal address/response-header conversion implemented.
 Full M5/site qualification remains open.
 
 Use a normalized occurrence/scope model and an explicit snapshot-bound deployment
@@ -12,9 +12,9 @@ selection. Source inheritance and request-target forms stay explicit.
 The initial subset is in [CONVERSION.md](CONVERSION.md); literal address-policy
 semantics and evidence are in [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md).
 The proxy subset requires explicit HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
-policies. Adding a second route, unknown auth/module/header/filesystem behavior,
+policies. Adding an unqualified route, unknown auth/module/header/filesystem behavior,
 URI replacement or ambiguous context cannot retain a previously successful
-native export. PHP/redirect conversion, broader access/header policy and active
+native export. PHP conversion, broader access/header policy and active
 `.htaccess` analysis remain unimplemented. Static file/override/MIME semantics are
 in [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md). Explicit whole-site Apache
 fallback retains source application policy without calling it translated; its contract and trust boundary
@@ -22,6 +22,8 @@ are in [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback).
 
 Literal response-header table/inheritance semantics and real-source comparison
 are recorded in [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md).
+Literal redirect targets, phase/order checks and static/proxy coexistence are in
+[ADR_REDIRECT_CONVERSION.md](ADR_REDIRECT_CONVERSION.md).
 
 Target `zubio_strict_v1` retains Zubio's documented frontend guards, limits,
 forwarded identity and generic responses. Explicit Apache fallback delegates

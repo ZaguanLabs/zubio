@@ -10,3 +10,5 @@ listener = "127.0.0.1:19090"
 scope = 4
 mode = "native"
 public_origin = "http://public.example.test"
+# For qualified literal redirects, explicitly accept native response policy:
+# redirect_policy = "zubio_redirect_v1"

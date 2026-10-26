@@ -48,6 +48,306 @@ fn file_deployment(report: &Report, runtime: &Path, root: &Path) -> String {
         )
     )
 }
+
+fn redirect_source(kind: SourceKind, rules: &str) -> String {
+    match kind {
+        SourceKind::Apache => format!(
+            "Listen 127.0.0.1:18080\n<VirtualHost 127.0.0.1:18080>\nServerName public.test\nServerAlias alias.test\nHeader always set X-Redirect common\n{rules}\n</VirtualHost>\n"
+        ),
+        SourceKind::Nginx => format!(
+            "worker_processes 1;\nevents {{worker_connections 64;}}\nhttp {{add_header X-Redirect common always;\nserver {{listen 127.0.0.1:18080;server_name public.test alias.test;\n{rules}\n}}\n}}\n"
+        ),
+    }
+}
+
+fn nginx_locations(source: &str, locations: &str) -> Result<String> {
+    let prefix = source
+        .strip_suffix("\n}\n}\n")
+        .ok_or("fixture must close server and http")?;
+    Ok(format!("{prefix}\n{locations}\n}}\n}}\n"))
+}
+
+#[test]
+fn literal_redirects_emit_effective_routes_queries_headers_and_real_provenance() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, rules, count) in [
+        (
+            SourceKind::Apache,
+            "Redirect 307 /specific https://destination.test/specific?fixed=1\nRedirect permanent / https://destination.test/all/",
+            2,
+        ),
+        (
+            SourceKind::Nginx,
+            "return 308 https://destination.test/fixed?owned=1;",
+            1,
+        ),
+        (
+            SourceKind::Nginx,
+            "location / {return https://destination.test/root;}\nlocation /group/ {return 307 https://destination.test/group;}\nlocation = /group/special {return 303 https://destination.test/special; add_header X-Local own always;}",
+            3,
+        ),
+    ] {
+        let source = redirect_source(kind, rules);
+        let compiled = compile(&scratch, kind, &source)?;
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let again = compile(&scratch, kind, &source)?;
+        assert_eq!(compiled.candidate(), again.candidate());
+        let report = inspect(&scratch, kind, &source)?;
+        let profile = deployment(
+            &report,
+            scratch.path(),
+            &[(scopes(&report)[0], "http://public.test")],
+        )
+        .replace("redirect_policy = 'zubio_redirect_v1'\n", "");
+        let blocked = migration::compile(report, profile.as_bytes());
+        assert!(blocked.candidate().is_none());
+        assert!(
+            blocked
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_REDIRECT_CONTRACT")
+        );
+        let output: toml::Value = toml::from_str(compiled.candidate().ok_or("missing redirects")?)?;
+        assert!(output.get("upstreams").is_none());
+        assert_eq!(output["sites"][0]["merge_slashes"].as_bool(), Some(true));
+        let routes = output["sites"][0]["routes"]
+            .as_array()
+            .ok_or("missing routes")?;
+        assert_eq!(routes.len(), count);
+        for route in routes {
+            assert_eq!(route["handler"]["kind"].as_str(), Some("redirect"));
+            assert_eq!(
+                route["handler"]["append_path"].as_bool(),
+                Some(kind == SourceKind::Apache)
+            );
+            assert_eq!(
+                route["handler"]["query"].as_str(),
+                Some(if kind == SourceKind::Apache {
+                    "preserve_if_absent"
+                } else {
+                    "discard"
+                })
+            );
+        }
+        for r in compiled
+            .report
+            .rules
+            .iter()
+            .filter(|r| r.code == "S_REDIRECT_SUBSET")
+        {
+            assert!(
+                r.generated
+                    .iter()
+                    .any(|p| p.contains(".routes[") && p.ends_with(".handler")),
+                "{r:?}"
+            );
+        }
+        let rendered = serde_json::to_string(&compiled.report)?;
+        assert!(!rendered.contains("destination.test"));
+        assert!(!format!("{compiled:?}").contains("destination.test"));
+    }
+    let root = scratch.path().join("public");
+    scratch.write("public/index.html", "static unchanged")?;
+    let mime = scratch.write("source/mime.types", "text/html html\n")?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        let source = match kind {
+            SourceKind::Apache => static_source(
+                kind,
+                &root,
+                &mime,
+                "Header always set X-Common inherited\nRedirect 302 /moved https://destination.test/new",
+            ),
+            SourceKind::Nginx => nginx_locations(
+                &static_source(kind, &root, &mime, ""),
+                "location /moved/ {return 302 https://destination.test/new;}\nlocation = /fixed {return 301 https://destination.test/fixed; add_header X-Local own always;}",
+            )?,
+        };
+        let report = inspect(&scratch, kind, &source)?;
+        let profile = file_deployment(&report, scratch.path(), &root);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let output: toml::Value =
+            toml::from_str(compiled.candidate().ok_or("missing mixed static")?)?;
+        assert_eq!(
+            output["sites"][0]["routes"][0]["handler"]["kind"].as_str(),
+            Some("static")
+        );
+        assert_eq!(
+            output["sites"][0]["routes"][1]["handler"]["kind"].as_str(),
+            Some("redirect")
+        );
+        let redirected = serde_json::to_string(&output["sites"][0]["routes"][1])?;
+        assert!(
+            !redirected.contains("x-static-policy"),
+            "directory/root-location filters must not leak to an early redirect"
+        );
+        if kind == SourceKind::Apache {
+            let inherited = compiled
+                .report
+                .rules
+                .iter()
+                .find(|r| r.code == "S_RESPONSE_HEADERS" && r.generated.len() == 2)
+                .ok_or("missing inherited header pointers")?;
+            assert_eq!(
+                inherited.generated,
+                [
+                    "sites[0].routes[0].response_headers",
+                    "sites[0].routes[1].response_headers"
+                ]
+            );
+        }
+    }
+    let proxy = nginx_locations(
+        &nginx(""),
+        "location = /fixed {return 301 https://destination.test/fixed;}",
+    )?;
+    let compiled = compile(&scratch, SourceKind::Nginx, &proxy)?;
+    assert!(compiled.report.compatible, "{compiled:?}");
+    Ok(())
+}
+
+#[test]
+fn redirect_conversion_blocks_phase_order_context_and_resource_ambiguity() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, rules) in [
+        (
+            SourceKind::Apache,
+            "Redirect permanent / https://destination.test/root/\nRedirect /nested https://destination.test/nested",
+        ),
+        (
+            SourceKind::Apache,
+            "Redirect / https://destination.test/root/\nRedirect / https://other.test/root/",
+        ),
+        (
+            SourceKind::Apache,
+            "RedirectMatch ^/.* https://destination.test/new",
+        ),
+        (
+            SourceKind::Apache,
+            "Redirect 305 / https://destination.test/new/",
+        ),
+        (
+            SourceKind::Apache,
+            "Redirect 301 / https://destination.test",
+        ),
+        (SourceKind::Apache, "Redirect 301 / /new/"),
+        (
+            SourceKind::Apache,
+            "Redirect / https://destination.test/new/\n<Location />\nAuthMerging Off\nRequire all denied\n</Location>",
+        ),
+        (
+            SourceKind::Apache,
+            "Redirect / https://destination.test/new/\nProxyPass / http://127.0.0.1:5880/ disablereuse=on",
+        ),
+        (
+            SourceKind::Apache,
+            "Redirect / https://destination.test/new/\nMergeSlashes Off",
+        ),
+        (
+            SourceKind::Apache,
+            "Redirect / https://destination.test/new/\nUnmappedSecurityRule deny",
+        ),
+        (
+            SourceKind::Nginx,
+            "return 301 https://destination.test/new; location / {return 302 https://other.test/new;}",
+        ),
+        (
+            SourceKind::Nginx,
+            "location / {return 301 https://destination.test/new; return 302 https://other.test/new;}",
+        ),
+        (
+            SourceKind::Nginx,
+            "location / {return 301 https://destination.test/new;} location /word {return 302 https://other.test/new;}",
+        ),
+        (
+            SourceKind::Nginx,
+            "location / {return 301 https://destination.test/new;} location ~ /word {return 302 https://other.test/new;}",
+        ),
+        (SourceKind::Nginx, "return 301 /new;"),
+        (
+            SourceKind::Nginx,
+            "return 301 https://destination.test/$uri;",
+        ),
+        (
+            SourceKind::Nginx,
+            "return 301 https://destination.test/new; deny all;",
+        ),
+        (
+            SourceKind::Nginx,
+            "return 301 https://destination.test/new; merge_slashes off;",
+        ),
+        (
+            SourceKind::Nginx,
+            "location / {return 301 https://destination.test/new; proxy_pass http://127.0.0.1:5880;}",
+        ),
+        (
+            SourceKind::Nginx,
+            "location / {return 301 https://destination.test/new;} location = /fixed {return 301 https://destination.test/fixed; root /private;}",
+        ),
+        (
+            SourceKind::Nginx,
+            "return 301 https://destination.test/new; UnmappedSecurityRule deny;",
+        ),
+    ] {
+        let blocked = compile(&scratch, kind, &redirect_source(kind, rules))?;
+        assert!(!blocked.report.compatible, "{kind:?} {rules}");
+        assert!(blocked.candidate().is_none(), "{blocked:?}");
+        assert!(!blocked.report.issues.is_empty());
+    }
+    for count in [128, 129] {
+        let mut rules = String::new();
+        for n in 0..count - 1 {
+            rules.push_str(&format!("Redirect /r{n} https://destination.test/new\n"));
+        }
+        rules.push_str("Redirect / https://destination.test/root/");
+        let compiled = compile(
+            &scratch,
+            SourceKind::Apache,
+            &redirect_source(SourceKind::Apache, &rules),
+        )?;
+        if count == 128 {
+            assert!(compiled.report.compatible, "{compiled:?}");
+        } else {
+            assert!(compiled.candidate().is_none());
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_REDIRECT_BUDGET"),
+                "{compiled:?}"
+            );
+        }
+    }
+    for count in [8, 9] {
+        let target = format!("https://destination.test/{}", "x".repeat(8000));
+        let mut rules = String::new();
+        for n in 0..count - 1 {
+            rules.push_str(&format!("Redirect /r{n} {target}\n"));
+        }
+        rules.push_str(&format!("Redirect / {target}"));
+        let compiled = compile(
+            &scratch,
+            SourceKind::Apache,
+            &redirect_source(SourceKind::Apache, &rules),
+        )?;
+        if count == 8 {
+            assert!(compiled.report.compatible, "{compiled:?}");
+        } else {
+            assert!(compiled.candidate().is_none());
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_REDIRECT_BUDGET"),
+                "{compiled:?}"
+            );
+        }
+    }
+    Ok(())
+}
 fn inspect(scratch: &common::Scratch, kind: SourceKind, text: &str) -> Result<Report> {
     let source = scratch.write("source/server.conf", text)?;
     Ok(discovery::inspect(Options {
@@ -78,6 +378,14 @@ fn deployment(report: &Report, runtime: &Path, selections: &[(usize, &str)]) -> 
         text.push_str(&format!(
             "[[sites]]\nscope = {scope}\nmode = 'native'\npublic_origin = {origin:?}\n"
         ));
+        if report.rules.iter().any(|r| {
+            matches!(
+                r.directive.to_ascii_lowercase().as_str(),
+                "redirect" | "redirectpermanent" | "redirecttemp" | "return"
+            )
+        }) {
+            text.push_str("redirect_policy = 'zubio_redirect_v1'\n");
+        }
     }
     text
 }
@@ -97,7 +405,8 @@ fn compile(
 
 fn fallback_deployment(report: &Report, runtime: &Path, scope: usize, endpoint: &str) -> String {
     let profile = deployment(report, runtime, &[(scope, "http://public.test")])
-        .replace("mode = 'native'", "mode = 'apache_fallback'");
+        .replace("mode = 'native'", "mode = 'apache_fallback'")
+        .replace("redirect_policy = 'zubio_redirect_v1'\n", "");
     format!(
         "{profile}[sites.fallback]\nauthority_policy = 'validated_request'\nhttps_policy = 'trusted_forwarded'\nclient_ip_policy = 'trusted_forwarded'\napplication_policy = 'retained_apache'\n[sites.fallback.endpoint]\n{endpoint}\n"
     )

@@ -1,10 +1,11 @@
 # Migration workflow and current limits
 
-Discovery and initial static/fixed-root HTTP proxy conversion are implemented for
-Apache and nginx. A bounded read-only [manifest-based verifier](VERIFICATION.md)
+Discovery and initial conversion of static files, literal redirects and fixed-root
+HTTP proxies are implemented for Apache and nginx. A bounded read-only
+[manifest-based verifier](VERIFICATION.md)
 compares deterministic cases. Explicit whole-site Apache fallback generation is
 available with a complete operator contract. Literal address/response-header
-conversion is implemented; PHP/redirect conversion, broader access/header policy and the
+conversion is implemented; PHP conversion, broader access/header policy and the
 full application corpus remain required M5 work.
 Current `migrate --inspect` commands always exit 1 with `deployable: false`;
 a readable report with zero syntax diagnostics is not a migration approval.

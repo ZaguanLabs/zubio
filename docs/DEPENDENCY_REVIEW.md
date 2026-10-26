@@ -236,6 +236,14 @@ unknown source semantics remain blockers. See
 [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md) for the explicit policy and
 independent source-runtime evidence.
 
+Literal redirects add no dependency or feature. Native rendering uses the
+existing safe URI/header interfaces and an independently implemented RFC path
+encoder shared with proxy construction, with distinct percent-hex casing.
+Compiler phase/order and finite output checks remain owned safe-Rust policy;
+no source expression or regex engine is executed. The existing isolated Apache
+alias module is explicitly enabled only for the owned comparison fixture. See
+[ADR_REDIRECT_CONVERSION.md](ADR_REDIRECT_CONVERSION.md).
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

@@ -964,14 +964,15 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             _,
             "rewriteengine" | "rewritecond" | "rewriterule" | "redirect" | "redirectmatch"
-            | "return" | "rewrite" | "try_files",
+            | "redirectpermanent" | "redirecttemp" | "return" | "rewrite" | "try_files",
         ) => Rewrite,
         (_, "header" | "add_header" | "expires" | "addtype" | "types") => Headers,
         (
             _,
             "serverroot" | "loadmodule" | "user" | "group" | "pid" | "pidfile" | "errorlog"
             | "customlog" | "logformat" | "error_log" | "access_log" | "worker_processes"
-            | "worker_connections" | "sendfile" | "server_tokens",
+            | "worker_connections" | "sendfile" | "server_tokens" | "mergeslashes"
+            | "merge_slashes",
         ) => Operational,
         _ => Unknown,
     }
