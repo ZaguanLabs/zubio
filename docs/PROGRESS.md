@@ -509,3 +509,57 @@ resilience also needs dedicated qualification: the current accept task ends on
 any accept error, so transient/reset/resource errors need a separately tested
 handling policy before release. No production workload/configuration/service was
 changed; no upstream implementation, comment, sample or test was copied.
+
+## Checkpoint 14 — accept recovery and subprocess port handoffs
+
+- Replace frontend listener termination on any accept error with an explicit
+  Linux error classification: pending network/reset/interruption errors retry,
+  descriptor/buffer/memory exhaustion retries with visible pressure, and invalid
+  listener state/unknown nonrecoverable failures remain fatal. Apply the same
+  bounded wait policy to the private Unix control listener, which previously
+  could spin on repeated accept errors.
+- Use asynchronous exponential delays starting at 10 ms for transient errors or
+  50 ms for resource pressure, capped at one second. Successful accepts reset the
+  streak and add no timer delay. Absolute deadlines survive cancelled select
+  branches; connection tasks and stop signals remain serviced during waits.
+  Report first failure/resource escalation and recovery, with numeric errno and
+  bounded identifiers instead of raw error text or every repeated attempt.
+- Add private frontend accept/resource and control accept counters. Track
+  frontend listeners under resource pressure once per streak; readiness stays
+  false until successful acceptance clears that state. This measures listener
+  recovery, not backend/application health. Full FD exhaustion can temporarily
+  prevent control responses too; no emergency FD or public status route is added.
+- Add unit classification/backoff/accounting/cancellation coverage and a real
+  128-connection TCP reset/recovery fixture with adequate admission headroom.
+  Independently lower only the owned child server's soft NOFILE limit to 64;
+  eighty held TCP sockets and queued control commands force real EMFILE. Check
+  the child FD count, main-loop CPU use, bounded error counts, recovery after
+  restoring its limit, and successful bounded SIGTERM shutdown during pressure.
+  Parent/host limits stay unchanged; failure teardown kills/reaps only the child.
+- Capture the previously intermittent FPM startup error as **EADDRINUSE**. Avoid
+  the automatic allocator's close/rebind race by selecting subprocess fixture
+  ports outside the host's observed dynamic range, respecting its unprivileged
+  boundary. Retain the reservation until launch, skip already-bound candidates
+  within a bounded search, and leave direct in-process listeners unchanged.
+  Apply this to Zubio, real FPM and source-server children, including IPv6.
+  No sysctl changes or child-startup retry hides failures; explicit external
+  collisions can still fail visibly. Keep private startup diagnostics. Earlier
+  unclassified failures cannot all be attributed retrospectively to one cause.
+
+Two final complete runs execute all **139 tests**, including the three reviewed
+external-runtime tests; default execution is **136 plus three explicit ignores**.
+Formatting, ownership safety/negative control (ten roots), strict Clippy, offline
+release build and audit/deny advisory/source/license checks pass locally. No
+Cargo dependency/features changed: 170 packages, 1352 RustSec advisories at
+`21d909e4c8bd4e14c7aea58bf980c881a0053ab1`. Remote CI remains unverified.
+The policy, references, fixture prerequisites and limits are recorded in
+[CONFIGURATION.md](CONFIGURATION.md), [ADR_HTTP_PROTOCOLS.md](ADR_HTTP_PROTOCOLS.md)
+and [SAFETY_POLICY.md](SAFETY_POLICY.md). Reference source informed the boundary;
+no implementation, comment, sample or fixture was copied or translated.
+
+This closes the dedicated accept-error handling gap noted in checkpoint 13.
+System-wide descriptor/kernel-memory exhaustion and deployed recovery budgets
+still need qualification. Actual Nextcloud/CoreX/custom-PHP/static-site suites,
+remaining native conversion/effective policy and M0/M6 inventory/budget/renewal/
+release/cutover gates stay open. No production workload, service or configuration
+was changed. The full MVP remains incomplete.

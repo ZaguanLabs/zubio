@@ -253,9 +253,9 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     )?;
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&password_file, fs::Permissions::from_mode(0o600))?;
-    let baseline_reservation = TcpListener::bind("127.0.0.1:0")?;
+    let baseline_reservation = common::reserve_listener("127.0.0.1:0")?;
     let baseline = baseline_reservation.local_addr()?;
-    let candidate_reservation = TcpListener::bind("127.0.0.1:0")?;
+    let candidate_reservation = common::reserve_listener("127.0.0.1:0")?;
     let candidate = candidate_reservation.local_addr()?;
     let text = format!(
         "Listen {baseline}\n<VirtualHost {baseline}>\nServerName public.test\nServerAlias alias.test\nDocumentRoot {document:?}\nRemoteIPHeader X-Forwarded-For\nRemoteIPInternalProxy 127.0.0.1\nHeader always set X-Fixture-Policy retained\n<Directory {document:?}>\nAllowOverride None\nRequire all granted\n</Directory>\n<Files config.php>\nRequire all denied\n</Files>\n<Location /only-client>\nRequire ip 127.0.0.2\n</Location>\n<Location /denied-client>\nRequire ip 127.0.0.3\n</Location>\n<Location /authenticated>\nAuthType Basic\nAuthName fixture\nAuthBasicProvider file\nAuthUserFile {password_file:?}\nRequire valid-user\n</Location>\n</VirtualHost>\n"
@@ -394,9 +394,9 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
         for unix in [false, true] {
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(&scratch, unix)?;
-            let baseline_port = TcpListener::bind("127.0.0.1:0")?;
+            let baseline_port = common::reserve_listener("127.0.0.1:0")?;
             let baseline = baseline_port.local_addr()?;
-            let candidate_port = TcpListener::bind("127.0.0.1:0")?;
+            let candidate_port = common::reserve_listener("127.0.0.1:0")?;
             let candidate = candidate_port.local_addr()?;
             let source_text = match kind {
                 SourceKind::Apache => apache("")

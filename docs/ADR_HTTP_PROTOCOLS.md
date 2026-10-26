@@ -47,3 +47,49 @@ correct. The [Actix framing advisory](https://github.com/actix/actix-web/securit
 is relevant historical evidence, not a substitute for testing the selected
 release. The initial proposed stack remains appropriate for components whose
 safe APIs expose the evidence Zubio needs.
+
+## Listener error recovery
+
+Linux may return an error associated with a pending connection from `accept`
+itself. Its documentation distinguishes those network errors from descriptor/
+memory exhaustion and invalid listener state. [Linux accept(2)](https://man7.org/linux/man-pages/man2/accept.2.html).
+
+Reviewed the supplied nginx 1.30.5 `src/event/ngx_event_accept.c` for how accept
+errors differ from normal request failure and how resource pressure requires a
+pause. This informed the boundary, not Zubio's implementation. No source code,
+comments, samples or fixtures were copied or translated. Zubio uses retained
+Tokio listeners, Rustix error constants and its own small timed backoff shared by
+TCP frontend and Unix control accept loops. It introduces no new parser, runtime,
+unsafe code, dependency or Cargo feature.
+
+Independent tests classify Linux pending-network/interruption/reset failures,
+resource errors and invalid descriptors. They check bounded exponential delay,
+pressure accounting, recovery and cancellation. A wire test opens/resets 128 real
+TCP connections and then serves a normal request. Reset traffic does not prove
+every kernel reports a specific errno; classification tests cover those branches.
+
+The Linux integration fixture lowers only its owned unprivileged Zubio child's
+soft RLIMIT_NOFILE to 64 through Rustix's safe prlimit API, retaining its original
+hard limit. Eighty held TCP connections and queued private control commands force
+real descriptor exhaustion. The fixture observes the child's descriptor count,
+measures its main-loop scheduler CPU time over a 250 ms window, and requires
+bounded error counts after recovery. One case restores the original limit and
+verifies service/status recovery; another signals shutdown while pressure is
+still active and requires bounded successful exit. The parent process and host
+limits are unchanged. Child teardown contains failed-test cleanup; no production
+process or service is altered.
+
+These tests cover this accept boundary. They do not qualify system-wide ENFILE,
+kernel memory pressure, arbitrary deployment OS budgets or all packet-loss/reset
+patterns on fidelity. Kernel-specific error injection is represented by the unit
+classification matrix, while real EMFILE and TCP resets exercise integration.
+
+The previously intermittent FPM startup failure was captured as `EADDRINUSE`.
+Subprocess fixtures reserved an automatic ephemeral port and released it before
+the child bound it; concurrent automatic allocation could claim it in between.
+The shared fixture helper now selects available unprivileged ports outside the
+host's observed dynamic range, retains the reservation until the handoff, and
+bounds candidate search. It covers Zubio, real FPM and source Apache/nginx child
+listeners, including IPv6. Direct in-process backend listeners retain their
+original bound descriptors. No sysctl is changed, no product startup retry is
+added, and explicit external bind collisions remain visible. [Kernel port allocation documentation](https://docs.kernel.org/networking/ip-sysctl.html#ip-variables).

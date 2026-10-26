@@ -1,5 +1,6 @@
 //! Bounded listener/runtime integration. Protocol syntax belongs to dependencies.
 
+mod acceptance;
 mod fpm;
 mod h1;
 mod h2;
@@ -203,6 +204,10 @@ struct State {
 
 #[derive(Default)]
 struct Counters {
+    accept_errors: AtomicU64,
+    accept_resource_errors: AtomicU64,
+    control_accept_errors: AtomicU64,
+    listeners_under_pressure: Arc<AtomicU64>,
     request_ids: AtomicU64,
     accepted: AtomicU64,
     rejected: AtomicU64,
@@ -214,6 +219,10 @@ struct Counters {
 #[derive(Serialize)]
 struct Status {
     ready: bool,
+    accept_errors: u64,
+    accept_resource_errors: u64,
+    control_accept_errors: u64,
+    listeners_under_pressure: u64,
     generation: u64,
     connections: usize,
     active_requests: usize,
@@ -295,10 +304,15 @@ impl State {
             .map_or(0, |time| time.as_secs());
         Status {
             ready: !self.stop.is_cancelled()
+                && load(&self.stats.listeners_under_pressure) == 0
                 && generation
                     .tls_expiry_unix
                     .is_none_or(|expiry| i64::try_from(now).is_ok_and(|now| expiry > now)),
             generation: generation.id,
+            accept_errors: load(&self.stats.accept_errors),
+            accept_resource_errors: load(&self.stats.accept_resource_errors),
+            control_accept_errors: load(&self.stats.control_accept_errors),
+            listeners_under_pressure: load(&self.stats.listeners_under_pressure),
             connections: self.limits.connections as usize - self.connections.available_permits(),
             active_requests: self.limits.active_requests as usize
                 - self.requests.available_permits(),
@@ -752,13 +766,28 @@ async fn serve(
     tracing::info!(target: "zubio", event = "ready", generation = generation.id);
     drop(generation);
     let mut retired: Vec<std::sync::Weak<Generation>> = Vec::new();
+    // Control has its own backoff but does not contribute to frontend pressure.
+    let mut control_backoff = acceptance::Backoff::new(Arc::new(AtomicU64::new(0)));
     loop {
         tokio::select! {
             _ = signals.recv() => break,
             _ = interrupt.recv() => break,
             _ = hangup.recv() => { let _ = reload(&state, &path, &mut retired).await; }
-            accepted = control.listener.accept() => {
+            accepted = async { control_backoff.wait().await; control.listener.accept().await } => {
+                if let Err(error) = &accepted {
+                    state.stats.control_accept_errors.fetch_add(1, Ordering::Relaxed);
+                    let class = acceptance::classify(error);
+                    if control_backoff.failed(class) || class == acceptance::Failure::Fatal {
+                        tracing::error!(target: "zubio", event = "control_accept_error", class = ?class, os_error = error.raw_os_error());
+                    }
+                    if class == acceptance::Failure::Fatal {
+                        state.stop.cancel();
+                        return Err(failure("control listener accept failed"));
+                    }
+                }
                 if let Ok((mut socket, _)) = accepted {
+                    let failures = control_backoff.recovered();
+                    if failures != 0 { tracing::info!(target: "zubio", event = "control_accept_recovered", failures); }
                     // One bounded local command at a time; the socket is private to the service UID.
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
                     let mut command = [0; 16];
@@ -844,13 +873,30 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
         Some(options.address),
     );
     let mut tasks = JoinSet::new();
+    let mut backoff = acceptance::Backoff::new(state.stats.listeners_under_pressure.clone());
     loop {
         tokio::select! {
             biased;
             _ = state.stop.cancelled() => break,
             _ = tasks.join_next(), if !tasks.is_empty() => {},
-            accepted = listener.accept() => {
-                let Ok((socket, remote)) = accepted else { break; };
+            accepted = async { backoff.wait().await; listener.accept().await } => {
+                let (socket, remote) = match accepted {
+                    Ok(accepted) => {
+                        let failures = backoff.recovered();
+                        if failures != 0 { tracing::info!(target: "zubio", event = "listener_accept_recovered", listener = options.name, failures); }
+                        accepted
+                    }
+                    Err(error) => {
+                        state.stats.accept_errors.fetch_add(1, Ordering::Relaxed);
+                        let class = acceptance::classify(&error);
+                        if class == acceptance::Failure::Resource { state.stats.accept_resource_errors.fetch_add(1, Ordering::Relaxed); }
+                        if backoff.failed(class) || class == acceptance::Failure::Fatal {
+                            tracing::error!(target: "zubio", event = "listener_accept_error", listener = options.name, class = ?class, os_error = error.raw_os_error());
+                        }
+                        if class == acceptance::Failure::Fatal { state.stop.cancel(); break; }
+                        continue;
+                    }
+                };
                 let peer = match remote.ip() { IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4), ip => ip };
                 let permit = state.connections.clone().try_acquire_owned();
                 let buffer = state.buffer(state.limits.header_bytes.saturating_mul(2).saturating_add(state.limits.stream_buffer_bytes.saturating_mul(2)));

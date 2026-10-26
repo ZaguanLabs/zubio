@@ -277,7 +277,7 @@ impl Server {
                 scratch.path().join("tls.key")
             );
         }
-        let reserved = TcpListener::bind("127.0.0.1:0")?;
+        let reserved = common::reserve_listener("127.0.0.1:0")?;
         let address = reserved.local_addr()?;
         let config = scratch.write(
             "zubio.toml",
@@ -423,7 +423,7 @@ impl RealFpm {
                 format!("transport = \"unix\"\npath = {path:?}"),
             )
         } else {
-            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let listener = common::reserve_listener("127.0.0.1:0")?;
             let address = listener.local_addr()?.to_string();
             reserved = Some(listener);
             (

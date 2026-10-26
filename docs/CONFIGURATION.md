@@ -322,6 +322,33 @@ runtime changes require restart. At most four retained generations are allowed;
 retired connections have a finite drain deadline. SIGTERM/SIGINT stop accepting
 work and drain until that deadline. Restart is not zero downtime.
 
+Frontend and private-control accept loops distinguish pending connection errors
+from resource exhaustion and invalid listener state. Recoverable errors use an
+asynchronous exponential delay: 10 ms initially for network/interruption errors,
+50 ms for descriptor/buffer/memory pressure, capped at one second until a
+successful accept resets it. Waiting stays inside the main cancellation/select
+loop; it does not block existing connection tasks or shutdown signals. Normal
+successful accepts add no timer delay. Invalid descriptors/listener state or
+unknown nonrecoverable failures stop the service with a metadata-only event.
+
+Private status adds `accept_errors` and `accept_resource_errors` for frontends,
+`control_accept_errors` for the control listener, and `listeners_under_pressure`
+for frontend listeners with a resource failure since their last successful
+accept. Readiness is false while that count is nonzero and clears only after
+successful acceptance (or listener teardown). The control listener has its own
+bounded backoff. Under complete descriptor exhaustion the control socket may
+also be temporarily unavailable; it does not have a reserved emergency FD.
+SIGTERM/SIGINT remain the shutdown path under that condition. A successful
+network accept clears pressure before ordinary request admission, not after a
+backend/application health check.
+
+Events report the listener identifier, failure class and numeric errno, with
+one initial error/escalation event and a recovery count for each failure streak.
+Repeated errors in the same streak increment counters without logging every
+attempt. These accept retries do not replay HTTP or backend requests. Existing
+connection/request/memory limits and deployment OS-budget qualification remain
+separate. See [listener integration evidence](ADR_HTTP_PROTOCOLS.md#listener-error-recovery).
+
 JSON logs use a lossy bounded 512-line queue so slow log consumers do not block
 HTTP tasks. Status reports dropped-log counts, admitted requests, shared rejection counts,
 active handshakes/blocking tasks, upstream socket reservations and reserved

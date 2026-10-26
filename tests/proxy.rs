@@ -4,7 +4,6 @@ mod common;
 
 use std::{
     io,
-    net::TcpListener,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -429,7 +428,7 @@ impl Server {
                 scratch.path().join("tls.key")
             );
         }
-        let reservation = TcpListener::bind("127.0.0.1:0")?;
+        let reservation = common::reserve_listener("127.0.0.1:0")?;
         let address = reservation.local_addr()?;
         let config = scratch.write(
             "zubio.toml",

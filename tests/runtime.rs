@@ -19,6 +19,7 @@ struct Server {
     config: PathBuf,
     address: SocketAddr,
     text: String,
+    log: PathBuf,
 }
 impl Server {
     fn new(tls: bool, limits: &str) -> Result<Self> {
@@ -26,7 +27,7 @@ impl Server {
     }
     fn new_bind(tls: bool, limits: &str, bind: &str) -> Result<Self> {
         let scratch = common::Scratch::new()?;
-        let reserved = TcpListener::bind(bind)?;
+        let reserved = common::reserve_listener(bind)?;
         let address = reserved.local_addr()?;
         let root = scratch.path().join("public");
         fs::create_dir(&root)?;
@@ -116,13 +117,20 @@ location = "https://two.test/landing"
             scheme = if tls { "https" } else { "http" }
         );
         let config = scratch.write("zubio.toml", &text)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let log = scratch.path().join("startup.stderr");
+        let logging = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&log)?;
         drop(reserved);
         let child = Command::new(env!("CARGO_BIN_EXE_zubio"))
             .arg("run")
             .arg("--config")
             .arg(&config)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(logging)
             .spawn()?;
         let mut server = Self {
             child,
@@ -130,11 +138,16 @@ location = "https://two.test/landing"
             config,
             address,
             text,
+            log,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some(status) = server.child.try_wait()? {
-                return Err(format!("server exited during startup: {status}").into());
+                return Err(format!(
+                    "server exited during startup: {status}: {}",
+                    fs::read_to_string(&server.log)?
+                )
+                .into());
             }
             if zubio::server::control(&server.config, false).is_ok() {
                 return Ok(server);
@@ -178,6 +191,142 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn reset_connections_do_not_stop_listeners_or_prevent_later_requests() -> Result {
+    // Leave admission capacity for the recovery request while reset tasks are
+    // still releasing their leases; this test targets accept-error resilience.
+    let mut server = Server::new(false, "connections=256\nper_peer_connections=256")?;
+    for _ in 0..128 {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        socket.set_linger(Some(Duration::ZERO))?;
+        socket.connect_timeout(&server.address.into(), Duration::from_secs(1))?;
+        drop(socket);
+    }
+    assert!(server.child.try_wait()?.is_none());
+    assert!(
+        server
+            .request("GET", "/data.txt", "")?
+            .starts_with("HTTP/1.1 200")
+    );
+    assert_eq!(
+        zubio::server::control(&server.config, false)?["ready"],
+        true
+    );
+    Ok(())
+}
+
+#[test]
+fn descriptor_exhaustion_recovers_without_listener_exit_or_control_spin() -> Result {
+    use rustix::process::{Pid, Resource, Rlimit, getrlimit, prlimit};
+    for shutdown in [false, true] {
+        let mut server = Server::new(false, "connections=256\nper_peer_connections=256")?;
+        assert!(server.child.try_wait()?.is_none());
+        let pid = Pid::from_raw(server.child.id().try_into()?).ok_or("invalid child PID")?;
+        // Only the owned disposable child is restricted; retain its hard limit so
+        // that the original soft limit can be restored without privilege.
+        let inherited = getrlimit(Resource::Nofile);
+        let original = prlimit(
+            Some(pid),
+            Resource::Nofile,
+            Rlimit {
+                current: Some(64),
+                maximum: inherited.maximum,
+            },
+        )?;
+        let mut clients = Vec::new();
+        for _ in 0..80 {
+            clients.push(TcpStream::connect_timeout(
+                &server.address,
+                Duration::from_millis(200),
+            )?);
+        }
+        let deadline = Instant::now() + Duration::from_millis(750);
+        loop {
+            let descriptors = fs::read_dir(format!("/proc/{}/fd", server.child.id()))?.count();
+            if descriptors >= 64 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not reach its descriptor limit"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Pending local commands force the independent control accept path to see
+        // the same real EMFILE condition. Do not block on their responses here.
+        let mut controls = Vec::new();
+        for _ in 0..4 {
+            let mut socket = std::os::unix::net::UnixStream::connect(
+                server.scratch.path().join("control.sock"),
+            )?;
+            socket.write_all(b"status\n")?;
+            controls.push(socket);
+        }
+        let runtime = || -> Result<u64> {
+            let text = fs::read_to_string(format!("/proc/{}/schedstat", server.child.id()))?;
+            Ok(text
+                .split_whitespace()
+                .next()
+                .ok_or("missing child scheduler runtime")?
+                .parse()?)
+        };
+        let before = runtime()?;
+        std::thread::sleep(Duration::from_millis(250));
+        let cpu_nanoseconds = runtime()?.saturating_sub(before);
+        assert!(
+            server.child.try_wait()?.is_none(),
+            "resource pressure terminated the server"
+        );
+        assert!(
+            cpu_nanoseconds < 125_000_000,
+            "control/listener spun under descriptor pressure: {cpu_nanoseconds} ns"
+        );
+        if shutdown {
+            rustix::process::kill_process(pid, rustix::process::Signal::TERM)?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(status) = server.child.try_wait()? {
+                    assert!(
+                        status.success(),
+                        "resource-pressure shutdown failed: {status}"
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "accept backoff blocked bounded shutdown"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            continue;
+        }
+        prlimit(Some(pid), Resource::Nofile, original)?;
+        drop(clients);
+        drop(controls);
+        assert!(
+            server
+                .request("GET", "/data.txt", "")?
+                .starts_with("HTTP/1.1 200")
+        );
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["ready"], true);
+        assert_eq!(status["listeners_under_pressure"], 0);
+        assert!(
+            status["accept_resource_errors"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && n <= 20),
+            "{status}"
+        );
+        assert!(
+            status["control_accept_errors"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && n <= 20),
+            "{status}"
+        );
+    }
+    Ok(())
 }
 
 fn header<'a>(response: &'a str, name: &str) -> Option<&'a str> {

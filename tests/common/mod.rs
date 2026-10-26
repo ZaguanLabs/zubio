@@ -2,12 +2,67 @@
 
 use std::{
     fs, io,
+    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+static LISTENER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A subprocess cannot inherit these test reservations through its config API.
+/// Keep the close/rebind handoff outside Linux's automatic ephemeral allocator,
+/// which also services concurrent fixture backends and outgoing connections.
+#[allow(dead_code)] // Shared by subprocess fixtures; parser-only suites do not bind.
+pub fn reserve_listener(bind: &str) -> io::Result<TcpListener> {
+    let mut address: SocketAddr = bind
+        .parse()
+        .map_err(|_| io::Error::other("invalid fixture bind"))?;
+    if address.port() != 0 {
+        return TcpListener::bind(address);
+    }
+    let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")?;
+    let fields = range
+        .split_whitespace()
+        .map(str::parse::<u16>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| io::Error::other("invalid kernel dynamic port range"))?;
+    let [low, high] = fields.as_slice() else {
+        return Err(io::Error::other("missing kernel dynamic port range"));
+    };
+    if low > high {
+        return Err(io::Error::other("reversed kernel dynamic port range"));
+    }
+    let minimum = fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")?
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| io::Error::other("invalid unprivileged port boundary"))?;
+    let minimum = u32::from(minimum).max(1024);
+    let (start, end) = if u32::from(*low) > minimum {
+        (minimum, u32::from(*low))
+    } else if *high < u16::MAX {
+        ((u32::from(*high) + 1).max(minimum), u32::from(u16::MAX) + 1)
+    } else {
+        return Err(io::Error::other(
+            "no unprivileged fixture ports outside the dynamic range",
+        ));
+    };
+    let width = u64::from(end - start);
+    let seed = u64::from(std::process::id()) * 257;
+    for _ in 0..width.min(1024) {
+        let slot = seed.wrapping_add(LISTENER_SEQUENCE.fetch_add(1, Ordering::Relaxed)) % width;
+        address.set_port(u16::try_from(u64::from(start) + slot).map_err(io::Error::other)?);
+        match TcpListener::bind(address) {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other(
+        "no available fixture listener port after bounded search",
+    ))
+}
 
 pub struct Scratch(PathBuf);
 

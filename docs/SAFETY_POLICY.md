@@ -53,6 +53,15 @@ checkout credentials not persisted. It needs repository Actions enabled and an
 `ubuntu-latest` runner supporting the declared actions/toolchain installation,
 OpenSSL and a native build toolchain; the workflow provisions Python 3.12.
 See [Gitea Actions](https://docs.gitea.com/usage/actions/quickstart/).
+Runtime integration tests target Linux with readable `/proc` networking,
+per-child FD/scheduler observations and permission to adjust the owned test
+child's soft resource limit. Subprocess listeners select free unprivileged ports
+outside the observed dynamic port range to avoid automatic allocation during
+the close/rebind handoff. The helper reads both port-range and unprivileged-port
+sysctls and uses a bounded search; it changes neither sysctl. An external process
+explicitly binding the same port can still cause a visible failure. No startup
+retry or ignored assertion hides it. Parser-only suites do not need that helper.
+
 Runner availability, repository Actions settings and branch protection have not
 been verified or changed; the repository API requires authentication. Remote
 check status is evidence only once the workflow actually runs; local passing
