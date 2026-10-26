@@ -104,8 +104,10 @@ are blockers. Multiple address cohorts are not silently flattened.
 
 Apache requires:
 
-- One explicit global numeric-address/port `Listen` and one literal address in
-  each selected top-level VirtualHost. Site-local ServerName and optional literal
+- One literal address in each selected top-level VirtualHost, resolving to
+  exactly one unconditional literal global `Listen`. Multiple Listen declarations
+  on distinct resolved endpoints/ports are supported; a port-only Listen can
+  cover a specific numeric VirtualHost address. Site-local ServerName and optional literal
   ServerAlias values; no wildcard/regex/IP/default name interpretation.
 - Explicit effective `ProxyRequests Off` and `ProxyPreserveHost Off`. Global
   values inherit into the virtual host; scalar overrides are resolved by scope.
@@ -117,6 +119,23 @@ Apache requires:
   SSLCertificateFile/SSLCertificateKeyFile references. Material is validated
   using native preflight; key bytes are never exported. Global ServerRoot/include
   declarations retain their already established discovery meaning.
+
+Host ownership is checked within a resolved **source port**, rather than across
+all ports at once. The same literal DNS name on distinct explicit ports can be
+selected independently, including HTTP/HTTPS pairs. This uses source listener
+identity, never the public-origin port or the new staging listener. Decimal port
+spellings are normalized: leading zeros cannot conceal a duplicate Listen or
+name conflict. Each export still requires one source address/port/TLS cohort;
+separate source ports are not silently merged into one native listener.
+An unselected Apache VirtualHost with a literal different port is disjoint even
+when no Listen activates it; declaring a VirtualHost does not bind a socket.
+Selecting it still requires the unique matching Listen before output can exist.
+
+Same-port duplicate names remain blocking even on different addresses: IP/wildcard/
+default-host precedence has not been qualified for consolidation. Unresolved names,
+wildcards, conditions, hostname-based binds, multiple server-local listens or
+ambiguous/missing listener identity anywhere still block the selection. Distinct
+ports do not waive an unknown security rule or authorize any live listener change.
 
 nginx requires:
 

@@ -55,7 +55,7 @@ parity is inferred from those byte comparisons.
 
 This is a verified **Apache baseline**, not a Zubio staging result. Its public
 assets are copied only into a private analysis directory, preserving file times.
-The explicit snapshot-bound native dry run emits a report/provenance and **no
+At checkpoint 31, the explicit snapshot-bound native dry run emits a report/provenance and **no
 runnable `zubio.toml`**. For this selection it records 309 applicable issues:
 73 host-selection, 169 unmapped-rule, 66 conditional and one site-name finding.
 These are rule/cohort findings, not 309 independent defects. Wildcard ServerAlias
@@ -63,6 +63,22 @@ is a concrete blocker; the local Options declaration subtracts flags rather than
 providing the converter's required explicit disabled-options contract. Unresolved
 inherited/global policy stays blocking. Do not delete those rules, replace
 source bytes or bypass the compiler to make the proposal pass.
+
+Checkpoint 32 fixes cross-port name ownership and repeats the **identical**
+source-bound contract with the new optimized binary. An explicit source port
+separates same-named HTTP/HTTPS sites; selected output still requires a unique
+Listen match, and source ports are not combined into one exported listener.
+Same-port/address/default precedence and unresolved identities remain blocking.
+The replay removes 54 cross-port ownership findings and adds one explicit
+unresolved-binding finding. Scope 1198 now has **256** applicable issues:
+20 host-selection, 169 unmapped-rule, 66 conditional and one site-name finding.
+No runnable file is emitted. Source fingerprint, wildcard-alias and inherited
+policy blockers are unchanged; this correction does not qualify the site.
+
+Final optimized binary SHA-256:
+`60f33cc05e6ba1e3ff2b8c811df386f99b0241e4180fca0215faa01d4673dd21`.
+Private final replay report SHA-256:
+`80d92825a5d49641b9eec8dcaba6276e6a5b001b6e9cc0523294c214c013f532`.
 
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches
@@ -106,6 +122,10 @@ files 0600. They are not release artifacts and must not be committed.
 - `static-scope1198-local-address31.json`: successful corrected baseline.
 - `static-candidate31/`: explicit deployment contract, mapped public assets,
   blocked export/provenance and issue summary; nothing was activated.
+- `static-candidate32-final/`: unchanged deployment contract replayed by the
+  checkpoint-32 optimized binary, blocked export/provenance and issue summary.
+  Earlier `static-candidate32/` output belongs to an intermediate implementation
+  and is retained as development evidence, not the final result.
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains

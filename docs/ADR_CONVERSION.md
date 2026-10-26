@@ -9,6 +9,24 @@ global rules block every site; local unknown rules block their owning scope.
 Unresolved name ownership can affect other sites and therefore blocks the whole
 selection. Source inheritance and request-target forms stay explicit.
 
+Source name ownership now distinguishes proven literal ports. Previously an
+ordinary HTTP/HTTPS pair with the same DNS name was rejected before either
+selection could be evaluated. The converter now keys resolved literal names by
+their source port and checks source listener identity independently of selected
+public origin/staging exposure. Apache native/fallback paths share the same
+unique unconditional Listen match, including multiple distinct global listens
+and wildcard Listen covering a specific VirtualHost address. Normalize decimal
+port aliases before matching. Duplicate/unknown/same-port ownership remains
+blocking, including different-address names until address/default precedence is
+qualified; an export still cannot combine different source cohorts.
+
+Independent tests select either backend from same-named sites on disjoint ports
+in both dialects, preserve HTTP versus HTTPS/TLS references, reject combined
+cohorts, and retain blocking for canonical duplicate ports, wildcard names,
+conditional/multi-address/hostname binds, ambiguous/missing Apache listens and
+multiple nginx listens. This is a source-selection correction, not broader
+wildcard/inheritance support or evidence that a real site is ready to migrate.
+
 The initial subset is in [CONVERSION.md](CONVERSION.md); literal address-policy
 semantics and evidence are in [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md).
 The proxy subset requires explicit HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
@@ -45,6 +63,17 @@ Read nginx 1.30.5 `src/core/ngx_inet.c` and
 `src/http/modules/ngx_http_proxy_module.c` for Unix URL/URI separation, direct
 proxy target construction, effective header-array inheritance and request-target
 selection. Existing parser work reviewed their configuration token handling too.
+
+The supplied Apache manual `docs/manual/vhosts/details.html.en` separately
+describes destination address/port selection before name matching, and nginx's
+`src/http/ngx_http.c` groups listening ports and addresses before virtual names.
+These informed the separation invariant only; their code/examples/comments were
+not copied. Zubio does not infer same-port IP/default precedence from a port-only
+identity or reproduce the source servers' full listener algorithms.
+An explicit VirtualHost port is enough to prove cross-port name separation;
+matching a real Listen is a separate requirement for a selected output plan.
+An inactive unselected VirtualHost on another literal port cannot shadow the
+selected port and does not require an invented listener to pass ownership checks.
 
 Zubio independently encodes an already validated, once-decoded path using RFC
 3986 path characters in canonical mode. It keeps this separate from normalized

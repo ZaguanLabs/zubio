@@ -365,6 +365,77 @@ pub(super) fn names(source: &Report, scope: usize) -> Result<Vec<String>, Issue>
     Ok(names.into_iter().map(|n| n.to_ascii_lowercase()).collect())
 }
 
+/// Port is only a separation proof. Same-port address precedence remains blocked.
+pub(super) fn ownership_port(source: &Report, scope: usize) -> Option<u16> {
+    let site = rule(source, scope)?;
+    if site.code != "R_BEHAVIOR" {
+        return None;
+    }
+    let address = match source.source_kind {
+        SourceKind::Apache => apache_address(source, scope).ok()?,
+        SourceKind::Nginx => {
+            let http = rule(source, site.parent?)?;
+            if http.directive != "http" || http.parent.is_some() {
+                return None;
+            }
+            let mut declarations = source
+                .rules
+                .iter()
+                .filter(|r| r.parent == Some(scope) && name(source, r) == "listen");
+            let listen = declarations.next()?;
+            let values = args(source, listen.id);
+            if declarations.next().is_some()
+                || listen.code != "R_BEHAVIOR"
+                || !(1..=3).contains(&values.len())
+                || values
+                    .iter()
+                    .skip(1)
+                    .any(|v| !matches!(v.as_str(), "ssl" | "default_server"))
+                || values.iter().skip(1).collect::<BTreeSet<_>>().len() != values.len() - 1
+            {
+                return None;
+            }
+            listen_key(values.first()?)?
+        }
+    };
+    address.rsplit(':').next()?.parse().ok()
+}
+
+fn apache_address(source: &Report, scope: usize) -> Result<String, Issue> {
+    let fail = |reason| issue(scope, Some(scope), "E_SOURCE_LISTENER", reason);
+    let site = rule(source, scope).ok_or_else(|| fail("missing source VirtualHost"))?;
+    let values = args(source, scope);
+    values
+        .first()
+        .filter(|_| values.len() == 1)
+        .and_then(|v| listen_key(v))
+        .filter(|_| site.parent.is_none() && site.code == "R_BEHAVIOR")
+        .ok_or_else(|| fail("require one unconditional top-level literal VirtualHost address/port"))
+}
+
+fn apache_listener(source: &Report, scope: usize) -> Result<(String, String), Issue> {
+    let address = apache_address(source, scope)?;
+    let fail = |reason| issue(scope, Some(scope), "E_SOURCE_LISTENER", reason);
+    let mut matching = source
+        .rules
+        .iter()
+        .filter(|r| r.parent.is_none() && name(source, r) == "listen" && r.code == "R_BEHAVIOR")
+        .filter_map(|r| {
+            let values = args(source, r.id);
+            values
+                .first()
+                .filter(|_| values.len() == 1)
+                .and_then(|v| listen_key(v))
+        })
+        .filter(|listen| {
+            listen.rsplit(':').next() == address.rsplit(':').next()
+                && (listen.starts_with("*:") || address.starts_with("*:") || *listen == address)
+        });
+    let listen = matching.next().filter(|_| matching.next().is_none())
+        .ok_or_else(|| fail("source VirtualHost must resolve to exactly one unconditional literal Listen cohort"))?;
+    Ok((listen, address))
+}
+
 pub(super) fn plan(
     source: &Report,
     scope: usize,
@@ -392,35 +463,7 @@ fn build_plan(
         .ok_or_else(|| fail("E_SITE_SCOPE", "source site occurrence is missing"))?;
     let (levels, cohort, tls) = match source.source_kind {
         SourceKind::Apache => {
-            let listen = scalar(source, scope, ids, "listen", &[None])?
-                .ok_or_else(|| fail("E_SOURCE_LISTENER", "require one literal global Listen"))?;
-            let listen = value(source, Some(listen))
-                .and_then(listen_key)
-                .ok_or_else(|| {
-                    fail(
-                        "E_SOURCE_LISTENER",
-                        "source Listen needs a numeric address or explicit port",
-                    )
-                })?;
-            let addresses = args(source, scope);
-            let address = addresses
-                .first()
-                .filter(|_| addresses.len() == 1)
-                .and_then(|s| listen_key(s))
-                .ok_or_else(|| {
-                    fail(
-                        "E_SOURCE_LISTENER",
-                        "require one literal VirtualHost address/port",
-                    )
-                })?;
-            if listen.rsplit(':').next() != address.rsplit(':').next()
-                || !(address.starts_with("*:") || listen == address)
-            {
-                return Err(fail(
-                    "E_SOURCE_LISTENER",
-                    "VirtualHost does not resolve to the explicit Listen cohort",
-                ));
-            }
+            let (listen, address) = apache_listener(source, scope)?;
             let levels = vec![None, Some(scope)];
             let tls = value(source, scalar(source, scope, ids, "sslengine", &levels)?)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on"));
@@ -835,36 +878,7 @@ fn fallback_inner(
             "fallback requires an unconditional top-level literal source virtual host",
         ));
     }
-    let header = args(source, scope);
-    let address = header
-        .first()
-        .filter(|_| header.len() == 1)
-        .and_then(|s| listen_key(s))
-        .ok_or_else(|| {
-            fail(
-                "E_SOURCE_LISTENER",
-                "require one literal source VirtualHost address/port",
-            )
-        })?;
-    let listens: Vec<_> = ids
-        .iter()
-        .filter_map(|id| rule(source, *id))
-        .filter(|r| r.parent.is_none() && name(source, r) == "listen")
-        .filter_map(|r| value(source, Some(r)).and_then(listen_key))
-        .collect();
-    let matching: Vec<_> = listens
-        .iter()
-        .filter(|listen| {
-            listen.rsplit(':').next() == address.rsplit(':').next()
-                && (listen.starts_with("*:") || address.starts_with("*:") || **listen == address)
-        })
-        .collect();
-    if matching.len() != 1 {
-        return Err(fail(
-            "E_SOURCE_LISTENER",
-            "source virtual host must resolve to exactly one literal Listen cohort",
-        ));
-    }
+    let (listen, address) = apache_listener(source, scope)?;
     let levels = [None, Some(scope)];
     let tls_rule = scalar(source, scope, ids, "sslengine", &levels)?;
     let tls = match value(source, tls_rule)
@@ -913,7 +927,7 @@ fn fallback_inner(
         .to_owned();
     Ok(Plan {
         scope,
-        cohort: format!("{}|{address}", matching[0]),
+        cohort: format!("{listen}|{address}"),
         certificate,
         names: names(source, scope)?,
         origin,
@@ -937,7 +951,10 @@ fn fallback_inner(
 
 fn listen_key(value: &str) -> Option<String> {
     let port = value.strip_prefix("*:").unwrap_or(value);
-    if port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0) {
+    if port.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(port) = port.parse::<u16>()
+        && port > 0
+    {
         Some(format!("*:{port}"))
     } else {
         value

@@ -368,6 +368,12 @@ deployment configuration remain open; this does not complete M3.
 
 **Done when:** Both importers convert their documented supported fixtures, conservatively reject unsupported semantics and produce actionable reports. The static/app/PHP candidates pass comparison and dedicated security checks. Nextcloud remains explicitly classified as Apache fallback.
 
+Checkpoint 32 corrects source-name ownership across disjoint explicit ports and
+shares Apache's unique literal Listen matching between native/fallback plans.
+Both HTTP/HTTPS selections pass the independent regression suite; the unchanged
+real static proposal remains blocked by its unresolved alias/inherited policy.
+See [SITE_CANDIDATES.md](SITE_CANDIDATES.md) and [CONVERSION.md](CONVERSION.md).
+
 ### M6 — Qualify the release and perform progressive cutover
 
 **Depends on:** M0–M5 release gates and actual deployment authorization when implementation reaches this stage.

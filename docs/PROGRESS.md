@@ -1517,3 +1517,56 @@ This advances M0/M2/M3/M5 from generic fixtures toward actual site requirements.
 Native static conversion/staging, effective routing/access/alias/module policy,
 full application profiles, accepted budgets and remaining release/authorized
 cutover gates stay open. A verified finite baseline is not a completed migration.
+
+## Checkpoint 32 — source listener ports and host ownership
+
+Correct an actual conversion limitation: globally keying names rejected ordinary
+same-host HTTP/HTTPS pairs on distinct source ports. Both importers now use proven
+literal source ports for name ownership, independently of public-origin/staging
+ports. Keep same-port name/address/default precedence and unresolved identities
+blocking. An unselected Apache VirtualHost on a literal other port cannot shadow
+the selected one even while dormant; selecting it still requires a unique
+unconditional literal Listen match. No wildcard/conditional/name override is introduced.
+
+Share Apache's unconditional literal VirtualHost/Listen matching between native
+and fallback plans. Multiple distinct global listens are supported, including a
+port-only Listen covering a specific VirtualHost address. Normalize decimal port
+spellings before matching, so leading zeros cannot conceal duplicate listeners/
+ownership. Selected exports still require one source address/port/TLS cohort;
+they cannot combine disjoint source listeners into one output implicitly.
+
+Two new regression tests cover both dialects: select either same-named backend
+on disjoint ports, keep a dormant other-port host harmless, reject combined
+cohorts, preserve same-port collisions (including canonical aliases/different
+addresses), wildcard names, conditional/multi-address/hostname binds, ambiguous/
+missing Apache listeners and multiple nginx listens. Extend the existing TLS
+test to select either side of an HTTP/HTTPS pair while preserving each side's
+TLS references and original key bytes. The supplied Apache vhost manual and
+nginx port/address grouping informed the independent invariant only; no source
+code/comments/examples/tests were copied.
+
+Final validation passes **177 Rust tests with all nine external-runtime tests
+enabled**, ten owned roots plus unsafe compiler negative control, strict Clippy,
+formatting and the optimized build. All **19 Python tests** pass. The advisory
+audit checks 170 pinned packages against 1,378 advisories at RustSec revision
+`3279c99911354c400e1d41e47c7d60e39258b147`, with no findings/warnings.
+Reviewed cargo-deny 0.20.2 passes advisories/bans/licenses/sources; its six existing
+duplicate-version warnings remain informational under the unchanged policy.
+The tool was located explicitly when absent from the shell PATH. Cargo graph/
+features and HTTP runtime implementation are unchanged; all owned Rust still
+forbids unsafe code. Remote CI remains unverified.
+
+Replay the exact checkpoint-31 private deployment against the unchanged protected
+source using the final optimized executable. It removes 54 cross-port host
+findings and adds one unresolved-binding finding; the selected static scope
+retains **256** applicable issues (20 host, 169 unmapped, 66 conditional, one
+site-name) and **no runnable configuration**. The source fingerprint and all
+other policy findings remain unchanged. Final binary/report identities and
+private artifact locations are in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+Intermediate build/replay evidence is retained separately and is not relabeled
+as the final result.
+
+This advances M5's real-source selection handling. Actual static/wildcard/module/
+inheritance qualification, selected application/custom-PHP suites, budgets and
+remaining deployment/recovery/review/authorized-cutover gates remain open.
+No production request or target-host mutation occurs in this checkpoint.

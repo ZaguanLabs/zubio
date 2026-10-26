@@ -1734,6 +1734,183 @@ fn socket_transport_and_authority_remain_distinct_in_both_source_dialects() -> R
 }
 
 #[test]
+fn disjoint_source_ports_keep_same_named_sites_separate() -> Result {
+    let scratch = common::Scratch::new()?;
+    // A declared VirtualHost is not itself a Listen directive. Its explicit
+    // different port cannot shadow the selected site even while it is dormant.
+    let dormant = format!(
+        "{}<VirtualHost 127.0.0.1:18081>\nServerName public.test\n</VirtualHost>\n",
+        apache("")
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &dormant)?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.report.candidate_ready, "{compiled:?}");
+    assert!(
+        !compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_HOST_SELECTION")
+    );
+    for (kind, text) in [
+        (
+            SourceKind::Apache,
+            format!(
+                "{}<VirtualHost 127.0.0.1:18081>\nServerName public.test\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+                apache("").replace("Listen 127.0.0.1:18080", "Listen 18080\nListen *:018081")
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("")
+                .strip_suffix("\n}\n")
+                .ok_or("missing fixture HTTP close")?
+                .to_owned()
+                + "\nserver {listen 18081;server_name PUBLIC.TEST;location / {proxy_pass http://127.0.0.1:5881;}}\n}\n",
+        ),
+    ] {
+        for selected in 0..2 {
+            let source = inspect(&scratch, kind, &text)?;
+            let ids = scopes(&source);
+            let profile = deployment(
+                &source,
+                scratch.path(),
+                &[(ids[selected], "http://public.test")],
+            );
+            let compiled = migration::compile(source, profile.as_bytes());
+            assert!(
+                compiled.report.candidate_ready,
+                "{kind:?} selection={selected}: {compiled:?}"
+            );
+            assert!(
+                !compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_HOST_SELECTION")
+            );
+            let config: toml::Value =
+                toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+            assert_eq!(config["sites"].as_array().ok_or("missing sites")?.len(), 1);
+            assert_eq!(
+                config["upstreams"][0]["endpoint"]["address"].as_str(),
+                Some(if selected == 0 {
+                    "127.0.0.1:5880"
+                } else {
+                    "127.0.0.1:5881"
+                })
+            );
+        }
+        let source = inspect(&scratch, kind, &text)?;
+        let ids = scopes(&source);
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[
+                (ids[0], "http://public.test"),
+                (ids[1], "http://public.test"),
+            ],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.candidate().is_none());
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_LISTENER_COHORT")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
+    let scratch = common::Scratch::new()?;
+    for second in [
+        "<VirtualHost 127.0.0.1:018080>\nServerName PUBLIC.TEST\n</VirtualHost>",
+        "<VirtualHost 127.0.0.2:18080>\nServerName public.test\n</VirtualHost>",
+        "<VirtualHost 127.0.0.1:18081>\nServerName *.test\n</VirtualHost>",
+        "<VirtualHost backend.test:18081>\nServerName other.test\n</VirtualHost>",
+        "<VirtualHost 127.0.0.1:18081 127.0.0.2:18081>\nServerName other.test\n</VirtualHost>",
+        "<IfModule optional_module>\n<VirtualHost 127.0.0.1:18081>\nServerName other.test\n</VirtualHost>\n</IfModule>",
+    ] {
+        let text = format!(
+            "{}\n{second}\n",
+            apache("").replace("Listen 127.0.0.1:18080", "Listen 18080\nListen 18081")
+        );
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.candidate().is_none(), "{compiled:?}");
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_HOST_SELECTION")
+        );
+    }
+    for replacement in ["Listen 18080\nListen *:018080", "Listen 18081"] {
+        let text = apache("").replace("Listen 127.0.0.1:18080", replacement);
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let profile = fallback_deployment(
+            &source,
+            scratch.path(),
+            scopes(&source)[0],
+            "transport='tcp'\naddress='127.0.0.1:28080'",
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.candidate().is_none());
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_SOURCE_LISTENER")
+        );
+    }
+    for second in [
+        "listen 018080;server_name public.test;",
+        "listen 127.0.0.2:18080;server_name public.test;",
+        "listen 18081;server_name *.test;",
+        "listen 18081;listen 18082;server_name other.test;",
+        "listen backend.test:18081;server_name other.test;",
+    ] {
+        let text = nginx("")
+            .strip_suffix("\n}\n")
+            .ok_or("missing fixture HTTP close")?
+            .to_owned()
+            + &format!("server {{{second}location / {{proxy_pass http://127.0.0.1:5881;}}}}\n}}\n");
+        let source = inspect(&scratch, SourceKind::Nginx, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.candidate().is_none(), "{compiled:?}");
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_HOST_SELECTION")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn source_binding_and_complete_host_ownership_prevent_stale_or_ambiguous_selection() -> Result {
     let scratch = common::Scratch::new()?;
     let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;
@@ -1875,6 +2052,53 @@ fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -
         let json = serde_json::to_string(&compiled.report)?;
         assert!(!json.contains("BEGIN PRIVATE KEY"));
         assert_eq!(fs::read(&key)?, key_before);
+
+        let paired = match kind {
+            SourceKind::Apache => format!(
+                "{}<VirtualHost 127.0.0.1:18081>\nServerName public.test\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+                text.replace(
+                    "Listen 127.0.0.1:18080",
+                    "Listen 127.0.0.1:18080\nListen 127.0.0.1:18081"
+                )
+            ),
+            SourceKind::Nginx => {
+                text.strip_suffix("\n}\n")
+                    .ok_or("missing fixture HTTP close")?
+                    .to_owned()
+                    + "server {listen 127.0.0.1:18081;server_name public.test;location / {proxy_pass http://127.0.0.1:5881;}}\n}\n"
+            }
+        };
+        for (selection, origin, https) in [
+            (0, "https://public.test", true),
+            (1, "http://public.test", false),
+        ] {
+            let source = inspect(&scratch, kind, &paired)?;
+            let profile = deployment(
+                &source,
+                scratch.path(),
+                &[(scopes(&source)[selection], origin)],
+            );
+            let compiled = migration::compile(source, profile.as_bytes());
+            assert!(
+                compiled.report.candidate_ready,
+                "{kind:?} {origin}: {compiled:?}"
+            );
+            assert!(
+                !compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_HOST_SELECTION")
+            );
+            let native: toml::Value =
+                toml::from_str(compiled.candidate().ok_or("missing paired candidate")?)?;
+            assert_eq!(
+                native["listeners"][0]["https"].as_bool().unwrap_or(false),
+                https
+            );
+            assert_eq!(native["sites"][0].get("tls").is_some(), https);
+            assert_eq!(fs::read(&key)?, key_before);
+        }
     }
     fs::remove_file(&key)?;
     let source = inspect(
