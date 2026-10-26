@@ -139,9 +139,10 @@ suites. Fallback must preserve Host/HTTPS/trust policy and prevent loops, never
 forward merely because a native route returned 404. Nextcloud remains an Apache
 fallback workload.
 
-The current verifier requires explicit Host/SNI and a read-only manifest.
-Authenticated writes, PHP uploads and WebDAV mutations require a disposable
-fixture environment and explicit mutating-test mode. Actual baseline/resource
+The verifier requires explicit Host/SNI and defaults to read-only requests.
+Its [disposable mode](VERIFICATION.md#disposable-uploads-and-webdav-sequences)
+supports bounded deterministic PHP uploads and WebDAV mutation sequences against
+independent test data; actual application qualification remains open. Actual baseline/resource
 budgets, CoreX transport measurements, renewal/reload/rollback rehearsal and
 authorized progressive deployment remain separate gates in the
 [implementation plan](MVP_IMPLEMENTATION_PLAN.md).

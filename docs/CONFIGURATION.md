@@ -42,9 +42,11 @@ PATH --output DIR` compiles the documented proxy subset into a new private stagi
 directory, without activation. See [CONVERSION.md](CONVERSION.md) for the contract,
 source fingerprint, strict policy differences, scope blockers and output gates.
 
-`verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH]`
+`verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH] [--disposable]`
 actively connects only to the explicit numeric-IP HTTP(S) targets. Its manifest
-sets public Host/SNI, expected statuses and deterministic comparisons. The full
+sets public Host/SNI, expected statuses and deterministic comparisons. It defaults
+to read-only requests. Bounded bodies/mutations require both `--disposable` and
+the manifest's `disposable = true`, with isolated disposable application data. The full
 schema, limits, redaction and exit-code contracts are in
 [VERIFICATION.md](VERIFICATION.md). It never changes or activates configuration.
 

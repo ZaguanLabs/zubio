@@ -1,0 +1,40 @@
+# Owned isolated fixture only. Provision independent data for BOTH instances.
+# Requires the explicit --disposable flag. Never use against production data.
+schema_version = 1
+disposable = true
+request_timeout_ms = 10000
+run_timeout_ms = 60000
+body_bytes = 1048576
+
+[[cases]]
+id = "upload"
+authority = "public.example.test"
+method = "PUT"
+path = "/disposable/file"
+request_body = "private-upload-fixture"
+expected_status = 201
+
+[[cases.headers]]
+name = "Content-Type"
+value = "text/plain"
+
+[[cases]]
+id = "download"
+authority = "public.example.test"
+method = "GET"
+path = "/disposable/file"
+expected_status = 200
+
+[[cases]]
+id = "delete"
+authority = "public.example.test"
+method = "DELETE"
+path = "/disposable/file"
+expected_status = 204
+
+[[cases]]
+id = "absent"
+authority = "public.example.test"
+method = "GET"
+path = "/disposable/file"
+expected_status = 404

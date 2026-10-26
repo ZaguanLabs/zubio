@@ -910,3 +910,51 @@ analysis, actual static/application/Nextcloud qualification, CoreX persistence/
 three-way benchmarks and M0/M6 inventory, budgets, renewal, reproducible release,
 service/rollback rehearsal and authorized cutover remain open. No production
 service or configuration was changed.
+
+## Checkpoint 21 — explicit disposable behavioral comparisons
+
+Extend the manifest verifier to exercise bounded deterministic uploads and
+WebDAV mutation sequences against independently provisioned test instances.
+The command's `--disposable` flag and root `disposable = true` must agree before
+either target is dialed. Default invocations still permit only bodyless
+GET/HEAD/OPTIONS. Known application methods are explicit; CONNECT, TRACE and
+unknown methods remain unsupported.
+
+Request bodies are exact UTF-8 or canonical standard padded Base64, mutually
+exclusive and limited to 64 KiB decoded per case inside the existing 1 MiB
+manifest. Framing comes from the exact byte count. All cases, headers, encodings,
+methods, target URLs and TLS trust material are validated before network work.
+Existing strict status/header/body comparisons, request/run deadlines, physical
+IO cancellation, no redirects/retries/cookie jar and report redaction remain
+in force. Reports include the requested disposable-mode flag, not body values.
+
+Ordinary local socket fixtures prove independent PUT/GET/PROPFIND/COPY/MOVE/
+DELETE sequences, explicit cleanup/absence checks, later cleanup after comparison
+mismatches, CLI opt-in, exact binary bytes at the 64 KiB boundary, invalid final
+cases with zero connections and body delivery through checked TLS/public SNI.
+The executable disposable example passes against those fixtures. A malformed
+fixture 204 initially emitted Content-Length; the verifier rejected it and the
+fixture was corrected without weakening protocol validation. No tracing,
+process-memory access or production endpoint was used.
+
+The complete local run passes all **172 tests**, including eight explicitly
+enabled external-runtime tests; default execution is **164 plus eight ignores**.
+Formatting, strict all-target Clippy, ownership safety/negative control (ten
+roots), offline release build, documentation links and diff checks pass. Audit/deny
+pass: unchanged 170-package graph, 1378 RustSec advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, no findings or informational warnings.
+Remote CI remains unverified.
+
+The [verification contract](VERIFICATION.md#disposable-uploads-and-webdav-sequences)
+documents explicit data/account/header scoping, endpoint isolation, bounded
+bodies and interrupted-run cleanup. Different ports do not prove independent
+storage; there is no application transaction, automatic cleanup or rollback.
+Large/resumable uploads, dynamic authentication and actual application behavior
+still need dedicated fixtures.
+
+This advances M5 safe mutation handling, not full M5/MVP completion. Actual
+static/application/PHP/Nextcloud qualification, broader source conversion and
+active .htaccess analysis, CoreX persistence/three-way benchmarks and M0/M6
+inventory, budgets, renewal, reproducible release, service/rollback rehearsal
+and authorized cutover remain open. No production service or configuration was
+changed. No dependency or feature changed; all owned Rust remains safe.

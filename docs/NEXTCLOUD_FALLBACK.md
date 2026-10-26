@@ -87,8 +87,10 @@ credentials or user data. Keep the baseline and candidate environments equivalen
   preserve authentication and security-header meaning. No blanket body/header
   ignore mode or replay of authenticated writes against production.
 
-The current verifier supports deterministic read-only GET/HEAD/OPTIONS cases;
-disposable mutations and dynamic application assertions are still required work.
+The verifier defaults to deterministic read-only GET/HEAD/OPTIONS cases. Its
+[explicit disposable mode](VERIFICATION.md#disposable-uploads-and-webdav-sequences)
+can send bounded upload/WebDAV sequences; actual Nextcloud authentication,
+dynamic assertions, large/resumable uploads and sync-client qualification remain open.
 The converter now supports the explicit Apache fallback contract in
 [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback), including retained
 source-rule provenance. TCP/Unix/TLS metadata fixtures and an isolated real Apache

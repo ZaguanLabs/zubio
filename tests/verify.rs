@@ -21,6 +21,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Seen {
     request: String,
+    body: Vec<u8>,
     sni: Option<String>,
 }
 enum Reply {
@@ -145,9 +146,26 @@ async fn serve<T, F>(
         head.push(byte);
     }
     let request = String::from_utf8_lossy(&head).into_owned();
-    let reply = handler(&request);
+    let length = request
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    if length > 65_536 {
+        return;
+    }
+    let mut body = vec![0; length];
+    if socket.read_exact(&mut body).await.is_err() {
+        return;
+    }
+    let full = format!("{request}{}", String::from_utf8_lossy(&body));
+    let reply = handler(&full);
     if let Ok(mut seen) = seen.lock() {
-        seen.push(Seen { request, sni });
+        seen.push(Seen { request, body, sni });
     }
     match reply {
         Reply::Raw(bytes) => {
@@ -179,6 +197,12 @@ async fn serve<T, F>(
 }
 
 fn raw(status: u16, headers: &str, body: &str) -> Reply {
+    if status == 204 {
+        assert!(body.is_empty());
+        return Reply::Raw(
+            format!("HTTP/1.1 204 Fixture\r\nConnection: close\r\n{headers}\r\n").into_bytes(),
+        );
+    }
     Reply::Raw(format!("HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}", body.len()).into_bytes())
 }
 
@@ -197,6 +221,7 @@ fn run(
 ) -> Result<verify::Report> {
     let cases = scratch.write("cases.toml", text)?;
     Ok(verify::run(Options {
+        disposable: false,
         baseline: left.url(),
         candidate: right.url(),
         cases,
@@ -396,6 +421,7 @@ fn complete_manifest_and_targets_are_validated_before_any_dial() -> Result {
         "http://127.0.0.1/#secret",
     ] {
         let report = verify::run(Options {
+            disposable: false,
             baseline: backend.url(),
             candidate: target.into(),
             cases: cases.clone(),
@@ -605,6 +631,23 @@ fn tls_uses_public_sni_with_numeric_connection_and_requires_valid_trust_and_name
                 .contains("host: public.test:443\r\n")
         );
     }
+    let upload = format!(
+        "schema_version = 1\ndisposable = true\n{}request_body = 'secure-fixture'\n",
+        case("tls-upload", "/disposable/file", "POST", 200)
+    );
+    let report = verify::run(Options {
+        disposable: true,
+        baseline: left.url(),
+        candidate: right.url(),
+        cases: scratch.write("tls-upload.toml", &upload)?,
+        ca_file: Some(ca.clone()),
+    })?;
+    assert!(report.passed, "{report:?}");
+    for backend in [&left, &right] {
+        let seen = backend.seen.lock().map_err(|_| "fixture poisoned")?;
+        assert_eq!(seen[1].body, b"secure-fixture");
+        assert_eq!(seen[1].sni.as_deref(), Some("public.test"));
+    }
     let report = run(
         &scratch,
         &left,
@@ -617,6 +660,253 @@ fn tls_uses_public_sni_with_numeric_connection_and_requires_valid_trust_and_name
     let (_, wrong_ca) = tls_material(&other)?;
     let report = run(&scratch, &left, &right, &text, Some(wrong_ca))?;
     assert!(!report.passed && report.cases[0].differences.contains(&"E_VERIFY_TLS"));
+    Ok(())
+}
+
+#[test]
+fn disposable_upload_and_dav_sequence_uses_independent_data_and_explicit_cleanup() -> Result {
+    use std::collections::BTreeMap;
+    let scratch = common::Scratch::new()?;
+    let backend = || {
+        Backend::new(None, {
+            let files = Mutex::new(BTreeMap::<String, String>::new());
+            move |request: &str| {
+                let (head, body) = request.split_once("\r\n\r\n").unwrap_or((request, ""));
+                let mut words = head.split_whitespace();
+                let method = words.next().unwrap_or("");
+                let path = words.next().unwrap_or("");
+                let Ok(mut files) = files.lock() else {
+                    return raw(500, "", "");
+                };
+                match method {
+                    "PUT" => {
+                        files.insert(path.into(), body.into());
+                        raw(201, "", "")
+                    }
+                    "GET" => match files.get(path) {
+                        Some(body) => raw(200, "Content-Type: text/plain\r\n", body),
+                        None => raw(404, "", ""),
+                    },
+                    "PROPFIND" if files.contains_key(path) && body == "<fixture-propfind/>" => raw(
+                        207,
+                        "Content-Type: application/xml\r\n",
+                        "<fixture-multistatus/>",
+                    ),
+                    "COPY" | "MOVE" => {
+                        let destination = head.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("destination")
+                                .then(|| value.trim())
+                        });
+                        match (files.get(path).cloned(), destination) {
+                            (Some(body), Some(destination)) => {
+                                files.insert(destination.into(), body);
+                                if method == "MOVE" {
+                                    files.remove(path);
+                                }
+                                raw(201, "", "")
+                            }
+                            _ => raw(404, "", ""),
+                        }
+                    }
+                    "DELETE" => {
+                        if files.remove(path).is_some() {
+                            raw(204, "", "")
+                        } else {
+                            raw(404, "", "")
+                        }
+                    }
+                    _ => raw(400, "", ""),
+                }
+            }
+        })
+    };
+    let left = backend()?;
+    let right = backend()?;
+    let text = format!(
+        "schema_version = 1\ndisposable = true\n{}request_body = 'private-upload-fixture'\n{}{}request_body = '<fixture-propfind/>'\n[[cases.headers]]\nname = 'Depth'\nvalue = '0'\n{}[[cases.headers]]\nname = 'Destination'\nvalue = '/disposable/copy'\n{}[[cases.headers]]\nname = 'Destination'\nvalue = '/disposable/moved'\n{}{}{}{}",
+        case("upload", "/disposable/file", "PUT", 201),
+        case("download", "/disposable/file", "GET", 200),
+        case("properties", "/disposable/file", "PROPFIND", 207),
+        case("copy", "/disposable/file", "COPY", 201),
+        case("move", "/disposable/copy", "MOVE", 201),
+        case("delete-original", "/disposable/file", "DELETE", 204),
+        case("delete-copy", "/disposable/moved", "DELETE", 204),
+        case("absent-original", "/disposable/file", "GET", 404),
+        case("absent-copy", "/disposable/moved", "GET", 404),
+    );
+    let cases = scratch.write("disposable.toml", &text)?;
+    let options = || Options {
+        baseline: left.url(),
+        candidate: right.url(),
+        cases: cases.clone(),
+        ca_file: None,
+        disposable: true,
+    };
+    let report = verify::run(options())?;
+    assert!(report.passed && report.disposable, "{report:?}");
+    for backend in [&left, &right] {
+        assert_eq!(backend.count(), 9);
+        let seen = backend.seen.lock().map_err(|_| "fixture poisoned")?;
+        assert_eq!(seen[0].body, b"private-upload-fixture");
+        assert_eq!(seen[2].body, b"<fixture-propfind/>");
+        assert!(
+            seen[0]
+                .request
+                .to_ascii_lowercase()
+                .contains("content-length: 22\r\n")
+        );
+    }
+    let serialized = serde_json::to_string(&report)?;
+    for secret in ["private-upload-fixture", "/disposable/", "fixture-propfind"] {
+        assert!(!serialized.contains(secret) && !format!("{report:?}").contains(secret));
+    }
+    // A comparison mismatch does not silently skip later explicit cleanup cases.
+    scratch.write(
+        "disposable.toml",
+        &text.replace("expected_status = 201", "expected_status = 200"),
+    )?;
+    let report = verify::run(options())?;
+    assert!(!report.passed && report.cases.len() == 9);
+    assert!(report.cases[7..].iter().all(|case| case.passed));
+    scratch.write(
+        "disposable.toml",
+        include_str!("../config/verify.disposable.example.toml"),
+    )?;
+    let report = verify::run(options())?;
+    assert!(report.passed && report.cases.len() == 4, "{report:?}");
+    Ok(())
+}
+
+#[test]
+fn disposable_mode_validates_all_bodies_and_methods_before_dial_and_requires_both_opt_ins() -> Result
+{
+    let scratch = common::Scratch::new()?;
+    let backend = Backend::new(None, |_| raw(200, "", ""))?;
+    let valid = format!(
+        "schema_version = 1\ndisposable = true\n{}request_body = 'fixture'\n",
+        case("upload", "/disposable/file", "PUT", 200)
+    );
+    let cases = scratch.write("disposable.toml", &valid)?;
+    let options = |disposable| Options {
+        disposable,
+        baseline: backend.url(),
+        candidate: backend.url(),
+        cases: cases.clone(),
+        ca_file: None,
+    };
+    let report = verify::run(options(false))?;
+    assert_eq!(report.issues[0].code, "E_VERIFY_DISPOSABLE");
+    scratch.write(
+        "disposable.toml",
+        &valid.replace("disposable = true", "disposable = false"),
+    )?;
+    assert_eq!(
+        verify::run(options(true))?.issues[0].code,
+        "E_VERIFY_DISPOSABLE"
+    );
+    let invalid = [
+        valid.replace("'fixture'", &format!("'{}'", "x".repeat(65_537))),
+        valid.replace(
+            "request_body = 'fixture'",
+            "request_body_base64 = 'not-base64!'",
+        ),
+        valid.replace("request_body = 'fixture'", "request_body_base64 = 'Zh=='"),
+        format!("{valid}request_body_base64 = 'Zml4dHVyZQ=='\n"),
+        valid.replace("PUT", "HEAD"),
+        valid.replace("PUT", "CONNECT"),
+        valid.replace("PUT", "TRACE"),
+        valid.replace("PUT", "INVENTED"),
+        format!(
+            "{valid}{}request_body_base64 = 'bad'\n",
+            case("invalid-last", "/", "POST", 200)
+        ),
+        valid.replace(
+            "request_body = 'fixture'",
+            "[[cases.headers]]\nname = 'Content-Length'\nvalue = '1'",
+        ),
+        valid.replace(
+            "request_body = 'fixture'",
+            "[[cases.headers]]\nname = 'Expect'\nvalue = '100-continue'",
+        ),
+    ];
+    for text in invalid {
+        scratch.write("disposable.toml", &text)?;
+        let report = verify::run(options(true))?;
+        assert!(
+            !report.passed && report.cases.is_empty() && !report.issues.is_empty(),
+            "{report:?}"
+        );
+    }
+    let read_only_body = format!(
+        "schema_version = 1\n{}request_body = ''\n",
+        case("empty-body", "/", "GET", 200)
+    );
+    scratch.write("disposable.toml", &read_only_body)?;
+    assert_eq!(
+        verify::run(options(false))?.issues[0].code,
+        "E_VERIFY_READ_ONLY"
+    );
+    assert_eq!(backend.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn disposable_binary_bodies_are_exact_bounded_and_cli_opt_in_is_required() -> Result {
+    use base64::Engine;
+    let scratch = common::Scratch::new()?;
+    let left = Backend::new(None, |_| raw(200, "", ""))?;
+    let right = Backend::new(None, |_| raw(200, "", ""))?;
+    let binary: Vec<u8> = (0..65_536).map(|n| (n % 256) as u8).collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&binary);
+    let text = format!(
+        "schema_version = 1\ndisposable = true\n{}request_body_base64 = '{encoded}'\n",
+        case("binary", "/disposable/binary", "POST", 200)
+    );
+    let cases = scratch.write("binary.toml", &text)?;
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+        command
+            .args([
+                "verify",
+                "--baseline",
+                &left.url(),
+                "--candidate",
+                &right.url(),
+                "--cases",
+            ])
+            .arg(&cases);
+        command
+    };
+    let output = cli().output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stdout)?.contains("E_VERIFY_DISPOSABLE"));
+    assert_eq!(left.count() + right.count(), 0);
+    let output = cli().arg("--disposable").output()?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["disposable"], true);
+    assert!(!String::from_utf8(output.stdout)?.contains(&encoded));
+    for backend in [&left, &right] {
+        assert_eq!(backend.count(), 1);
+        let seen = backend.seen.lock().map_err(|_| "fixture poisoned")?;
+        assert_eq!(seen[0].body, binary);
+        assert!(
+            seen[0]
+                .request
+                .to_ascii_lowercase()
+                .contains("content-length: 65536\r\n")
+        );
+    }
+    let too_large = base64::engine::general_purpose::STANDARD.encode(vec![0; 65_537]);
+    scratch.write("binary.toml", &text.replace(&encoded, &too_large))?;
+    assert_eq!(cli().arg("--disposable").output()?.status.code(), Some(1));
+    assert_eq!(left.count() + right.count(), 2);
     Ok(())
 }
 

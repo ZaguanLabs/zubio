@@ -1,6 +1,7 @@
 # Behavioral verification
 
-`zubio verify` compares an explicitly supplied read-only, deterministic corpus.
+`zubio verify` compares an explicitly supplied deterministic corpus. The default
+is read-only; an explicit disposable mode supports request bodies and mutations.
 It opens fresh HTTP/1 connections to numeric addresses while sending each case's
 public Host and, for HTTPS, checking its public TLS name. It never discovers
 requests or activates configuration. A passing finite corpus is evidence about
@@ -55,8 +56,9 @@ value = "\"known-disposable-validator\""
 Every case requires a unique public label, authority, method, origin-form path
 and expected final status (200–599). Labels contain 1–64 ASCII letters/digits,
 hyphens or underscores. Never put credentials in labels: reports include them.
-Only GET, HEAD and OPTIONS are accepted; the operator must establish that these
-specific requests are read-only for the application. No request body is accepted.
+By default only GET, HEAD and OPTIONS are accepted; the operator must establish
+that these specific requests are read-only for the application. Request-body
+fields, including explicitly empty ones, require disposable mode.
 The entire manifest and trust inputs are checked before either target is dialed,
 including cases at the end. Unknown fields, absolute/network-path request URLs,
 fragments, invalid authorities and explicit invalid ports block the whole run.
@@ -69,6 +71,59 @@ redirect following, retry, connection reuse, automatic decompression or DNS.
 Accept-Encoding defaults to `identity` unless explicitly specified. A redirect
 case compares the redirect response itself; its destination requires a separate
 case. Each endpoint gets the same request independently.
+
+## Disposable uploads and WebDAV sequences
+
+Provision two isolated test application/data instances with the same initial
+state. Use dedicated disposable accounts and resource paths. Separate listener
+ports alone do not establish independent storage; a live service on loopback is
+still a live service. The tool cannot establish or create application isolation.
+
+Both `--disposable` on the command and `disposable = true` at the manifest root
+are required. A mismatch returns `E_VERIFY_DISPOSABLE` before any connection.
+This keeps a supplied mutation manifest from changing the default invocation.
+
+```console
+zubio verify --disposable \
+  --baseline http://127.0.0.1:8443 \
+  --candidate http://127.0.0.1:9443 \
+  --cases /protected/disposable-cases.toml \
+  --report /protected/new-disposable-result.json
+```
+
+[verify.disposable.example.toml](../config/verify.disposable.example.toml) gives
+an explicit upload, download, deletion and absence sequence for an owned fixture.
+It is not a Nextcloud endpoint template. In this mode POST, PUT, PATCH, DELETE,
+MKCOL, PROPFIND, PROPPATCH, COPY, MOVE, LOCK, UNLOCK and REPORT are accepted in
+addition to GET/HEAD/OPTIONS. CONNECT, TRACE and arbitrary extension methods
+remain unsupported. PROPFIND/REPORT bodies also require disposable mode; the
+verifier does not infer application side effects from method names.
+
+Each case may supply either `request_body` (a UTF-8 TOML string, transmitted as
+its exact UTF-8 bytes) or `request_body_base64` (canonical standard padded Base64
+for arbitrary bytes). Both together or invalid encodings are rejected. Decoded
+bodies are limited to 64 KiB per case and the complete manifest remains limited
+to 1 MiB. HEAD cannot carry a nonempty body. Bodyless cases retain an empty body.
+The client generates framing from the exact byte length; supplied Content-Length,
+Transfer-Encoding and Expect remain forbidden. Content-Type, Authorization,
+Depth, Destination, Overwrite and other application headers must be specified
+explicitly where needed. Header values are not rewritten to the pinned address;
+the operator must scope destination/resource headers to disposable data too.
+
+Cases run in manifest order: baseline case 1, candidate case 1, then case 2, and
+so on. The instances must not share mutable data. Include verification and
+explicit deletion cases; ordinary comparison/network failures do not skip later
+cases. Whole-run timeout, process termination or unavailable endpoints can leave
+test data behind. There is no automatic cleanup, transaction or rollback, and
+no retry after an ambiguous result. Inspect each instance and remove residual
+disposable data manually after interrupted runs. Dynamic authentication, cookie
+jars, extracted IDs/tokens and resumable upload protocols still require dedicated
+application fixtures. Credentials/cookies can be supplied explicitly, but returned
+cookies are never replayed automatically.
+
+The same strict status, body and header comparison applies to mutations. Response
+differences are not suppressed by disposable mode. This mode provides bounded
+deterministic regression sequences, not large-upload capacity qualification.
 
 Both final statuses must match `expected_status`, as well as each other. Bodies
 must match in length and SHA-256 after HTTP transfer decoding, with no content
@@ -102,6 +157,7 @@ or header-ignore escape hatch.
 | Response header / trailer bytes | — | 64 KiB each |
 | Response header count | — | 96 |
 | Supplied request headers | — | 64 / 16 KiB aggregate |
+| Decoded request body in disposable mode | empty | 0–64 KiB per case |
 | Added comparison fields | — | 32 |
 | Request target | — | 8192 bytes |
 
@@ -119,7 +175,8 @@ their field values are not part of the current comparison corpus.
 JSON result version 1 goes to stdout; `--report` also creates a new 0600 file and
 never overwrites. Keep redirected stdout protected too. Results bind tool version,
 manifest bytes, connection URL strings and optional trust bytes by SHA-256.
-They include case labels, pass/fail, status/body counts, endpoint error codes and
+They include the requested disposable-mode flag, case labels, pass/fail,
+status/body counts, endpoint error codes and
 names of differing headers/trailers. They omit URLs, paths, request/response
 values, body contents and body fingerprints. Parser errors use stable codes
 instead of quoting source values. Report hashes/labels still constitute private
@@ -136,7 +193,7 @@ connection, certificate, message framing or truncation boundary. Timeout/limit
 codes require bounded-fixture review, not automatic limit increases. No raw
 backend exception text is included.
 
-Dynamic assertions, authenticated mutations/disposable WebDAV/upload workflows,
-HTTP/2 comparison, WebSockets and streaming milestone clients remain required
-later verification work. The runtime's dedicated HTTP2/FPM/proxy/upgrade tests
+Actual application authentication/disposable WebDAV/upload qualification,
+dynamic assertions, HTTP/2 comparison, WebSockets and streaming milestone clients
+remain required later verification work. The runtime's dedicated HTTP2/FPM/proxy/upgrade tests
 cover implementation behavior but do not qualify the real deployed applications.

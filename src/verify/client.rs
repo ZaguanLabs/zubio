@@ -4,9 +4,8 @@ use std::{
     time::Duration,
 };
 
-use bytes::Bytes;
 use http::{HeaderMap, Request, Uri, header};
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use rustls::{
     ClientConfig, RootCertStore,
@@ -157,7 +156,7 @@ where
     let mut request = Request::builder()
         .method(case.method.clone())
         .uri(case.uri.clone())
-        .body(Empty::<Bytes>::new())
+        .body(Full::new(case.request_body.clone()))
         .map_err(|_| "E_VERIFY_REQUEST")?;
     *request.headers_mut() = case.headers.clone();
     request

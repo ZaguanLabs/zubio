@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use base64::Engine;
+use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, uri::Authority};
 use serde::Deserialize;
 
@@ -9,6 +11,8 @@ use super::Issue;
 #[serde(deny_unknown_fields)]
 struct Document {
     schema_version: u32,
+    #[serde(default)]
+    disposable: bool,
     #[serde(default = "request_timeout")]
     request_timeout_ms: u64,
     #[serde(default = "run_timeout")]
@@ -27,6 +31,8 @@ struct SourceCase {
     path: String,
     expected_status: u16,
     expected_body_sha256: Option<String>,
+    request_body: Option<String>,
+    request_body_base64: Option<String>,
     #[serde(default)]
     headers: Vec<SourceHeader>,
     #[serde(default)]
@@ -41,6 +47,7 @@ struct SourceHeader {
 }
 
 pub(super) struct Manifest {
+    pub disposable: bool,
     pub request_timeout_ms: u64,
     pub run_timeout_ms: u64,
     pub body_bytes: u64,
@@ -52,6 +59,7 @@ pub(super) struct Case {
     pub authority: HeaderValue,
     pub server_name: rustls::pki_types::ServerName<'static>,
     pub method: Method,
+    pub request_body: Bytes,
     pub uri: Uri,
     pub expected_status: u16,
     pub expected_body_sha256: Option<String>,
@@ -110,7 +118,7 @@ pub(super) fn authority(value: &str) -> Result<Authority, ()> {
     Ok(parsed)
 }
 
-pub(super) fn compile(bytes: &[u8]) -> Result<Manifest, Issue> {
+pub(super) fn compile(bytes: &[u8], disposable: bool) -> Result<Manifest, Issue> {
     let invalid = || Issue {
         code: "E_VERIFY_MANIFEST",
         case: None,
@@ -118,6 +126,12 @@ pub(super) fn compile(bytes: &[u8]) -> Result<Manifest, Issue> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
     // Parser diagnostics can quote credentials; expose only a stable issue code.
     let source: Document = toml::from_str(text).map_err(|_| invalid())?;
+    if source.disposable != disposable {
+        return Err(Issue {
+            code: "E_VERIFY_DISPOSABLE",
+            case: None,
+        });
+    }
     if source.schema_version != 1
         || source.cases.is_empty()
         || source.cases.len() > 128
@@ -147,11 +161,44 @@ pub(super) fn compile(bytes: &[u8]) -> Result<Manifest, Issue> {
             return Err(invalid());
         }
         let method = case.method.parse::<Method>().map_err(|_| invalid())?;
-        if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        let read_only = matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
+        if !source.disposable
+            && (!read_only || case.request_body.is_some() || case.request_body_base64.is_some())
+        {
             return Err(Issue {
                 code: "E_VERIFY_READ_ONLY",
                 case: Some(index + 1),
             });
+        }
+        if !read_only
+            && !matches!(
+                method.as_str(),
+                "POST"
+                    | "PUT"
+                    | "PATCH"
+                    | "DELETE"
+                    | "MKCOL"
+                    | "PROPFIND"
+                    | "PROPPATCH"
+                    | "COPY"
+                    | "MOVE"
+                    | "LOCK"
+                    | "UNLOCK"
+                    | "REPORT"
+            )
+        {
+            return Err(invalid());
+        }
+        let request_body = match (case.request_body, case.request_body_base64) {
+            (Some(body), None) => body.into_bytes(),
+            (None, Some(body)) => base64::engine::general_purpose::STANDARD
+                .decode(body)
+                .map_err(|_| invalid())?,
+            (None, None) => Vec::new(),
+            (Some(_), Some(_)) => return Err(invalid()),
+        };
+        if request_body.len() > 65_536 || method == Method::HEAD && !request_body.is_empty() {
+            return Err(invalid());
         }
         let authority = authority(&case.authority).map_err(|_| invalid())?;
         let host = authority
@@ -222,6 +269,7 @@ pub(super) fn compile(bytes: &[u8]) -> Result<Manifest, Issue> {
             authority: case.authority.parse().map_err(|_| invalid())?,
             server_name,
             method,
+            request_body: Bytes::from(request_body),
             uri,
             expected_status: case.expected_status,
             expected_body_sha256: case.expected_body_sha256,
@@ -233,6 +281,7 @@ pub(super) fn compile(bytes: &[u8]) -> Result<Manifest, Issue> {
         });
     }
     Ok(Manifest {
+        disposable: source.disposable,
         request_timeout_ms: source.request_timeout_ms,
         run_timeout_ms: source.run_timeout_ms,
         body_bytes: source.body_bytes,

@@ -254,6 +254,15 @@ The isolated comparison enables already reviewed Apache proxy_fcgi/env modules;
 external binary provenance remains separate from Cargo advisory results. See
 [ADR_PHP_CONVERSION.md](ADR_PHP_CONVERSION.md).
 
+Checkpoint 21 adds no crate, version, feature or native boundary. Disposable
+verification bodies use the existing base64 decoder with canonical standard
+padding, Bytes and http-body-util Full. Body bytes remain in the bounded manifest
+and request memory, without new file reads, subprocesses or application helpers.
+The same strict HTTP client, checked TLS path and physical-IO cancellation own
+both read-only and explicitly disposable requests. CLI and manifest must agree
+before either endpoint is contacted; application/data isolation remains an
+operator-provisioned test precondition, not a guarantee inferred from loopback.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

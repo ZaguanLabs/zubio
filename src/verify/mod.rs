@@ -1,4 +1,5 @@
-//! Bounded, explicit read-only comparisons. No discovery, redirects or retries.
+//! Bounded explicit comparisons, read-only unless disposable tests are enabled.
+//! No discovery, redirects or retries.
 
 mod client;
 mod manifest;
@@ -12,6 +13,9 @@ use crate::source::read_bounded;
 
 /// Connection URLs require numeric IPs; public Host/SNI comes from each case.
 pub struct Options {
+    /// Enable only for independently provisioned disposable application data.
+    /// Must agree with the manifest's explicit disposable declaration.
+    pub disposable: bool,
     pub baseline: String,
     pub candidate: String,
     pub cases: PathBuf,
@@ -22,6 +26,7 @@ pub struct Options {
 pub struct Report {
     pub report_version: u32,
     pub passed: bool,
+    pub disposable: bool,
     pub tool_version: &'static str,
     pub baseline_target_sha256: String,
     pub candidate_target_sha256: String,
@@ -74,6 +79,7 @@ pub fn run(options: Options) -> io::Result<Report> {
     let mut report = Report {
         report_version: 1,
         passed: false,
+        disposable: options.disposable,
         tool_version: env!("CARGO_PKG_VERSION"),
         baseline_target_sha256: digest(options.baseline.as_bytes()),
         candidate_target_sha256: digest(options.candidate.as_bytes()),
@@ -83,12 +89,13 @@ pub fn run(options: Options) -> io::Result<Report> {
         cases: vec![],
         limitations: vec![
             "HTTP/1 only; no redirects, DNS, cookie jar, decompression, reuse or retries",
-            "read-only deterministic cases only; mutations and dynamic/streaming protocols need dedicated fixtures",
+            "disposable mode requires operator-provisioned isolated data; no automatic cleanup, cookie jar or rollback",
+            "deterministic bounded cases only; dynamic/streaming protocols need dedicated fixtures",
             "a passing finite corpus does not prove complete equivalence or production readiness",
         ],
     };
     let inputs = (|| {
-        let manifest = manifest::compile(&bytes)?;
+        let manifest = manifest::compile(&bytes, options.disposable)?;
         let baseline = client::Target::parse(&options.baseline)?;
         let candidate = client::Target::parse(&options.candidate)?;
         Ok::<_, Issue>((manifest, baseline, candidate))
@@ -100,6 +107,7 @@ pub fn run(options: Options) -> io::Result<Report> {
             return Ok(report);
         }
     };
+    report.disposable = manifest.disposable;
     let pem = options
         .ca_file
         .as_deref()

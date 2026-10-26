@@ -27,7 +27,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Compare an explicit read-only corpus using each case's public Host/SNI.
+    /// Compare an explicit corpus using each case's public Host/SNI.
     Verify {
         /// Numeric-IP HTTP(S) connection URL, without a path or credentials.
         #[arg(long)]
@@ -37,6 +37,9 @@ enum Command {
         candidate: String,
         #[arg(long)]
         cases: PathBuf,
+        /// Allow mutations/bodies against disposable test data; manifest must also opt in.
+        #[arg(long)]
+        disposable: bool,
         /// Explicit PEM trust roots, required for HTTPS; certificate checks stay enabled.
         #[arg(long)]
         ca_file: Option<PathBuf>,
@@ -158,10 +161,12 @@ fn execute(command: Command) -> io::Result<u8> {
             baseline,
             candidate,
             cases,
+            disposable,
             ca_file,
             report,
         } => {
             let result = zubio::verify::run(zubio::verify::Options {
+                disposable,
                 baseline,
                 candidate,
                 cases,

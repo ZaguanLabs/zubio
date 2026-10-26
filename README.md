@@ -7,8 +7,8 @@ Implemented checkpoints provide strict native configuration, bounded read-only
 Apache/nginx inspection, HTTP/1.1 + TLS HTTP/2 static serving, and fixed HTTP
 proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
 WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
-Private status/reload, local `doctor` diagnostics and bounded read-only behavioral
-comparison are available.
+Private status/reload, local `doctor` diagnostics and bounded behavioral comparison
+are available, with explicit disposable mode for deterministic uploads/WebDAV.
 Initial conversion supports static files, literal redirects, approved PHP entries
 and fixed-root HTTP proxies from Apache and nginx,
 including the literal IP/response-header subsets, plus explicit whole-site Apache

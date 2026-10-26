@@ -1571,6 +1571,7 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             }
             let cases = scratch.write("cases.toml", &manifest)?;
             let report = verify::run(verify::Options {
+                disposable: false,
                 baseline: format!("http://{baseline}"),
                 candidate: format!("http://{candidate}"),
                 cases,
@@ -1584,6 +1585,7 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             );
             let cases = scratch.write("differences.toml", "schema_version = 1\n[[cases]]\nid = 'strict-hidden-policy'\nauthority = 'public.test'\nmethod = 'GET'\npath = '/%2eenv'\nexpected_status = 200\n")?;
             let report = verify::run(verify::Options {
+                disposable: false,
                 baseline: format!("http://{baseline}"),
                 candidate: format!("http://{candidate}"),
                 cases,
