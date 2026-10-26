@@ -263,6 +263,16 @@ both read-only and explicitly disposable requests. CLI and manifest must agree
 before either endpoint is contacted; application/data isolation remains an
 operator-provisioned test precondition, not a guarantee inferred from loopback.
 
+Checkpoint 22's optional release checker adds no Cargo dependency or native
+runtime boundary. Python, Git archive extraction, the installed Rust/Cargo
+executables and native cc/ld/ar are build/evidence tools. The checker uses the
+committed source archive, separate target directories and reviewed offline Cargo
+cache; no custom Rust/native helper is added. Compiler wrappers are explicitly
+disabled, archive links/special files are rejected, and artifact/checker hashes
+remain in create-new protected output. This is same-host clean-build evidence,
+not independent toolchain validation or full hermeticity. The exact trust and
+recipe limits are in [REPRODUCIBLE_BUILD.md](REPRODUCIBLE_BUILD.md).
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

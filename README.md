@@ -35,6 +35,7 @@ only an explicit deterministic corpus, not complete equivalence.
 - [MVP implementation plan](docs/MVP_IMPLEMENTATION_PLAN.md)
 - [Configuration and CLI](docs/CONFIGURATION.md)
 - [Safety policy](docs/SAFETY_POLICY.md) and [dependency review](docs/DEPENDENCY_REVIEW.md)
+- [Offline release reproducibility](docs/REPRODUCIBLE_BUILD.md)
 - [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
 - [Migration workflow and current limits](docs/MIGRATION.md)
 - [Initial native conversion and deployment contract](docs/CONVERSION.md)

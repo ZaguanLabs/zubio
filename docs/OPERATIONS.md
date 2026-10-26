@@ -6,6 +6,11 @@ document records permission to change `fidelity` or means M6 has passed.
 
 ## Files and service identity
 
+Before installation, retain the exact committed source and independently built
+matching artifacts from the [offline reproducibility recipe](REPRODUCIBLE_BUILD.md).
+Bind that evidence to the reviewed tests/advisory results and deployment record;
+matching binaries alone do not qualify this service or the actual applications.
+
 The [unit](../deploy/systemd/zubio.service) runs as the fixed `zubio` user/group.
 The [sysusers definition](../deploy/sysusers.d/zubio.conf) prepares a locked
 service account; verify its shell path on the target. Keep account creation,

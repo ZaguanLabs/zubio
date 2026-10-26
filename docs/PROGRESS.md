@@ -958,3 +958,56 @@ active .htaccess analysis, CoreX persistence/three-way benchmarks and M0/M6
 inventory, budgets, renewal, reproducible release, service/rollback rehearsal
 and authorized cutover remain open. No production service or configuration was
 changed. No dependency or feature changed; all owned Rust remains safe.
+
+## Checkpoint 22 — offline release reproducibility and protected evidence
+
+Add an original Python-stdlib release checker that archives one explicit committed
+revision and performs two sequential offline release builds with separate source
+and empty target directories. It uses at most two Cargo jobs, disables incremental
+compilation/compiler wrappers and fixes commit-derived SOURCE_DATE_EPOCH, locale,
+timezone and Rust/native source-path identities. No existing target artifacts or
+uncommitted files enter the build. Rustup is optional: installed distro Rust/Cargo
+must match the exact pinned release, and no compiler/package is installed.
+
+The create-new 0700 evidence directory retains the source archive, checker bytes,
+two executable artifacts, compiler logs and JSON report. Non-executable evidence
+is 0600; artifacts are 0700. The report binds source/checker/lockfile/toolchain-file
+and Rust/Cargo executable hashes plus host/native-tool versions. A build failure,
+identity mismatch or incomplete pair cannot pass. Temporary build trees are
+removed. Registry sources, Cargo configuration, compiler support libraries,
+native tools and the host remain trusted; this is same-host clean-build evidence,
+not independent toolchain validation or complete hermeticity.
+
+The final checker builds application commit
+`4028969ab412a3814692fb8eec2c2f7d78a4d9c0` twice. Both artifacts are
+**10,088,240 bytes**, SHA-256
+`cdb4bfc7e064bd76a0c129e408a878f5b8fba72178db1b16be558fcbcb557f04`.
+Builds take approximately 111 and 109 seconds. Both artifacts pass `--version`
+and the shipped example's schema-only check. The exact checker/archive hashes,
+recipe and evidence location are in [REPRODUCIBLE_BUILD.md](REPRODUCIBLE_BUILD.md).
+This names the tested application revision explicitly; later commits must be
+rebuilt before claiming the same release evidence.
+
+Qualification also checks archive traversal/link/special-file rejection, existing
+output preservation, unknown revision rejection without output, archive exclusion
+of private/build/Git state, evidence modes, retained checker-byte hashes and
+temporary-tree cleanup. The initial assumption that Rustup was available failed
+before compilation; the checker was corrected to use the host's verified Mageia
+Rust/Cargo packages. A preliminary pair and the final wrapper-disabled recipe
+both pass independently; their recipe/artifact identities are kept distinct.
+
+The complete applicable test run passes **172 tests**, including all eight
+external-runtime cases; default execution remains **164 plus eight ignores**.
+Ownership safety/negative control passes for ten owned roots. Strict all-target
+Clippy, both offline release builds, formatting,
+documentation-link/diff checks and audit/deny pass. No dependency/feature changes:
+170 packages, 1378 RustSec advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, no findings or informational warnings.
+Remote CI remains unverified.
+
+This advances the offline reproducibility requirement, not full M6/MVP release
+qualification. Actual site/application/PHP/Nextcloud qualification, wider source
+conversion and active .htaccess analysis, CoreX persistence/three-way benchmarks,
+M0 inventory/budgets, certificate renewal, service/rollback rehearsals, release
+notice packaging and authorized cutover remain open. Nothing was installed,
+started or changed in production. All Zubio-owned Rust still forbids unsafe code.

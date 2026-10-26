@@ -1,0 +1,115 @@
+# Offline release reproducibility
+
+The [checker](../scripts/check_reproducible.py) builds one committed revision
+twice with separate source and target directories. It compares executable
+SHA-256 and size, exact Rust/Cargo versions, compiler executable hashes, lockfile
+and toolchain-file hashes. A mismatch or failed/incomplete build exits nonzero.
+No release is activated or installed by this command.
+
+## Run and retain the evidence
+
+Use Python 3.12 or newer, the exact installed Rust/Cargo release pinned by the
+selected commit, an already populated reviewed Cargo cache and the host native
+C/linker/archive tools. Rustup is optional: an installed matching Rustup toolchain
+is used if available; otherwise the installed distro tools must match the exact
+pin. The checker never installs a compiler or fetches dependencies.
+
+```console
+python3 scripts/check_reproducible.py \
+  --revision HEAD \
+  --output private/new-reproducibility-record
+```
+
+The output directory must not exist; its parent must already exist. It is
+created 0700 and contains a 0600 source archive, checker copy, compiler logs and JSON report,
+plus two 0700 executable artifacts. Protect the parent and retained evidence.
+For a review/rollback record, use the report's resolved full commit hash rather
+than relying on a moving branch name. Uncommitted files, existing build outputs,
+private configuration, certificates and application data are excluded by
+`git archive`. Only committed source is eligible. Tracked source is trusted;
+review it and the dependency set before executing a build.
+
+The checker retains its own bytes as `checker.py` and records their hash. When run from an uncommitted tool
+change against an earlier commit, this distinguishes the checker implementation
+from the exact application revision being built. Retain/review the checker that
+matches that hash with the evidence. A release record must name both identities.
+
+Each build extracts the same archive into a fresh private temporary directory
+outside the calling checkout, uses its own empty Cargo target directory and
+removes those temporary trees afterwards. No earlier target artifacts or compiler
+wrapper cache is reused. The registry/source cache and toolchain are shared
+trusted inputs, not independent implementations. Keep sufficient free space on
+the temporary filesystem for a complete release build; the two builds run
+sequentially, with at most two Cargo compilation jobs each. Supply absolute paths
+for CARGO_HOME/RUSTUP_HOME if set. Temporary roots must
+be outside this checkout and build/cache paths cannot contain whitespace.
+
+Archive extraction permits only ordinary files/directories, rejects links and
+special files and applies Python's data filter. Unpacked source bytes are capped
+at 64 MiB. A failure retains a failed report/log where available; no successful
+comparison is inferred from one build or a preexisting artifact.
+
+## Fixed inputs and scope
+
+The build uses `cargo build --release --locked --offline --jobs 2 --bin zubio`,
+with the commit's exact installed Rust/Cargo executables and explicit RUSTC.
+It rejects a version mismatch instead of silently substituting another compiler.
+The committed release profile continues to enable arithmetic overflow checks.
+
+Ambient compiler flags/wrappers, cross-target overrides, credentials and proxy
+variables are excluded from the child environment. Only PATH, HOME and optional
+RUSTUP_HOME/CARGO_HOME are inherited. LC_ALL=C, TZ=UTC, CARGO_INCREMENTAL=0 and
+SOURCE_DATE_EPOCH from the commit timestamp are fixed. Rust path remaps and the
+host C compiler's file-prefix maps give both source trees, target directories and
+the Cargo cache the same recorded logical path identities. Those remaps are part
+of the release recipe; the result need not equal a prior ordinary developer
+`cargo build --release` artifact.
+
+The report binds the source archive, lockfile, toolchain file, checker and Rust/
+Cargo executable hashes; it records Rust's full version/host/LLVM identity and
+native cc/ld/ar version strings. Cargo-home config/config.toml content hashes,
+when present, are recorded without exposing their contents. Cargo configuration,
+source/cache contents, build scripts, compiler support libraries, native tools,
+OS libraries and the kernel remain trusted. Offline mode prevents Cargo fetches;
+it is not a network sandbox for arbitrary build scripts. The reviewed dependency
+and native-boundary policy still applies.
+
+Result `passed = true` means identical artifacts from these two clean builds on
+this host with the recorded inputs. It does not establish another machine's
+toolchain independence, cross-platform identity, compiler/OS soundness, artifact
+signing, a complete hermetic toolchain or reproducibility of arbitrary ambient
+environments. These limits must accompany the evidence.
+
+Exit 0 means both complete builds and their identities match. Exit 1 means a
+build/comparison failed; inspect `stage`, `builds`, stable error codes and private
+compiler logs. Exit 2 means invocation/setup failed before a usable record could
+be created, such as an unknown revision or existing output directory. Failed
+records must not be relabeled as releases or overwritten; fix the cause and use
+a new output directory.
+
+## Release gate
+
+Local qualification on 26 October 2026 builds application revision
+`4028969ab412a3814692fb8eec2c2f7d78a4d9c0` with the final recipe. The two
+independent artifacts are **10,088,240 bytes**, both SHA-256
+`cdb4bfc7e064bd76a0c129e408a878f5b8fba72178db1b16be558fcbcb557f04`.
+Both pass `--version` and the shipped example's schema-only check. The retained
+checker hash is `3410a529ab950a148dff151a48c90079a502061ff18555b7583e4bae4331de89`;
+source archive hash is
+`657a90504fbef1251c5e333c9b51df96d227427fcdbe71d1a76ac62f02a35a40`.
+Protected report/logs/artifacts are under ignored
+`private/reproducibility-checkpoint22-final/`. This qualifies that exact application
+revision and recipe on this host; it is not a deployment approval or a claim
+that later commits have already been rebuilt.
+
+Keep the complete evidence directory with the approved release record, alongside
+ownership safety/negative-control, formatting, Clippy, full applicable tests,
+dependency/advisory reports and deployment qualification. These checks do not
+run implicitly in the reproducibility tool. Use the same application revision
+and reviewed lockfile throughout. Confirm the installed binary's hash against
+the approved matching artifact before starting a service. Rebuild/requalify after
+any source, lockfile, toolchain, recipe or significant native-tool change.
+
+Actual site/application fixtures, budgets, service confinement, renewal/reload,
+rollback and authorized cutover remain mandatory separate M0–M6 gates. A matching
+binary pair does not mark the MVP complete.
