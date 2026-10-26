@@ -454,7 +454,13 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                                 if evaluation.affected_scopes.contains(&plan.scope)
                                     && !evaluation.retained_scopes.contains(&plan.scope)
                                 {
-                                    evaluation.generated.push(format!("sites[{index}]"));
+                                    evaluation.generated.push(
+                                        if plan.access_rules.contains(&evaluation.rule) {
+                                            format!("sites[{index}].routes[0].access")
+                                        } else {
+                                            format!("sites[{index}]")
+                                        },
+                                    );
                                 }
                             }
                         }

@@ -142,7 +142,12 @@ struct Process {
     log: PathBuf,
 }
 impl Process {
-    fn start(mut command: Command, scratch: &common::Scratch, name: &str) -> Result<Self> {
+    fn start(
+        mut command: Command,
+        scratch: &common::Scratch,
+        name: &str,
+        _launch: &common::ProcessLock,
+    ) -> Result<Self> {
         let log = scratch.path().join(format!("{name}.stderr"));
         use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
         let stderr = fs::OpenOptions::new()
@@ -173,7 +178,11 @@ impl Process {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err("controlled fixture did not become ready".into());
+                return Err(format!(
+                    "controlled fixture did not become ready: {}",
+                    fs::read_to_string(&self.log).unwrap_or_default()
+                )
+                .into());
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -197,22 +206,30 @@ fn required(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| format!("set {name} to a reviewed isolated source-server fixture").into())
 }
 
-fn source_request(address: SocketAddr, path: &str, authenticated: bool) -> Result<String> {
-    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-    socket.bind(&"127.0.0.2:0".parse::<SocketAddr>()?.into())?;
+fn request_from(address: SocketAddr, peer: std::net::IpAddr, request: &[u8]) -> Result<String> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(address),
+        socket2::Type::STREAM,
+        None,
+    )?;
+    socket.bind(&SocketAddr::new(peer, 0).into())?;
     socket.connect_timeout(&address.into(), Duration::from_secs(2))?;
     let mut socket: std::net::TcpStream = socket.into();
     socket.set_read_timeout(Some(Duration::from_secs(3)))?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    socket.write_all(request)?;
+    let mut response = String::new();
+    socket.read_to_string(&mut response)?;
+    Ok(response)
+}
+
+fn source_request(address: SocketAddr, path: &str, authenticated: bool) -> Result<String> {
     let credentials = if authenticated {
         "Authorization: Basic Zml4dHVyZTpmaXh0dXJlLXBhc3N3b3Jk\r\n"
     } else {
         ""
     };
-    socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: ALIAS.test:80\r\nX-Forwarded-For: 127.0.0.3\r\nX_Forwarded_For: 127.0.0.3\r\nX-Forwarded-Host: hostile.test\r\nConnection: close\r\n{credentials}\r\n").as_bytes())?;
-    let mut response = String::new();
-    socket.read_to_string(&mut response)?;
-    Ok(response)
+    request_from(address, "127.0.0.2".parse()?, format!("GET {path} HTTP/1.1\r\nHost: ALIAS.test:80\r\nX-Forwarded-For: 127.0.0.3\r\nX_Forwarded_For: 127.0.0.3\r\nX-Forwarded-Host: hostile.test\r\nConnection: close\r\n{credentials}\r\n").as_bytes())
 }
 
 #[test]
@@ -225,6 +242,7 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     let httpd = required("ZUBIO_TEST_HTTPD")?;
     let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
     let scratch = common::Scratch::new()?;
+    let launch = common::process_lock();
     let document = scratch.path().join("documents");
     for path in [
         "dav/.gitignore",
@@ -253,9 +271,9 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     )?;
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&password_file, fs::Permissions::from_mode(0o600))?;
-    let baseline_reservation = common::reserve_listener("127.0.0.1:0")?;
+    let baseline_reservation = common::reserve_listener("127.0.0.1:0", &launch)?;
     let baseline = baseline_reservation.local_addr()?;
-    let candidate_reservation = common::reserve_listener("127.0.0.1:0")?;
+    let candidate_reservation = common::reserve_listener("127.0.0.1:0", &launch)?;
     let candidate = candidate_reservation.local_addr()?;
     let text = format!(
         "Listen {baseline}\n<VirtualHost {baseline}>\nServerName public.test\nServerAlias alias.test\nDocumentRoot {document:?}\nRemoteIPHeader X-Forwarded-For\nRemoteIPInternalProxy 127.0.0.1\nHeader always set X-Fixture-Policy retained\n<Directory {document:?}>\nAllowOverride None\nRequire all granted\n</Directory>\n<Files config.php>\nRequire all denied\n</Files>\n<Location /only-client>\nRequire ip 127.0.0.2\n</Location>\n<Location /denied-client>\nRequire ip 127.0.0.3\n</Location>\n<Location /authenticated>\nAuthType Basic\nAuthName fixture\nAuthBasicProvider file\nAuthUserFile {password_file:?}\nRequire valid-user\n</Location>\n</VirtualHost>\n"
@@ -305,7 +323,7 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
         command.arg("-C").arg(directive);
     }
     drop(baseline_reservation);
-    let mut apache = Process::start(command, &scratch, "apache-fallback")?;
+    let mut apache = Process::start(command, &scratch, "apache-fallback", &launch)?;
     apache.ready(baseline)?;
     let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
     command
@@ -313,7 +331,8 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
         .arg("--config")
         .arg(output.join("zubio.toml"));
     drop(candidate_reservation);
-    let mut zubio = Process::start(command, &scratch, "zubio-fallback")?;
+    let mut zubio = Process::start(command, &scratch, "zubio-fallback", &launch)?;
+    drop(launch);
     zubio.ready(candidate)?;
     for (path, authenticated, status) in [
         ("/dav/.gitignore", false, 200),
@@ -380,6 +399,313 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     Ok(())
 }
 
+fn source_command(
+    kind: zubio::discovery::SourceKind,
+    source_text: &str,
+    scratch: &common::Scratch,
+) -> Result<Command> {
+    use zubio::discovery::SourceKind;
+    let httpd = required("ZUBIO_TEST_HTTPD")?;
+    let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
+    let nginx_binary = required("ZUBIO_TEST_NGINX")?;
+    let mut source_command;
+    match kind {
+        SourceKind::Apache => {
+            source_command = Command::new(&httpd);
+            source_command
+                .arg("-X")
+                .arg("-d")
+                .arg(scratch.path())
+                .arg("-f")
+                .arg(scratch.path().join("source/server.conf"));
+            for (module, file) in [
+                ("mpm_event_module", "mod_mpm_event.so"),
+                ("unixd_module", "mod_unixd.so"),
+                ("authz_core_module", "mod_authz_core.so"),
+                ("authz_host_module", "mod_authz_host.so"),
+                ("proxy_module", "mod_proxy.so"),
+                ("proxy_http_module", "mod_proxy_http.so"),
+            ] {
+                source_command.arg("-C").arg(format!(
+                    "LoadModule {module} {}",
+                    modules.join(file).display()
+                ));
+            }
+            for directive in [
+                "ServerName public.test".to_owned(),
+                format!("PidFile {}/apache.pid", scratch.path().display()),
+                format!("ErrorLog {}/apache.error", scratch.path().display()),
+                format!("DefaultRuntimeDir {}", scratch.path().display()),
+            ] {
+                source_command.arg("-C").arg(directive);
+            }
+        }
+        SourceKind::Nginx => {
+            // Known harness-only lifecycle/storage destinations. The app
+            // directives being translated remain byte-for-byte original.
+            let mut controls = String::from("http { access_log off;\n");
+            if let Some(path) = std::env::var_os("ZUBIO_TEST_NGINX_PERL5LIB") {
+                let path = PathBuf::from(path).canonicalize()?;
+                let value = path.to_str().ok_or("Perl fixture path must be UTF-8")?;
+                if !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+                {
+                    return Err("Perl fixture path needs plain absolute components".into());
+                }
+                controls.push_str(&format!("perl_modules {value};\n"));
+            }
+            for key in [
+                "client_body_temp_path",
+                "proxy_temp_path",
+                "fastcgi_temp_path",
+                "uwsgi_temp_path",
+                "scgi_temp_path",
+            ] {
+                controls.push_str(&format!("{key} {}/{key};\n", scratch.path().display()));
+            }
+            let actual = scratch.write(
+                "nginx-runtime.conf",
+                &source_text.replacen("http {", &controls, 1),
+            )?;
+            source_command = Command::new(&nginx_binary);
+            source_command.env_remove("PERL5OPT");
+            if let Some(path) = std::env::var_os("ZUBIO_TEST_NGINX_PERL5LIB") {
+                source_command.env("PERL5LIB", path);
+            }
+            source_command
+                .arg("-e")
+                .arg(scratch.path().join("nginx.error"));
+            source_command.arg("-p").arg(scratch.path()).arg("-c").arg(actual).arg("-g")
+            .arg(format!("daemon off; master_process off; pid {}/nginx.pid; error_log {}/nginx.error error;", scratch.path().display(), scratch.path().display()));
+        }
+    }
+    Ok(source_command)
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
+fn real_source_address_policies_match_decisions_and_backend_admission() -> Result {
+    use zubio::{discovery::SourceKind, migration};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison fixture must run unprivileged".into());
+    }
+    let apache_policy = |policy: &str| {
+        apache(&format!(
+            "<Location />\nAuthMerging Off\n{policy}\n</Location>"
+        ))
+    };
+    let mut cases = vec![
+        (
+            SourceKind::Apache,
+            apache_policy("Require all granted"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 200),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 200),
+                ("127.0.0.4", 200),
+            ],
+        ),
+        (
+            SourceKind::Apache,
+            apache_policy("Require all denied"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 403),
+                ("127.0.0.2", 403),
+                ("127.0.0.3", 403),
+                ("127.0.0.4", 403),
+            ],
+        ),
+        (
+            SourceKind::Apache,
+            apache_policy("Require ip 127.0.0.2 127.0.0.4/32"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 403),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 403),
+                ("127.0.0.4", 200),
+            ],
+        ),
+        (
+            SourceKind::Apache,
+            apache_policy("Require ip 127.0.0.0/30"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 200),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 200),
+                ("127.0.0.4", 403),
+            ],
+        ),
+        (
+            SourceKind::Apache,
+            apache_policy("Require ip 127.0.0.3/30"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 200),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 200),
+                ("127.0.0.4", 403),
+            ],
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("allow 127.0.0.2; deny 127.0.0.0/8;"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 403),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 403),
+                ("127.0.0.4", 403),
+            ],
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("deny 127.0.0.0/8; allow 127.0.0.2;"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 403),
+                ("127.0.0.2", 403),
+                ("127.0.0.3", 403),
+                ("127.0.0.4", 403),
+            ],
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("deny 127.0.0.3;").replacen("http {", "http { allow 127.0.0.2; deny all;", 1),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 200),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 403),
+                ("127.0.0.4", 200),
+            ],
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("allow 127.0.0.2;"),
+            "127.0.0.1:0",
+            vec![
+                ("127.0.0.1", 200),
+                ("127.0.0.2", 200),
+                ("127.0.0.3", 200),
+                ("127.0.0.4", 200),
+            ],
+        ),
+        (
+            SourceKind::Apache,
+            apache_policy("Require ip ::1"),
+            "[::1]:0",
+            vec![("::1", 200)],
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("allow ::1; deny all;"),
+            "[::1]:0",
+            vec![("::1", 200)],
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("deny ::/0; allow all;"),
+            "[::1]:0",
+            vec![("::1", 403)],
+        ),
+    ];
+    cases.push((
+        SourceKind::Nginx,
+        nginx("deny 127.0.0.2; allow 127.0.0.0/8; deny all;"),
+        "127.0.0.1:0",
+        vec![
+            ("127.0.0.1", 200),
+            ("127.0.0.2", 403),
+            ("127.0.0.3", 200),
+            ("127.0.0.4", 200),
+        ],
+    ));
+    for (case, (kind, source, bind, probes)) in cases.into_iter().enumerate() {
+        for unix in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(&scratch, unix)?;
+            let launch = common::process_lock();
+            let baseline_port = common::reserve_listener(bind, &launch)?;
+            let baseline = baseline_port.local_addr()?;
+            let candidate_port = common::reserve_listener(bind, &launch)?;
+            let candidate = candidate_port.local_addr()?;
+            let source_text = source
+                .replace("127.0.0.1:18080", &baseline.to_string())
+                .replace("http://127.0.0.1:5880/", &backend.apache)
+                .replace("http://127.0.0.1:5880", &backend.nginx);
+            let inspected = inspect(&scratch, kind, &source_text)?;
+            let contract = deployment(
+                &inspected,
+                scratch.path(),
+                &[(scopes(&inspected)[0], "http://public.test")],
+            )
+            .replace("127.0.0.1:19090", &candidate.to_string());
+            let compiled = migration::compile(inspected, contract.as_bytes());
+            assert!(compiled.report.compatible, "case={case} {compiled:?}");
+            let output = scratch.path().join("export");
+            compiled.write_output(&output)?;
+            let command = source_command(kind, &source_text, &scratch)?;
+            drop(baseline_port);
+            let mut source_process = Process::start(command, &scratch, "source-access", &launch)?;
+            source_process.ready(baseline).map_err(|error| {
+                format!(
+                    "case={case} kind={kind:?} unix={unix} baseline={baseline}: {error}; apache={}",
+                    fs::read_to_string(scratch.path().join("apache.error")).unwrap_or_default()
+                )
+            })?;
+            let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+            command
+                .arg("run")
+                .arg("--config")
+                .arg(output.join("zubio.toml"));
+            drop(candidate_port);
+            let mut native = Process::start(command, &scratch, "native-access", &launch)?;
+            drop(launch);
+            native.ready(candidate).map_err(|error| {
+                format!("case={case} kind={kind:?} unix={unix} candidate={candidate}: {error}")
+            })?;
+            for (peer, status) in &probes {
+                let before = backend.accepted.load(Ordering::SeqCst);
+                let request = b"GET /boundary?fixture=acl HTTP/1.1\r\nHost: public.test\r\nX-Forwarded-For: 127.0.0.2\r\nX_Forwarded_For: 127.0.0.2\r\nForwarded: for=127.0.0.2\r\nConnection: close\r\n\r\n";
+                let baseline_response = request_from(baseline, peer.parse()?, request)?;
+                let candidate_response = request_from(candidate, peer.parse()?, request)?;
+                for response in [&baseline_response, &candidate_response] {
+                    assert!(
+                        response.starts_with(&format!("HTTP/1.1 {status}")),
+                        "case={case} unix={unix} peer={peer}: {response}"
+                    );
+                }
+                if *status == 200 {
+                    assert_eq!(
+                        baseline_response
+                            .split_once("\r\n\r\n")
+                            .map(|(_, body)| body),
+                        candidate_response
+                            .split_once("\r\n\r\n")
+                            .map(|(_, body)| body),
+                        "case={case} unix={unix} peer={peer}"
+                    );
+                }
+                assert_eq!(
+                    backend.accepted.load(Ordering::SeqCst) - before,
+                    if *status == 200 { 2 } else { 0 },
+                    "denied requests must never reach a backend"
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(scratch.path().join("source/server.conf"))?,
+                source_text
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
@@ -387,16 +713,14 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
-    let httpd = required("ZUBIO_TEST_HTTPD")?;
-    let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
-    let nginx_binary = required("ZUBIO_TEST_NGINX")?;
     for kind in [SourceKind::Apache, SourceKind::Nginx] {
         for unix in [false, true] {
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(&scratch, unix)?;
-            let baseline_port = common::reserve_listener("127.0.0.1:0")?;
+            let launch = common::process_lock();
+            let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
             let baseline = baseline_port.local_addr()?;
-            let candidate_port = common::reserve_listener("127.0.0.1:0")?;
+            let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
             let candidate = candidate_port.local_addr()?;
             let source_text = match kind {
                 SourceKind::Apache => apache("")
@@ -417,78 +741,9 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             assert!(compiled.report.compatible, "{compiled:?}");
             let output = scratch.path().join("export");
             compiled.write_output(&output)?;
-            let mut source_command;
-            match kind {
-                SourceKind::Apache => {
-                    source_command = Command::new(&httpd);
-                    source_command
-                        .arg("-X")
-                        .arg("-d")
-                        .arg(scratch.path())
-                        .arg("-f")
-                        .arg(scratch.path().join("source/server.conf"));
-                    for (module, file) in [
-                        ("mpm_event_module", "mod_mpm_event.so"),
-                        ("unixd_module", "mod_unixd.so"),
-                        ("authz_core_module", "mod_authz_core.so"),
-                        ("proxy_module", "mod_proxy.so"),
-                        ("proxy_http_module", "mod_proxy_http.so"),
-                    ] {
-                        source_command.arg("-C").arg(format!(
-                            "LoadModule {module} {}",
-                            modules.join(file).display()
-                        ));
-                    }
-                    for directive in [
-                        "ServerName public.test".to_owned(),
-                        format!("PidFile {}/apache.pid", scratch.path().display()),
-                        format!("ErrorLog {}/apache.error", scratch.path().display()),
-                        format!("DefaultRuntimeDir {}", scratch.path().display()),
-                    ] {
-                        source_command.arg("-C").arg(directive);
-                    }
-                }
-                SourceKind::Nginx => {
-                    // Known harness-only lifecycle/storage destinations. The app
-                    // directives being translated remain byte-for-byte original.
-                    let mut controls = String::from("http { access_log off;\n");
-                    if let Some(path) = std::env::var_os("ZUBIO_TEST_NGINX_PERL5LIB") {
-                        let path = PathBuf::from(path).canonicalize()?;
-                        let value = path.to_str().ok_or("Perl fixture path must be UTF-8")?;
-                        if !value.bytes().all(|b| {
-                            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-')
-                        }) {
-                            return Err("Perl fixture path needs plain absolute components".into());
-                        }
-                        controls.push_str(&format!("perl_modules {value};\n"));
-                    }
-                    for key in [
-                        "client_body_temp_path",
-                        "proxy_temp_path",
-                        "fastcgi_temp_path",
-                        "uwsgi_temp_path",
-                        "scgi_temp_path",
-                    ] {
-                        controls.push_str(&format!("{key} {}/{key};\n", scratch.path().display()));
-                    }
-                    let actual = scratch.write(
-                        "nginx-runtime.conf",
-                        &source_text.replacen("http {", &controls, 1),
-                    )?;
-                    source_command = Command::new(&nginx_binary);
-                    source_command.env_remove("PERL5OPT");
-                    if let Some(path) = std::env::var_os("ZUBIO_TEST_NGINX_PERL5LIB") {
-                        source_command.env("PERL5LIB", path);
-                    }
-                    source_command
-                        .arg("-e")
-                        .arg(scratch.path().join("nginx.error"));
-                    source_command.arg("-p").arg(scratch.path()).arg("-c").arg(actual).arg("-g")
-                        .arg(format!("daemon off; master_process off; pid {}/nginx.pid; error_log {}/nginx.error error;", scratch.path().display(), scratch.path().display()));
-                }
-            }
+            let source_command = source_command(kind, &source_text, &scratch)?;
             drop(baseline_port);
-            let mut source_process = Process::start(source_command, &scratch, "source")?;
+            let mut source_process = Process::start(source_command, &scratch, "source", &launch)?;
             source_process.ready(baseline)?;
             let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
             command
@@ -496,7 +751,8 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
                 .arg("--config")
                 .arg(output.join("zubio.toml"));
             drop(candidate_port);
-            let mut native = Process::start(command, &scratch, "candidate")?;
+            let mut native = Process::start(command, &scratch, "candidate", &launch)?;
+            drop(launch);
             native.ready(candidate)?;
             let mut manifest = String::from(
                 "schema_version = 1\nrequest_timeout_ms = 2000\nrun_timeout_ms = 10000\n",

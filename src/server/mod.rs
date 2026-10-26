@@ -748,7 +748,12 @@ async fn serve(
         }
         socket.set_reuse_address(true)?;
         socket.set_nonblocking(true)?;
-        socket.bind(&listener.address.into())?;
+        socket.bind(&listener.address.into()).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("frontend listener {} bind failed: {error}", listener.name),
+            )
+        })?;
         socket.listen(
             i32::try_from(limits.connections.min(128))
                 .map_err(|_| failure("invalid backlog limit"))?,
@@ -958,7 +963,12 @@ impl ControlSocket {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let path = directory.join("control.sock");
         // Never unlink an existing path, even if it appears stale.
-        let listener = tokio::net::UnixListener::bind(&path)?;
+        let listener = tokio::net::UnixListener::bind(&path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("private control listener bind failed: {error}"),
+            )
+        })?;
         let meta = std::fs::symlink_metadata(&path)?;
         let socket = Self {
             listener,

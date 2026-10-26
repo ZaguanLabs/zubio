@@ -59,8 +59,13 @@ child's soft resource limit. Subprocess listeners select free unprivileged ports
 outside the observed dynamic port range to avoid automatic allocation during
 the close/rebind handoff. The helper reads both port-range and unprivileged-port
 sysctls and uses a bounded search; it changes neither sysctl. An external process
-explicitly binding the same port can still cause a visible failure. No startup
-retry or ignored assertion hides it. Parser-only suites do not need that helper.
+explicitly binding the same port can still cause a visible failure. A shared
+fixture process lock additionally protects reservations from sibling children
+between fork and exec; all other subprocess launches in that integration binary
+join the same lock. Request workloads remain concurrent. No startup retry or
+ignored assertion hides failures. Parser-only suites do not need that helper.
+See [subprocess fixture coordination](ADR_PROCESS_FIXTURES.md) for the launch
+lock and readiness contract.
 
 Runner availability, repository Actions settings and branch protection have not
 been verified or changed; the repository API requires authentication. Remote

@@ -82,6 +82,116 @@ fn fallback_deployment(report: &Report, runtime: &Path, scope: usize, endpoint: 
 }
 
 #[test]
+fn native_address_policies_have_real_generated_pointers_and_explicit_scopes() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, source) in [
+        (
+            SourceKind::Apache,
+            apache("<Location />\nAuthMerging Off\nRequire all granted\n</Location>"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("<Location />\nAuthMerging Off\nRequire all denied\n</Location>"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("<Location />\nAuthMerging Off\nRequire ip 127.0.0.2 2001:db8::7\n</Location>"),
+        ),
+        (SourceKind::Nginx, nginx("allow 127.0.0.2; deny all;")),
+        (SourceKind::Nginx, nginx("allow 127.0.0.2;")),
+        (SourceKind::Nginx, nginx("satisfy all; deny all;")),
+    ] {
+        let compiled = compile(&scratch, kind, &source)?;
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let candidate: toml::Value =
+            toml::from_str(compiled.candidate().ok_or("no native candidate")?)?;
+        assert!(candidate["sites"][0]["routes"][0]["access"].is_table());
+        assert!(
+            compiled
+                .report
+                .rules
+                .iter()
+                .any(|r| r.code == "S_ACCESS_SUBSET")
+        );
+        for rule in compiled
+            .report
+            .rules
+            .iter()
+            .filter(|r| r.code == "S_ACCESS_SUBSET")
+        {
+            assert_eq!(rule.generated, ["sites[0].routes[0].access"]);
+            assert!(rule.retained_scopes.is_empty());
+        }
+    }
+    let inherited =
+        nginx("deny 127.0.0.3;").replacen("http {", "http { allow 127.0.0.2; deny all;", 1);
+    let compiled = compile(&scratch, SourceKind::Nginx, &inherited)?;
+    assert!(compiled.report.compatible, "{compiled:?}");
+    let candidate: toml::Value =
+        toml::from_str(compiled.candidate().ok_or("no inherited candidate")?)?;
+    assert_eq!(
+        candidate["sites"][0]["routes"][0]["access"]["deny"].as_array(),
+        Some(&vec![toml::Value::String("127.0.0.3/32".into())])
+    );
+    assert!(
+        candidate["sites"][0]["routes"][0]["access"]
+            .get("allow")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn unqualified_authorization_contexts_and_policies_cannot_generate_native_sites() -> Result {
+    let scratch = common::Scratch::new()?;
+    for source in [
+        apache("<Location />\nRequire ip 127.0.0.2\n</Location>"),
+        apache("<Location />\nAuthMerging And\nRequire ip 127.0.0.2\n</Location>"),
+        apache("<Location /private>\nAuthMerging Off\nRequire all denied\n</Location>"),
+        apache(
+            "<Location />\nAuthMerging Off\nRequire ip 127.0.0.2\nRequire all granted\n</Location>",
+        ),
+        apache("<Location />\nAuthMerging Off\nRequire host trusted.test\n</Location>"),
+        apache("<Location />\nAuthMerging Off\nRequire ip 127.0\n</Location>"),
+        apache("<Location />\nAuthMerging Off\nRequire ip ::ffff:127.0.0.2\n</Location>"),
+        apache(
+            "<Location />\nAuthMerging Off\n<RequireAny>\nRequire all granted\n</RequireAny>\n</Location>",
+        ),
+        apache(
+            "<Location />\nAuthMerging Off\nRequire all granted\n</Location>\n<Location />\nAuthMerging Off\nRequire all denied\n</Location>",
+        ),
+    ] {
+        let compiled = compile(&scratch, SourceKind::Apache, &source)?;
+        assert!(!compiled.report.candidate_ready, "{compiled:?}");
+    }
+    for extra in [
+        "allow unix:;",
+        "satisfy any;",
+        "auth_basic fixture;",
+        "allow ::ffff:127.0.0.2;",
+        "allow trusted.test;",
+        "satisfy all; satisfy all;",
+    ] {
+        let compiled = compile(&scratch, SourceKind::Nginx, &nginx(extra))?;
+        assert!(!compiled.report.candidate_ready, "{compiled:?}");
+    }
+    let compiled = compile(
+        &scratch,
+        SourceKind::Nginx,
+        &nginx(&"deny 127.0.0.2;".repeat(257)),
+    )?;
+    assert!(!compiled.report.candidate_ready);
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_ACCESS_BUDGET")
+    );
+    Ok(())
+}
+
+#[test]
 fn explicit_fallback_retains_application_rules_without_claiming_translation() -> Result {
     let scratch = common::Scratch::new()?;
     let text = apache(
@@ -657,6 +767,7 @@ fn export_is_private_create_new_and_outside_the_source_namespace() -> Result {
 
 #[test]
 fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -> Result {
+    let _launch = common::process_lock();
     let scratch = common::Scratch::new()?;
     let cert = scratch.path().join("cert.pem");
     let key = scratch.path().join("key.pem");
@@ -751,6 +862,7 @@ fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -
 
 #[test]
 fn cli_exports_only_explicit_dry_runs_and_rejects_overwrite_and_missing_contract() -> Result {
+    let _launch = common::process_lock();
     let scratch = common::Scratch::new()?;
     let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;
     let profile = deployment(

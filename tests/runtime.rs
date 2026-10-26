@@ -27,7 +27,8 @@ impl Server {
     }
     fn new_bind(tls: bool, limits: &str, bind: &str) -> Result<Self> {
         let scratch = common::Scratch::new()?;
-        let reserved = common::reserve_listener(bind)?;
+        let launch = common::process_lock();
+        let reserved = common::reserve_listener(bind, &launch)?;
         let address = reserved.local_addr()?;
         let root = scratch.path().join("public");
         fs::create_dir(&root)?;
@@ -132,6 +133,7 @@ location = "https://two.test/landing"
             .stdout(Stdio::null())
             .stderr(logging)
             .spawn()?;
+        drop(launch);
         let mut server = Self {
             child,
             scratch,

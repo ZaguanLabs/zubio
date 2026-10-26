@@ -235,6 +235,7 @@ impl Server {
         handler: &str,
         tls: bool,
     ) -> Result<Self> {
+        let launch = common::process_lock();
         let script = scratch.write(
             "app/index.php",
             "private script source; never a static response",
@@ -277,7 +278,7 @@ impl Server {
                 scratch.path().join("tls.key")
             );
         }
-        let reserved = common::reserve_listener("127.0.0.1:0")?;
+        let reserved = common::reserve_listener("127.0.0.1:0", &launch)?;
         let address = reserved.local_addr()?;
         let config = scratch.write(
             "zubio.toml",
@@ -345,6 +346,7 @@ root = {root:?}
             .stdout(Stdio::null())
             .stderr(Stdio::from(logging))
             .spawn()?;
+        drop(launch);
         let mut server = Self {
             child,
             config,
@@ -355,7 +357,7 @@ root = {root:?}
         loop {
             if let Some(status) = server.child.try_wait()? {
                 return Err(format!(
-                    "FPM fixture startup failed {status}: {}",
+                    "FPM fixture startup failed {status}, frontend={address}: {}",
                     std::fs::read_to_string(&server.log)?
                 )
                 .into());
@@ -415,6 +417,7 @@ impl RealFpm {
         let binary = std::env::var_os("ZUBIO_TEST_FPM")
             .ok_or("set ZUBIO_TEST_FPM to an inspected PHP-FPM executable")?;
         let binary = PathBuf::from(binary).canonicalize()?;
+        let launch = common::process_lock();
         let mut reserved = None;
         let (listen, endpoint) = if unix {
             let path = scratch.path().join("real-fpm.sock");
@@ -423,7 +426,7 @@ impl RealFpm {
                 format!("transport = \"unix\"\npath = {path:?}"),
             )
         } else {
-            let listener = common::reserve_listener("127.0.0.1:0")?;
+            let listener = common::reserve_listener("127.0.0.1:0", &launch)?;
             let address = listener.local_addr()?.to_string();
             reserved = Some(listener);
             (
@@ -492,6 +495,7 @@ php_admin_value[post_max_size] = 2M
             endpoint,
             stopped: false,
         };
+        drop(launch);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = process.child.try_wait()? {
@@ -499,7 +503,8 @@ php_admin_value[post_max_size] = 2M
                 return Err(format!("isolated FPM startup failed {status}; private fixture log retained until cleanup").into());
             }
             let ready = if unix {
-                std::fs::metadata(scratch.path().join("real-fpm.sock")).is_ok()
+                std::os::unix::net::UnixStream::connect(scratch.path().join("real-fpm.sock"))
+                    .is_ok()
             } else {
                 std::net::TcpStream::connect_timeout(&listen.parse()?, Duration::from_millis(50))
                     .is_ok()

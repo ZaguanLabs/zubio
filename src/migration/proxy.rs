@@ -1,3 +1,5 @@
+mod access;
+
 use super::{Fallback, Issue};
 use crate::{
     config::{self, Endpoint},
@@ -22,6 +24,8 @@ pub(super) struct Plan {
     original: bool,
     fallback: bool,
     pool: config::Pool,
+    access: config::Access,
+    pub access_rules: BTreeSet<usize>,
 }
 
 fn args(source: &Report, id: usize) -> &[String] {
@@ -57,6 +61,13 @@ pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str,
             Disposition::Supported,
             "S_INCLUDE",
             "literal include expansion retains occurrence order and caller scope",
+        );
+    }
+    if access::supports(source, r) {
+        return (
+            Disposition::Supported,
+            "S_ACCESS_SUBSET",
+            "literal source address policy; effective context, inheritance, ordered decisions and native network budgets are checked before output",
         );
     }
     let a = args(source, r.id);
@@ -458,6 +469,7 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
             "explicit public origin scheme must match source TLS policy",
         ));
     }
+    let (access, access_rules) = access::plan(source, scope, ids, &levels)?;
     Ok(Plan {
         scope,
         cohort,
@@ -469,6 +481,8 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
         original,
         fallback: false,
         pool: closed_pool(),
+        access,
+        access_rules,
     })
 }
 
@@ -653,6 +667,8 @@ fn fallback_inner(
         original: true,
         fallback: true,
         pool: contract.pool,
+        access: config::Access::default(),
+        access_rules: BTreeSet::new(),
     })
 }
 
@@ -842,7 +858,35 @@ pub(super) fn emit(
                     .ok_or_else(|| io::Error::other("key path must be UTF-8"))?)?
             ));
         }
-        text.push_str(&format!("[[sites.routes]]\nprefix = \"/\"\n[sites.routes.handler]\nkind = \"{}\"\nupstream = \"source_{}\"\nwebsocket = false\n", if plan.fallback {"apache_fallback"} else {"proxy"}, plan.scope));
+        text.push_str("[[sites.routes]]\nprefix = \"/\"\n");
+        if !plan.access_rules.is_empty()
+            || plan.access.allow.is_some()
+            || !plan.access.deny.is_empty()
+        {
+            text.push_str("[sites.routes.access]\n");
+            for (key, nets) in [
+                ("allow", plan.access.allow.as_ref()),
+                ("deny", Some(&plan.access.deny)),
+            ] {
+                if let Some(nets) = nets {
+                    let nets = nets
+                        .iter()
+                        .map(|n| q(&n.to_string()))
+                        .collect::<io::Result<Vec<_>>>()?
+                        .join(", ");
+                    text.push_str(&format!("{key} = [{nets}]\n"));
+                }
+            }
+        }
+        text.push_str(&format!(
+            "[sites.routes.handler]\nkind = \"{}\"\nupstream = \"source_{}\"\nwebsocket = false\n",
+            if plan.fallback {
+                "apache_fallback"
+            } else {
+                "proxy"
+            },
+            plan.scope
+        ));
         if !plan.fallback {
             text.push_str(&format!(
                 "request_target = \"{}\"\n",

@@ -394,6 +394,7 @@ impl Server {
         progress: u32,
         shutdown: u32,
     ) -> Result<Self> {
+        let launch = common::process_lock();
         let mut tls_config = String::new();
         if tls {
             let status = Command::new("openssl")
@@ -428,7 +429,7 @@ impl Server {
                 scratch.path().join("tls.key")
             );
         }
-        let reservation = common::reserve_listener("127.0.0.1:0")?;
+        let reservation = common::reserve_listener("127.0.0.1:0", &launch)?;
         let address = reservation.local_addr()?;
         let config = scratch.write(
             "zubio.toml",
@@ -476,6 +477,7 @@ websocket = true
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&startup_log)?)
             .spawn()?;
+        drop(launch);
         let mut server = Self {
             child,
             config,
@@ -733,15 +735,18 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
         // Keep the stopped TCP endpoint reserved without listening. Concurrent
         // fixtures must not receive this port from the ephemeral allocator
         // while this test expects refusal and then binds it for the restart.
-        let reservation = match toml::from_str::<zubio::config::Endpoint>(&backend.endpoint)? {
-            zubio::config::Endpoint::Tcp { address } => {
-                let socket =
-                    socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-                socket.set_reuse_address(true)?;
-                socket.bind(&address.into())?;
-                Some(socket)
+        let reservation = {
+            let _launch = common::process_lock();
+            match toml::from_str::<zubio::config::Endpoint>(&backend.endpoint)? {
+                zubio::config::Endpoint::Tcp { address } => {
+                    let socket =
+                        socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+                    socket.set_reuse_address(true)?;
+                    socket.bind(&address.into())?;
+                    Some(socket)
+                }
+                zubio::config::Endpoint::Unix { .. } => None,
             }
-            zubio::config::Endpoint::Unix { .. } => None,
         };
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
@@ -771,8 +776,11 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
             status["pools"][0]["connect_attempts"], 2,
             "unix={unix}: {status}"
         );
-        drop(reservation);
-        let replacement = Backend::restart(&backend.endpoint)?;
+        let replacement = {
+            let _launch = common::process_lock();
+            drop(reservation);
+            Backend::restart(&backend.endpoint)?
+        };
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         assert_eq!(replacement.accepted.load(Ordering::Relaxed), 1);
         assert_eq!(

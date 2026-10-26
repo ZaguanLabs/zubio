@@ -4,18 +4,37 @@ use std::{
     fs, io,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 static LISTENER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static PROCESS_LOCK: Mutex<()> = Mutex::new(());
+
+/// Test-only: a sibling between fork and exec can retain CLOEXEC descriptors.
+/// Take this before reserving subprocess ports and for every other subprocess
+/// launch in that integration binary. Release after spawn's exec handshake.
+#[allow(dead_code)]
+pub struct ProcessLock {
+    _guard: MutexGuard<'static, ()>,
+}
+
+#[allow(dead_code)]
+pub fn process_lock() -> ProcessLock {
+    ProcessLock {
+        _guard: PROCESS_LOCK.lock().unwrap_or_else(|p| p.into_inner()),
+    }
+}
 
 /// A subprocess cannot inherit these test reservations through its config API.
 /// Keep the close/rebind handoff outside Linux's automatic ephemeral allocator,
 /// which also services concurrent fixture backends and outgoing connections.
 #[allow(dead_code)] // Shared by subprocess fixtures; parser-only suites do not bind.
-pub fn reserve_listener(bind: &str) -> io::Result<TcpListener> {
+pub fn reserve_listener(bind: &str, _launch: &ProcessLock) -> io::Result<TcpListener> {
     let mut address: SocketAddr = bind
         .parse()
         .map_err(|_| io::Error::other("invalid fixture bind"))?;

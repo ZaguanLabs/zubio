@@ -7,8 +7,9 @@ WebSockets. `run`, private
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
 an initial snapshot-bound fixed-root HTTP proxy converter is available for both
-source formats, plus explicit whole-site Apache fallback. The remaining
-conversion/application corpus stays open.
+source formats, including the documented literal address-policy subset, plus
+explicit whole-site Apache fallback. The remaining conversion/application corpus
+stays open.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:

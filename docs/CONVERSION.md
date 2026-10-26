@@ -1,11 +1,12 @@
-# Initial native conversion
+# Native proxy and address-policy conversion
 
 `migrate --dry-run` compiles the documented fixed-root HTTP proxy subset of both
-source formats, or an explicitly selected whole-site Apache fallback, into staging
-configuration. It does not activate it or approve a
-production migration. Static/PHP/CIDR/header/redirect conversion, `.htaccess`
-analysis and the full real-site corpus are still required M5 work. Unknown
-behavior never becomes a fallback automatically.
+source formats, including the literal address-policy subset below, or an
+explicitly selected whole-site Apache fallback, into staging configuration. It
+does not activate it or approve a production migration. Static/PHP/header/redirect
+conversion, broader access policy, `.htaccess` analysis and the full real-site
+corpus remain required M5 work. Unknown behavior never becomes a fallback
+automatically.
 
 ## Bind explicit deployment choices to the snapshot
 
@@ -122,9 +123,9 @@ WebSocket capability. Native WebSocket routes require explicit opt-in; enabling
 source upgrades is not part of this initial converter subset. Connection
 limits/timeouts remain native profile values pending deployment budgets. Any
 other directive/context/argument gets a located blocking finding, including
-Directory/Files/Location policy, AllowOverride, DocumentRoot/root, auth modules,
-ProxyPassReverse, source-specific headers, URI exclusions, source retry options
-or FastCGI. A full-root proxy mapping introduces no native filesystem handler;
+Directory/Files policy, Location policy outside the subset below, AllowOverride,
+DocumentRoot/root, other auth providers/modules, ProxyPassReverse, source-specific
+headers, URI exclusions, source retry options or FastCGI. A full-root proxy mapping introduces no native filesystem handler;
 this does not waive future `.htaccess` analysis for file/PHP migration.
 
 Apache canonical path mode quotes the once-decoded path using RFC 3986 path
@@ -135,6 +136,42 @@ safety/routing checks. These forms are explicit native `request_target` choices;
 neither converts a socket path into an HTTP authority. Outgoing targets must fit
 the configured request-target limit after rendering. The ordinary manual-config
 default remains `normalized`.
+
+## Literal source address policies
+
+The fixed-root native proxy shape can additionally carry these policies:
+
+- Apache: one site-local literal `<Location />`, explicit `AuthMerging Off` and
+  exactly one `Require all granted`, `Require all denied` or `Require ip` with
+  full literal IP/CIDR arguments. Multiple IP arguments are alternatives. Global,
+  overlapping/matched/method-limited sections, merged providers, DNS/partial IP/
+  dotted masks/expressions, Directory/Files and `.htaccess` remain blockers.
+- nginx: literal `allow`/`deny` IP/CIDR/`all` arrays through the known HTTP/server/
+  root-location levels. A child array replaces its whole inherited array, keeping
+  first-match order and default-allow behavior for unmatched peers when other
+  auth is absent. Optional `satisfy all` is checked; other auth, `satisfy any`,
+  Unix-peer rules and unknown identity transformations remain blocked.
+
+This is address authorization, not authentication. Source Real-IP/trusted-proxy
+changes are not guessed. Native guards use observed normalized socket peers and
+ignore supplied forwarding headers for authorization. Explicit mapped-IPv6
+network literals are not accepted. Actual frontend/module/proxy-chain behavior
+still requires qualification.
+
+nginx ordered rules are compiled into exact disjoint decisions before comparing
+exact native allow-only, deny-only and mixed representations. Limits are 256
+effective source rules, 1024 intermediate ranges per family and 256 emitted
+networks combined across families; Apache permits at most 256 IP/network
+arguments. Failure of the supported exact strategies to fit within those bounds
+blocks output rather than weakening the policy. This is not a global CIDR
+minimization promise. Host bits are canonicalized. Generated route access tables and
+`sites[i].routes[0].access` pointers remain present for explicitly unrestricted
+source policies too. `S_ACCESS_SUBSET` recognition is still subject to effective
+scope/inheritance/budget checks.
+
+See [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md) for the algorithm, source
+references, denial-page boundary and qualification evidence. This does not waive
+filesystem/authentication policy or establish real-site equivalence.
 
 ## Explicit whole-site Apache fallback
 

@@ -563,3 +563,54 @@ still need qualification. Actual Nextcloud/CoreX/custom-PHP/static-site suites,
 remaining native conversion/effective policy and M0/M6 inventory/budget/renewal/
 release/cutover gates stay open. No production workload, service or configuration
 was changed. The full MVP remains incomplete.
+
+
+## Checkpoint 15 — literal source-address conversion and reliable fixture startup
+
+- Convert the documented Apache/nginx literal address-policy subset for native
+  fixed-root proxies. Apache requires one explicit root Location, AuthMerging
+  Off and one all-granted/all-denied/IP provider. nginx preserves first-match
+  order and whole-array inheritance across both address families. Unsupported
+  authentication, merging, context and peer-identity changes remain blockers.
+- Compile ordered decisions into exact native allow/deny networks. Compare
+  allow-only, deny-only and mixed representations, using finite rule, segment
+  and combined output budgets. Never weaken or truncate a policy to fit; this
+  bounded strategy does not promise globally minimal CIDR output. Generated
+  provenance points to real access tables, including unrestricted policies.
+- Compare compilation with an independent first-match oracle over overlapping,
+  boundary and varied IPv4/IPv6 inputs. Controlled Apache/nginx tests cover 13
+  scenarios over both HTTP backend transports: 26 source/candidate pairs and 86
+  paired peer cases (172 requests). Denials must admit no backend connection;
+  allowed body bytes match and spoofed forwarding headers cannot select a peer.
+  Generic denial pages are an explicit frontend-policy difference. The strict
+  verifier continues to report body differences rather than ignore them.
+- Fix the remaining fixture startup race with a conventional test-only process
+  lock. It covers port reservation through subprocess startup, including other
+  subprocess launches in that integration-test process. Close-on-exec does not
+  prevent a sibling from retaining a reservation before exec. Port selection
+  outside the dynamic range remains useful but was insufficient alone. Release
+  the lock before request workloads; product connections remain concurrent.
+  FPM Unix readiness now requires an actual connection, matching TCP readiness.
+  Five additional parallel FPM-suite runs passed after these changes. Keep
+  startup diagnostics; external port collisions remain visible failures.
+- Remove the extra diagnostic example. No tracing/fault-injection tool is part
+  of the project or required to build/test it. Product bind errors now identify
+  frontend versus private-control failures without printing configured endpoints.
+
+The final full run executes all **145 tests**, including four reviewed external
+runtime tests; default execution is **141 plus four explicit ignores**. Formatting,
+ownership safety/negative control (ten roots), strict all-target Clippy, offline
+release build and audit/deny advisory/source/license checks pass locally. The
+unchanged graph contains 170 packages. The refreshed RustSec database contains
+1355 advisories at `115e418ee9a2ff542fee41db641128fa84483383`. Remote CI remains
+unverified. See [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md),
+[CONVERSION.md](CONVERSION.md) and [ADR_PROCESS_FIXTURES.md](ADR_PROCESS_FIXTURES.md)
+for the supported boundaries and evidence.
+
+This extends native conversion; it does not complete M5 or the MVP. Actual
+Nextcloud/CoreX/custom-PHP/static-site qualification, CoreX persistence and
+three-way benchmarks, remaining native conversion and M0/M6 inventory, budgets,
+renewal, release and cutover gates remain open. The source fixtures use isolated
+Apache 2.4.68/nginx 1.30.4 binaries, not deployed application/module combinations.
+No production workload, service or configuration was changed. No upstream
+implementation, comment, sample or test was copied or translated.

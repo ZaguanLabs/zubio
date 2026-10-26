@@ -93,3 +93,11 @@ bounds candidate search. It covers Zubio, real FPM and source Apache/nginx child
 listeners, including IPv6. Direct in-process backend listeners retain their
 original bound descriptors. No sysctl is changed, no product startup retry is
 added, and explicit external bind collisions remain visible. [Kernel port allocation documentation](https://docs.kernel.org/networking/ip-sysctl.html#ip-variables).
+
+The port helper alone did not eliminate later EADDRINUSE failures. Concurrent
+subprocess launches can inherit a reservation until exec completes, so fixture
+launch coordination now protects that descriptor handoff. This updates the
+earlier allocation-only explanation. The synchronization contract is in
+[ADR_PROCESS_FIXTURES.md](ADR_PROCESS_FIXTURES.md). Startup errors
+also identify frontend versus private-control bind failure using bounded listener
+identifiers and OS error text, without emitting configured endpoints.
