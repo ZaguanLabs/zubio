@@ -428,6 +428,10 @@ async fn real_php_fpm_forms_uploads_sessions_redirects_and_failures() -> Result 
             false,
         )?;
         let script = scratch.write("app/index.php", include_str!("fixtures/fpm.php"))?;
+        let configuration = server.raw(b"GET /index.php?case=configuration HTTP/1.1\r\nHost: php.test\r\nConnection: close\r\n\r\n").await?;
+        let configuration = json_response(&configuration)?;
+        assert_eq!(configuration["sapi"], "fpm-fcgi");
+        assert_eq!(configuration["fix_pathinfo"], 0);
         let response = server.raw(b"GET /index.php/path?case=inspect&original=%25 HTTP/1.1\r\nHost: php.test\r\nProxy: http://untrusted.invalid\r\nAuthorization: Bearer explicit-fixture\r\nX-Forwarded-For: 10.0.0.4\r\nConnection: close\r\n\r\n").await?;
         let value = json_response(&response)?;
         assert_eq!(value["script"], "/index.php");

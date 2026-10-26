@@ -1277,3 +1277,69 @@ This advances M0/M3 controlled target evidence. Representative production
 configuration/mix, endpoint/service-user/socket association, sustained streaming/
 restart/backpressure, accepted budgets and remaining application/conversion/
 renewal/service/rollback/notice/independent-review/cutover gates stay open.
+
+## Checkpoint 28 — disposable Nextcloud and target PHP evidence
+
+Read-only target inventory distinguishes running PHP-FPM 8.2.35/8.3.36 services,
+four pool files and socket ACL metadata. Named-user ACLs mean root ownership/
+0660 alone does not establish access failure. Existing native effective-access
+preflight is already appropriate; no permission workaround or production change
+is needed. Actual application-vhost-to-pool association remains open.
+
+Authenticate the official Nextcloud 34.0.2 archive with its publisher signature
+in a private pinned keyring; hash-check the identical archive on fidelity.
+Its version-file hash matches the previously observed installed code. Original
+bounded extraction preserves the vendor's 118 internal license symlinks while
+rejecting escaping/special/hardlink members and existing configuration. Four
+network-free archive tests cover these boundaries.
+
+Create a fresh offline SQLite instance with generated user/password, private
+configuration/data/session/upload directories and the target's installed PHP
+8.3.36. Use original private Apache configuration and the unchanged optimized
+checkpoint-25 Zubio executable. All actors run unprivileged/nice 10 using only
+owned loopback listeners/new sockets. The password enters the CLI shim via stdin,
+not OS arguments; no production data/configuration/credentials are copied.
+
+The final controlled run passes **88 cases**: 44 baseline and 44 candidate.
+Both Nextcloud paths share the same Apache/FPM application backend; only the
+candidate adds Zubio's whole-site fallback before Apache. Checked TLS 1.3/HTTP1
+covers status, HTTPS redirects, login GET/CSP/cookie presence, DAV discovery,
+protected paths, unauthenticated rejection, authenticated disposable DAV writes,
+dot/config/key/backup filenames, exact 2 MiB binary transfer, range and conditional
+reads. A separate native FastCGI hostname verifies forms, PATH_INFO, authorization,
+httpoxy protection, sessions and unknown-length multipart bytes. See
+[NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md) and its
+[88-row case export](NEXTCLOUD_FIXTURE_RESULTS.csv) for exact inputs and limits.
+
+Fixture development exposes Apache's conventional PATH_TRANSLATED handling
+requiring a different FPM profile from the native adapter's fixed script mapping.
+Separate Apache `cgi.fix_pathinfo=1` and native `cgi.fix_pathinfo=0` pools pass
+without weakening the PHP-extension guard. Correct an older real-test typo
+(`cgi.fix_path_info`) and assert the effective zero value from the running PHP
+script. The application's Nextcloud paths both retain the Apache profile.
+
+Archive all attempts privately, including configuration/context/compatibility
+failures during fixture development. The successful report is identified in the
+fallback document. All **114 payload files/315,197 bytes** match recorded sizes,
+hashes and private modes. Final native counters show 44 completed requests,
+zero active requests/spool reservations/queue waits/connect failures, 39 complete
+Apache responses (one connect/38 reuses) and five native FPM responses. A fresh
+SSH check finds zero owned children and removes the entire owned namespace after
+evidence verification. Production services/listeners/pools/permissions remain
+unchanged; no syscall tracing or kernel fault injection is used.
+
+The corrected fixture passes **175 Rust tests with all nine external-runtime
+tests enabled**, ten owned crate-root/unsafe compiler-negative-control checks,
+strict Clippy, formatting and the optimized build. All **13 Python tests** pass.
+The refreshed audit checks 170 packages against 1,378 advisories at RustSec
+revision `3279c99911354c400e1d41e47c7d60e39258b147`, with no findings/warnings;
+dependency license/ban/source checks pass. Cargo graph/features and the optimized
+executable remain unchanged. Remote CI remains unverified; all owned Rust still
+forbids unsafe code.
+
+This advances M0/M3/M4 evidence without completing their deployment gates.
+HTTP2 application checks, form login/logout/CSRF/cookie semantics, resumable
+uploads/sync clients, alias/identity and broader DAV assertions, lifecycle/
+backpressure, actual deployed apps/configuration and the real custom PHP site
+remain open, together with budgets, static/Next.js migration, renewal, systemd,
+rollback, notices, independent review and separately authorized cutover.

@@ -326,6 +326,13 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 
 **Done when:** TCP and Unix transports pass the same proxy/pooling/streaming/upgrade suite; CoreX passes its applicable Unix/restart cases with persistence behavior recorded and the three-way comparison captured; the selected app and Nextcloud fallback pass their suites; spoofed metadata and dead/slow backends cannot bypass identity or resource controls.
 
+Current partial evidence: checkpoint 28 passes an isolated Nextcloud 34.0.2 /
+PHP-FPM 8.3.36 HTTP/1.1 corpus on fidelity, including authenticated DAV writes,
+2 MiB exact binary transfer, discovery and protected paths. See
+[NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md) and its 88-case export. Form
+login/CSRF, HTTP/2 application behavior, resumable/sync clients, lifecycle/pressure
+and actual deployment configuration remain open; this does not complete M3.
+
 ### M4 — Implement PHP-FPM safely
 
 **Depends on:** M2; M3's shared stream/admission behavior where reused.

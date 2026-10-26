@@ -97,7 +97,9 @@ artifact and locate its Go checkout. The matching executable passes an isolated
 TCP/Unix fixture; live TCP/Unix persistence and temporary loopback Zubio TLS
 comparisons pass. The build records `vcs.modified = true`, so its revision alone
 is not complete source identity. Public API/backend association, two other socket
-paths, the full application corpus and three-way benchmark remain open. See
+paths and the full application corpus remain open. Controlled three-way
+benchmarks now pass locally and on fidelity; see
+[the target cohort](COREX_TARGET_BENCHMARK.md). See
 [COREX_QUALIFICATION.md](COREX_QUALIFICATION.md) for evidence, exact scope and
 completed temporary-process cleanup.
 
@@ -119,6 +121,19 @@ Nextcloud: verify the active version/build, public path, DAV/client/upload requi
 Apache fallback endpoint, trusted domains/proxies and public HTTPS detection.
 Custom PHP: establish whether FPM exists or the site currently uses mod_php,
 then record pool/version/socket/permissions and approved entry points.
+
+A later read-only PHP inventory finds two running FPM services (8.2.35 and
+8.3.36), four readable pool files and no pool-file read errors. Both observed
+production sockets have mode 0660/root ownership with named-user ACLs: mode bits
+alone cannot decide effective access. Native preflight already uses effective
+access checks without dialing. No permission changes are needed or authorized
+by this observation. Active vhost-to-pool association remains unproved.
+
+An isolated **Nextcloud 34.0.2/PHP 8.3.36** instance now passes 88 baseline/
+candidate functional cases on fidelity, with matching observed version-file
+hash and fresh generated data/configuration. This is separate from the deployed
+application and does not establish its enabled apps, live routing or PHP pool.
+See [the qualification scope](NEXTCLOUD_FALLBACK.md).
 
 Host evidence: architecture/kernel/CPU/RAM, open-file budgets, runtime/spool
 directories and capacity, service user/groups, ports, certificate renewal and

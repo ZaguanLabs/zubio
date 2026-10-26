@@ -7,6 +7,14 @@ setcookie('fixture_one', '1', ['path' => '/', 'httponly' => true]);
 setcookie('fixture_two', '2', ['path' => '/', 'secure' => true]);
 
 $case = $_GET['case'] ?? 'inspect';
+if ($case === 'configuration') {
+    echo json_encode([
+        'version' => PHP_VERSION,
+        'sapi' => PHP_SAPI,
+        'fix_pathinfo' => (int)ini_get('cgi.fix_pathinfo'),
+    ], JSON_THROW_ON_ERROR);
+    exit;
+}
 if ($case === 'metadata') {
     $metadata = [];
     foreach (['DOCUMENT_ROOT', 'DOCUMENT_URI', 'SCRIPT_FILENAME', 'SCRIPT_NAME',

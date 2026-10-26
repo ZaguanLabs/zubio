@@ -116,10 +116,21 @@ cargo test --locked --offline --test fpm real_php_fpm -- --ignored
 
 The default test command explicitly ignores this external-runtime test. It is
 separate evidence only when the command above runs successfully; remote CI has
-not demonstrated that gate. `fidelity`'s observed PHP-FPM version is 8.2.35,
-not this isolated 8.4.26 build. Actual pool ownership/namespace, deployed scripts,
+not demonstrated that gate. `fidelity` has observed PHP-FPM 8.2.35 and 8.3.36
+services, separate from this isolated 8.4.26 build. Actual pool ownership/namespace, deployed scripts,
 sessions, upload requirements, resource budgets and an application corpus remain
 required M4 qualification. Do not replace that gate with this fixture's success.
+
+Checkpoint 28 corrects the real fixture's misspelled `cgi.fix_path_info` setting
+to PHP's effective **`cgi.fix_pathinfo`** and asserts the value is zero from the
+running script. The full 175-test suite, including all nine external-runtime
+tests, passes after this correction. A separate disposable target comparison
+runs the native adapter on installed FPM 8.3.36 with the same verified zero value;
+forms, PATH_INFO, sessions, authorization and chunked multipart bytes pass.
+Its Apache baseline deliberately uses a separate `cgi.fix_pathinfo=1` pool for
+Apache's conventional PATH_TRANSLATED processing. Neither profile relaxes
+`security.limit_extensions=.php`. Nextcloud uses the Apache pool on both sides,
+never native PHP hosting; see [the exact scope](NEXTCLOUD_FALLBACK.md#disposable-target-qualification--checkpoint-28).
 
 ## Conversion and additional metadata
 
