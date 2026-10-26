@@ -164,6 +164,13 @@ whole-crate audits. Upstream sources are
 [Base64 API](https://docs.rs/base64/0.22.1/base64/) and
 [Zeroizing API](https://docs.rs/zeroize/1.9.1/zeroize/struct.Zeroizing.html).
 
+The [FastCGI integration decision](ADR_FASTCGI.md) records the exact inspected
+`fastcgi-client 0.12.0` archive/revision and why its complete-write-before-read
+API does not satisfy duplex requirements. It was not built or added to the graph.
+The initial bounded wire primitives use existing Tokio/Bytes safe APIs; no new
+dependency, HTTP/TLS parser, scheduler, FFI shim or copied implementation is added.
+Full FPM integration and its application/security gates remain pending.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

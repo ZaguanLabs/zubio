@@ -5,6 +5,7 @@
 pub mod config;
 pub mod diagnostic;
 pub mod discovery;
+pub mod fastcgi;
 mod routing;
 pub mod server;
 mod source;

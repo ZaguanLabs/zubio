@@ -1,0 +1,65 @@
+# FastCGI integration decision
+
+**Status:** implementation decision, 26 October 2026; real FPM/application
+qualification remains required before migration.
+
+Review the registry archive of `fastcgi-client 0.12.0`, Apache-2.0, owned by
+jmjoy, released 29 July 2026. Its archive SHA-256 is
+`85cfd059ff098f3113ea6193a2de26bfbc7c8d9b1f9e52ee0926c9331ee9dbc5`;
+the embedded VCS revision is `266aaf040d28a6611e505eaa1252858b01a628c5`.
+No build scripts were executed and the crate is not added to Zubio's graph.
+
+Its public response-stream API waits for the complete request write before
+reading output. That cannot provide Zubio's required simultaneous upload/response
+draining. The inspected response path also lacks the strict record version/ID
+and END_REQUEST-length checks required at this boundary. Reusing it would require
+changes beyond a transport adapter. This is a targeted suitability review, not
+an independent security audit. Evidence:
+[versioned client source](https://github.com/jmjoy/fastcgi-client-rs/blob/266aaf040d28a6611e505eaa1252858b01a628c5/src/client.rs),
+[response source](https://github.com/jmjoy/fastcgi-client-rs/blob/266aaf040d28a6611e505eaa1252858b01a628c5/src/response.rs),
+[record source](https://github.com/jmjoy/fastcgi-client-rs/blob/266aaf040d28a6611e505eaa1252858b01a628c5/src/meta.rs).
+
+Use the plan's bounded safe-Rust FastCGI adapter option: responder role, one
+request per connection, no multiplexing, keep-alive or retries. Reuse the reviewed
+Tokio transports/admission and maintained header types/parser. This is a FastCGI
+integration state machine; HTTP, TLS and runtime implementations remain upstream.
+Implement independently from protocol contracts; do not copy or translate the
+inspected server or client implementations.
+
+The [FastCGI specification](https://fastcgi-archives.github.io/FastCGI_Specification.html)
+defines partial records, bounded lengths/padding, PARAMS/STDIN termination,
+concurrent STDOUT/STDERR, request identity and explicit END_REQUEST status.
+An empty STDOUT alone is not successful completion. A valid END_REQUEST may
+terminate output without a preceding empty STDOUT: PHP 8.2's
+[fcgi_flush](https://github.com/php/php-src/blob/PHP-8.2/main/fastcgi.c)
+writes final output followed directly by END_REQUEST. Preserve that interoperability
+while requiring the complete validated END_REQUEST body. Ignore reserved bytes;
+never interpret them as uninitialized application data or require a copied value.
+
+Required tests include fragmented records/CGI headers, malformed versions/IDs/
+lengths/padding/statuses, stdout-end without END_REQUEST, duplex upload pressure,
+HTTP_PROXY prevention and environment-name collisions, HEAD/bodyless framing,
+bounded private unknown-length spooling, cancellation/quota release, and real
+FPM forms/uploads/sessions. Neither a fake responder nor a clean advisory scan
+substitutes for the actual site's FPM suite.
+
+The initial `fastcgi` wire module now provides counted request writing and
+incremental output events. Parameters are capped at 128 pairs/64 KiB, validated
+as unique uppercase environment names, exclude HTTP_PROXY/NUL and must contain
+CONTENT_LENGTH matching the counted input. Record payloads are split into bounded
+chunks. Reader output exposes only stderr byte counts; cumulative stderr has a
+finite cap. Reserved bytes/padding are ignored, while versions, IDs, record kinds,
+stream transitions and complete terminal lengths/status values are checked.
+Nonzero application and protocol statuses remain explicit events; the future
+handler must interpret them before claiming success. Failed or cancelled partial
+operations permanently poison their reader/writer so they cannot resume midway
+through a record.
+
+Nine independent wire tests exercise these rules, including simultaneous upload
+and response pressure through a 64-byte in-memory stream. The server still
+**refuses FastCGI route activation**. Remaining integration work is bounded CGI
+header parsing, trusted parameter construction/explicit authorization policy,
+script/PATH_INFO dispatch, TCP/Unix admission, unknown-length private spooling,
+terminal-status/body validation and fake/real FPM application tests. There is no
+local PHP-FPM binary/container runtime available in the inspected PATH; read-only
+fidelity version evidence does not qualify this implementation.

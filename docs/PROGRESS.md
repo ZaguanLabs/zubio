@@ -199,6 +199,37 @@ persistence and restart evidence, three-way benchmarks, the inventoried applicat
 suite and Nextcloud disposable-data/fallback qualification remain mandatory;
 M0/M2 and M4–M6 gates remain open. No production service/configuration changes.
 
+## Checkpoint 7 — bounded FastCGI wire layer and client decision
+
+- The [FastCGI decision](ADR_FASTCGI.md) records a checksum-verified client review
+  and its unsuitable upload-before-response API. No client dependency was added.
+- Independent safe-Rust responder primitives write one counted request, bounded
+  unique environment parameters and explicit stream terminators. HTTP_PROXY,
+  NUL, duplicate names, excessive parameters and mismatched CONTENT_LENGTH fail
+  before BEGIN_REQUEST. Failed/cancelled input cannot resume or emit a successful
+  terminator.
+- Incremental output validates versions/IDs/types, lengths/padding, legal stream
+  transitions and complete END_REQUEST status. Chunks/stderr are bounded, and raw
+  stderr is discarded. Empty stdout is not completion. Valid END_REQUEST can
+  implicitly finish output, preserving the inspected PHP-FPM behavior.
+- Nine tests cover fragmented/large records, reserved bytes, length-prefix
+  boundaries, malformed terminal records, truncation, input counts, cumulative
+  stderr limits, progress/cancellation and opposing duplex pressure through a
+  64-byte stream. Terminal application/protocol statuses remain explicit; the
+  upcoming handler must interpret them rather than equating EOF with success.
+
+All **76 tests**, formatting, ownership safety/negative control, strict Clippy,
+offline release build and dependency checks pass locally. No graph changes;
+remote CI remains unverified.
+
+This is the M4 wire layer, **not an operational FPM handler or M4 completion**.
+Runtime activation remains blocked. CGI headers/trusted environment and script
+policy, bounded unknown-length private spooling, shared TCP/Unix admission,
+response/terminal validation and fake/real FPM suites are next. Local PATH has no
+PHP-FPM/PHP/container runtime; isolated real FPM validation must be arranged
+without modifying production. Actual CoreX/Nextcloud, M0/M2 and M5/M6 gates
+remain open. No production service/configuration changes.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready
