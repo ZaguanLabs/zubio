@@ -10,6 +10,7 @@ fn options(scratch: &Scratch, source: &str, kind: SourceKind) -> Options {
         kind,
         source: scratch.path().join(source),
         root: Some(scratch.path().into()),
+        snapshot_root: None,
         server_root: if kind == SourceKind::Apache {
             Some(scratch.path().into())
         } else {
@@ -17,6 +18,388 @@ fn options(scratch: &Scratch, source: &str, kind: SourceKind) -> Options {
         },
         budgets: Budgets::default(),
     }
+}
+
+fn snapshot(scratch: &Scratch, source: &str, kind: SourceKind) -> Options {
+    let mut options = options(scratch, source, kind);
+    options.root = None;
+    options.snapshot_root = Some(scratch.path().into());
+    options.server_root = None;
+    options
+}
+
+#[test]
+fn include_globs_require_explicit_dots_and_block_unmodeled_escape_classes()
+-> Result<(), Box<dyn std::error::Error>> {
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        let s = Scratch::new()?;
+        let directive = if kind == SourceKind::Apache {
+            "Include"
+        } else {
+            "include"
+        };
+        let end = if kind == SourceKind::Apache {
+            "\n"
+        } else {
+            ";\n"
+        };
+        s.write("source.conf", &format!("{directive} /opt/*.conf{end}"))?;
+        s.write(
+            "opt/visible.conf",
+            if kind == SourceKind::Apache {
+                "Require all denied\n"
+            } else {
+                "deny all;\n"
+            },
+        )?;
+        s.write("opt/.hidden.conf", "HiddenDirective private-value\n")?;
+        let report = discovery::inspect(snapshot(&s, "source.conf", kind))?;
+        assert_eq!(report.files.len(), 2);
+        assert!(
+            !report
+                .files
+                .iter()
+                .any(|f| f.path.ends_with("/.hidden.conf"))
+        );
+        s.write("source.conf", &format!("{directive} /opt/.*.conf{end}"))?;
+        let report = discovery::inspect(snapshot(&s, "source.conf", kind))?;
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|f| f.path.ends_with("/.hidden.conf"))
+        );
+        for pattern in ["\\*.conf", "[[:alpha:]]*.conf"] {
+            s.write("source.conf", &format!("{directive} /opt/{pattern}{end}"))?;
+            let report = discovery::inspect(snapshot(&s, "source.conf", kind))?;
+            assert_eq!(report.files.len(), 1);
+            assert!(report.rules.iter().any(|r| r.code == "E_INCLUDE_PATTERN"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn apache_legacy_section_annotations_are_reviewed_and_commented_includes_are_not_read()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    s.write("httpd.conf", "# continued note \\\nInclude forbidden.conf\n<FilesMatch \"private\\.cfg$\"> # old annotation\nRequire all denied\n</FilesMatch>\n")?;
+    s.write("forbidden.conf", "PrivateDirective credential\n")?;
+    let report = discovery::inspect(options(&s, "httpd.conf", SourceKind::Apache))?;
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.files.len(), 1);
+    assert!(report.rules.iter().any(|r| r.directive == "FilesMatch"
+        && r.code == "R_APACHE_SECTION_SUFFIX"
+        && r.disposition == Disposition::ReviewRequired));
+    assert!(
+        report
+            .rules
+            .iter()
+            .any(|r| r.directive == "Require" && r.parent.is_some())
+    );
+    assert!(!report.rules.iter().any(|r| r.directive == "Include"));
+    assert!(!report.deployable);
+    Ok(())
+}
+
+#[test]
+fn apache_snapshot_keeps_original_absolute_and_server_root_include_semantics()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    let text = "ServerRoot /etc/httpd\nInclude conf.d/site.conf\nInclude /opt/shared.conf\n";
+    let main = s.write("etc/httpd/conf/httpd.conf", text)?;
+    s.write(
+        "etc/httpd/conf.d/site.conf",
+        "<VirtualHost *:80>\nServerName app.test\n</VirtualHost>\n",
+    )?;
+    s.write("opt/shared.conf", "Require all denied\n")?;
+    let report = discovery::inspect(snapshot(
+        &s,
+        "etc/httpd/conf/httpd.conf",
+        SourceKind::Apache,
+    ))?;
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.report_version, 2);
+    assert_eq!(report.snapshot_root.as_deref(), s.path().to_str());
+    assert_eq!(
+        report
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "/etc/httpd/conf/httpd.conf",
+            "/etc/httpd/conf.d/site.conf",
+            "/opt/shared.conf"
+        ]
+    );
+    assert!(
+        report
+            .rules
+            .iter()
+            .filter(|r| r.directive == "Include")
+            .all(|r| r.disposition == Disposition::Supported)
+    );
+    let name = report
+        .rules
+        .iter()
+        .find(|r| r.directive == "ServerName")
+        .ok_or("missing name")?;
+    assert_eq!(name.location.file, "/etc/httpd/conf.d/site.conf");
+    assert_eq!(name.include_chain[0].file, "/etc/httpd/conf/httpd.conf");
+    assert_eq!(
+        name.parent,
+        report
+            .rules
+            .iter()
+            .find(|r| r.directive == "VirtualHost")
+            .map(|r| r.id)
+    );
+    assert!(report.files.iter().all(|f| {
+        f.snapshot_path
+            .as_ref()
+            .is_some_and(|path| std::path::Path::new(path).starts_with(s.path()))
+    }));
+    assert_eq!(std::fs::read_to_string(main)?, text);
+    Ok(())
+}
+
+#[test]
+fn nginx_snapshot_uses_original_configuration_prefix_for_nested_includes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    s.write(
+        "etc/nginx/nginx.conf",
+        "http { include /etc/nginx/sites/*.conf; }",
+    )?;
+    s.write(
+        "etc/nginx/sites/site.conf",
+        "server { include common.conf; }",
+    )?;
+    s.write("etc/nginx/common.conf", "deny all;")?;
+    let report = discovery::inspect(snapshot(&s, "etc/nginx/nginx.conf", SourceKind::Nginx))?;
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.files.len(), 3);
+    let deny = report
+        .rules
+        .iter()
+        .find(|r| r.directive == "deny")
+        .ok_or("missing deny")?;
+    assert_eq!(deny.location.file, "/etc/nginx/common.conf");
+    assert_eq!(
+        deny.include_chain
+            .iter()
+            .map(|l| l.file.as_str())
+            .collect::<Vec<_>>(),
+        ["/etc/nginx/nginx.conf", "/etc/nginx/sites/site.conf"]
+    );
+    assert_eq!(
+        deny.parent,
+        report
+            .rules
+            .iter()
+            .find(|r| r.directive == "server")
+            .map(|r| r.id)
+    );
+    Ok(())
+}
+
+#[test]
+fn absolute_snapshot_references_never_fall_back_to_real_host_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    let outside = Scratch::new()?;
+    let host = outside.write("host.conf", "HostOnlyDirective hidden-credential\n")?;
+    s.write(
+        "etc/httpd/httpd.conf",
+        &format!("Include {}\n", host.display()),
+    )?;
+    let report = discovery::inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert_eq!(report.files.len(), 1);
+    assert!(report.rules.iter().any(|r| r.code == "E_INCLUDE_MISSING"));
+    assert!(!format!("{report:?}").contains("hidden-credential"));
+    let mirrored = host
+        .strip_prefix("/")?
+        .to_str()
+        .ok_or("non-UTF8 fixture path")?;
+    s.write(mirrored, "Require all denied\n")?;
+    let report = discovery::inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert_eq!(report.files.len(), 2);
+    assert!(report.rules.iter().any(|r| r.directive == "Require"));
+    assert!(
+        !report
+            .rules
+            .iter()
+            .any(|r| r.directive == "HostOnlyDirective")
+    );
+    assert_eq!(
+        std::fs::read_to_string(host)?,
+        "HostOnlyDirective hidden-credential\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_symlink_escapes_are_blocked_for_files_and_glob_directories()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    let outside = Scratch::new()?;
+    let secret = outside.write("secret.conf", "SecretDirective private-value\n")?;
+    s.write(
+        "etc/nginx/nginx.conf",
+        "include /etc/nginx/escape.conf; include /etc/nginx/escape-dir/*.conf;",
+    )?;
+    std::os::unix::fs::symlink(secret, s.path().join("etc/nginx/escape.conf"))?;
+    std::os::unix::fs::symlink(outside.path(), s.path().join("etc/nginx/escape-dir"))?;
+    let report = discovery::inspect(snapshot(&s, "etc/nginx/nginx.conf", SourceKind::Nginx))?;
+    assert_eq!(report.files.len(), 1);
+    assert!(report.rules.iter().all(|r| r.code == "E_INCLUDE_ESCAPE"));
+    assert!(!serde_json::to_string(&report)?.contains("private-value"));
+    Ok(())
+}
+
+#[test]
+fn include_aliases_keep_logical_sort_order_and_canonical_cycle_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    s.write("etc/httpd/httpd.conf", "Include /etc/httpd/sites/*.conf\n")?;
+    let z = s.write("storage/z.conf", "Require all denied\n")?;
+    let a = s.write("storage/a.conf", "Deny from all\n")?;
+    std::fs::create_dir_all(s.path().join("etc/httpd/sites"))?;
+    std::os::unix::fs::symlink(&z, s.path().join("etc/httpd/sites/a.conf"))?;
+    std::os::unix::fs::symlink(a, s.path().join("etc/httpd/sites/b.conf"))?;
+    let report = discovery::inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert_eq!(
+        report
+            .rules
+            .iter()
+            .map(|r| r.directive.as_str())
+            .collect::<Vec<_>>(),
+        ["Include", "Require", "Deny"]
+    );
+    assert_eq!(report.rules[1].location.file, "/etc/httpd/sites/a.conf");
+    assert_eq!(
+        report
+            .files
+            .iter()
+            .find(|f| f.path == "/etc/httpd/sites/a.conf")
+            .ok_or("missing alias")?
+            .resolved_path,
+        z.display().to_string()
+    );
+    std::fs::write(z, "Include /etc/httpd/sites/a.conf\n")?;
+    let report = discovery::inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_INCLUDE_CYCLE")
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_includes_keep_distinct_sibling_scope_ids_and_redact_captured_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    s.write("etc/httpd/httpd.conf", "<VirtualHost 127.0.0.1:80>\nInclude /etc/httpd/common.conf\n</VirtualHost>\n<VirtualHost 127.0.0.2:80>\nInclude /etc/httpd/common.conf\n</VirtualHost>\n")?;
+    s.write(
+        "etc/httpd/common.conf",
+        "Header set Authorization sibling-private-token\n",
+    )?;
+    let report = discovery::inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    let scopes: Vec<_> = report
+        .rules
+        .iter()
+        .filter(|r| r.block)
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(scopes.len(), 2);
+    let headers: Vec<_> = report
+        .rules
+        .iter()
+        .filter(|r| r.directive == "Header")
+        .collect();
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers[0].parent, Some(scopes[0]));
+    assert_eq!(headers[1].parent, Some(scopes[1]));
+    assert_ne!(headers[0].id, headers[1].id);
+    assert!(!serde_json::to_string(&report)?.contains("sibling-private-token"));
+    assert!(!format!("{report:?}").contains("sibling-private-token"));
+    assert!(!serde_json::to_string(&report)?.contains("captured"));
+    Ok(())
+}
+
+#[test]
+fn nginx_entrypoint_symlink_retains_its_configuration_prefix()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    let target = s.write("storage/actual.conf", "include common.conf;")?;
+    s.write("entry/common.conf", "deny all;")?;
+    std::os::unix::fs::symlink(target, s.path().join("entry/nginx.conf"))?;
+    let report = discovery::inspect(snapshot(&s, "entry/nginx.conf", SourceKind::Nginx))?;
+    assert!(report.diagnostics.is_empty());
+    assert!(
+        report
+            .rules
+            .iter()
+            .any(|r| r.directive == "deny" && r.location.file == "/entry/common.conf")
+    );
+    assert_eq!(report.rules[0].location.file, "/entry/nginx.conf");
+    std::os::unix::fs::symlink(s.path().join("entry"), s.path().join("alias"))?;
+    let report = discovery::inspect(snapshot(&s, "alias/nginx.conf", SourceKind::Nginx))?;
+    assert_eq!(report.rules[0].location.file, "/alias/nginx.conf");
+    assert!(
+        report
+            .rules
+            .iter()
+            .any(|r| r.directive == "deny" && r.location.file == "/alias/common.conf")
+    );
+    Ok(())
+}
+
+#[test]
+fn physical_snapshot_root_characters_are_not_source_glob_patterns()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    s.write(
+        "physical[1]/etc/nginx/nginx.conf",
+        "include /opt/site.conf;",
+    )?;
+    s.write("physical[1]/opt/site.conf", "deny all;")?;
+    let mut opts = snapshot(&s, "physical[1]/etc/nginx/nginx.conf", SourceKind::Nginx);
+    opts.snapshot_root = Some(s.path().join("physical[1]"));
+    let report = discovery::inspect(opts)?;
+    assert_eq!(report.files.len(), 2);
+    assert!(report.rules.iter().any(|r| r.directive == "deny"));
+    Ok(())
+}
+
+#[test]
+fn snapshot_controls_reject_conflicts_and_keep_budgets_and_empty_diagnostics()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = Scratch::new()?;
+    s.write("etc/httpd/httpd.conf", "")?;
+    let report = discovery::inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert_eq!(report.diagnostics[0].location.file, "/etc/httpd/httpd.conf");
+    let mut conflict = snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache);
+    conflict.root = Some(s.path().into());
+    assert_eq!(
+        discovery::inspect(conflict)
+            .err()
+            .ok_or("expected conflict")?
+            .kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    s.write("etc/httpd/httpd.conf", "Include /opt/*.conf\n")?;
+    s.write("opt/a.conf", "Require all denied\n")?;
+    s.write("opt/b.conf", "Require all denied\n")?;
+    let mut limited = snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache);
+    limited.budgets.files = 2;
+    let report = discovery::inspect(limited)?;
+    assert_eq!(report.files.len(), 2);
+    assert!(report.rules.iter().any(|r| r.code == "E_DISCOVERY_LIMIT"));
+    Ok(())
 }
 
 #[test]

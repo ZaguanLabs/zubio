@@ -278,6 +278,44 @@ upload corpus and resource budgets remain required. M0/M2, actual CoreX/Nextclou
 M3, safe conversion M5 and release/cutover M6 gates remain open. No production
 services were changed and no server/client source or fixtures were copied.
 
+## Checkpoint 9 — source namespaces, occurrence scopes and syntax fidelity
+
+- Add explicit snapshot-root mapping for original absolute Apache/nginx include
+  operands and Apache ServerRoot, retaining original bytes and refusing local
+  host fallback. Logical aliases retain include order and nginx entrypoint
+  prefix; canonical identities enforce containment/cycle checks. Physical
+  snapshot directory glob characters are never source patterns.
+- Report version 2 records parent/block occurrence IDs, logical/physical/resolved
+  paths and content hashes. Repeated includes inherit each caller's distinct
+  scope. Private captured arguments prepare effective-policy analysis; JSON and
+  Debug output omit values, with regression checks for credentials.
+- Independently implement version-sensitive quoting, escapes, continued comments
+  and variable recognition after reference-source review. Regex end anchors
+  are not Apache variables. Legacy annotated section endings remain explicit
+  blocking review findings. Glob matching requires explicit leading dots;
+  unmodeled escaped/locale-sensitive patterns block instead of changing dialect.
+- Twelve additional discovery/CLI cases and five parser unit tests cover these
+  boundaries. The protected real-snapshot rescan reads 136 files and 2324 rule
+  occurrences with zero syntax diagnostics; all 137 captured hashes remain
+  unchanged. Its 123 VirtualHost occurrences are not an effective site inventory.
+  Conditional/variable/unsupported behavior still blocks deployment; exact
+  redacted counts and the private evidence index are in [INVENTORY.md](INVENTORY.md).
+- Document the namespace/report contract and remaining conversion gates in
+  [MIGRATION.md](MIGRATION.md). No native converter, fallback generator or
+  behavioral verifier is claimed by this checkpoint.
+
+The default suite passes **105 tests**, with the external-FPM test explicitly
+ignored. Running with the reviewed private PHP-FPM 8.4.26 runtime executes all
+**106 tests**. Formatting, ownership safety/negative control (eight roots),
+strict Clippy, offline release build and dependency checks pass locally. No
+dependency changes; graph remains 170 packages. Remote CI remains unverified.
+
+This is prerequisite M5 work. Effective source inheritance/defaults, all relevant
+`.htaccess`, deterministic native/fallback output and behavioral comparison
+remain open, alongside the recorded M0/M2–M4 live qualification and M6 gates.
+No production services changed and no reference implementation or fixture was
+copied.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

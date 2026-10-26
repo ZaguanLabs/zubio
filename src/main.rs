@@ -61,6 +61,9 @@ enum Command {
         /// Explicit containment root for included files (default: source parent).
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Read original absolute paths beneath this physical snapshot directory.
+        #[arg(long, conflicts_with = "root")]
+        snapshot_root: Option<PathBuf>,
         /// Actual Apache ServerRoot for relative includes when not declared literally.
         #[arg(long)]
         server_root: Option<PathBuf>,
@@ -167,6 +170,7 @@ fn execute(command: Command) -> io::Result<u8> {
             server,
             source,
             root,
+            snapshot_root,
             server_root,
             inspect: _,
             report,
@@ -186,6 +190,7 @@ fn execute(command: Command) -> io::Result<u8> {
                 },
                 source,
                 root,
+                snapshot_root,
                 server_root,
                 budgets: Budgets::default(),
             })?;

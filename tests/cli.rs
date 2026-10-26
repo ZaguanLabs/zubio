@@ -52,6 +52,43 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
 }
 
 #[test]
+fn snapshot_cli_maps_absolute_sources_and_rejects_a_second_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = common::Scratch::new()?;
+    let source = scratch.write("etc/nginx/nginx.conf", "include /etc/nginx/site.conf;\n")?;
+    scratch.write("etc/nginx/site.conf", "http { server { deny all; } }\n")?;
+    let output = cli()
+        .args(["migrate", "nginx", "--inspect", "--json", "--source"])
+        .arg(&source)
+        .arg("--snapshot-root")
+        .arg(scratch.path())
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["report_version"], 2);
+    assert_eq!(report["deployable"], false);
+    assert_eq!(report["files"].as_array().ok_or("missing files")?.len(), 2);
+    assert_eq!(report["files"][0]["path"], "/etc/nginx/nginx.conf");
+    assert!(
+        report["rules"]
+            .as_array()
+            .ok_or("missing rules")?
+            .iter()
+            .any(|r| r["directive"] == "deny" && r["parent"].is_number())
+    );
+    let conflict = cli()
+        .args(["migrate", "nginx", "--inspect", "--source"])
+        .arg(source)
+        .arg("--snapshot-root")
+        .arg(scratch.path())
+        .arg("--root")
+        .arg(scratch.path())
+        .output()?;
+    assert_eq!(conflict.status.code(), Some(2));
+    Ok(())
+}
+
+#[test]
 fn migration_requires_inspect_and_never_overwrites_reports_or_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let scratch = common::Scratch::new()?;
@@ -127,6 +164,7 @@ fn nonregular_configuration_inputs_do_not_block_on_fifos() -> Result<(), Box<dyn
             kind: zubio::discovery::SourceKind::Nginx,
             source: fifo,
             root: Some(scratch.path().into()),
+            snapshot_root: None,
             server_root: None,
             budgets: zubio::discovery::Budgets::default(),
         })

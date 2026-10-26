@@ -1,5 +1,6 @@
 //! Read-only, source-aware discovery. No conversion or equivalence is claimed.
 
+mod paths;
 mod syntax;
 
 use std::{
@@ -52,6 +53,9 @@ pub enum Intent {
 #[derive(Debug, Serialize)]
 pub struct Rule {
     pub id: usize,
+    /// Owning block occurrence; include expansion keeps the caller's scope.
+    pub parent: Option<usize>,
+    pub block: bool,
     pub directive: String,
     pub context: Vec<String>,
     pub intent: Intent,
@@ -65,6 +69,9 @@ pub struct Rule {
 #[derive(Debug, Serialize)]
 pub struct SourceFile {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_path: Option<String>,
+    pub resolved_path: String,
     pub bytes: usize,
     pub sha256: String,
 }
@@ -78,6 +85,27 @@ pub struct Report {
     pub rules: Vec<Rule>,
     pub diagnostics: Vec<Diagnostic>,
     pub limitations: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_root: Option<String>,
+    #[serde(skip)]
+    pub(crate) captured: Vec<Captured>,
+}
+
+/// Argument values remain process-local; Debug and serialized reports redact them.
+pub(crate) struct Captured {
+    pub id: usize,
+    pub arguments: Vec<String>,
+    pub block: bool,
+}
+impl std::fmt::Debug for Captured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Captured")
+            .field("id", &self.id)
+            .field("argument_count", &self.arguments.len())
+            .field("arguments", &"redacted")
+            .field("block", &self.block)
+            .finish()
+    }
 }
 
 /// Fixed discovery budgets; deliberately separate from HTTP serving limits.
@@ -110,6 +138,9 @@ pub struct Options {
     pub source: PathBuf,
     /// Explicit containment boundary for includes. Defaults to the source parent.
     pub root: Option<PathBuf>,
+    /// Physical snapshot containing the original absolute namespace below `/`.
+    /// Mutually exclusive with `root`; ServerRoot values stay logical paths.
+    pub snapshot_root: Option<PathBuf>,
     /// Apache's actual ServerRoot, when not established by a literal directive.
     pub server_root: Option<PathBuf>,
     pub budgets: Budgets,
@@ -118,19 +149,61 @@ pub struct Options {
 /// Inspect supplied files only. Never invoke a server, shell, module or directive.
 /// An unavailable initial source/root is an I/O error; nested failures are blocking findings.
 pub fn inspect(options: Options) -> io::Result<Report> {
-    let source = options.source.canonicalize()?;
-    let root = options
-        .root
-        .as_deref()
-        .unwrap_or_else(|| source.parent().unwrap_or(Path::new("/")))
-        .canonicalize()?;
+    if options.root.is_some() && options.snapshot_root.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "root and snapshot-root are mutually exclusive",
+        ));
+    }
+    // Preserve supplied aliases for source provenance and nginx's initial prefix.
+    let absolute = |path: &Path| -> io::Result<PathBuf> {
+        if path.is_absolute() {
+            Ok(path.into())
+        } else {
+            Ok(std::env::current_dir()?.join(path))
+        }
+    };
+    let input = absolute(&options.source)?;
+    if input.file_name().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "source needs a filename",
+        ));
+    }
+    let declared_root = options
+        .snapshot_root
+        .as_ref()
+        .or(options.root.as_ref())
+        .map(|path| absolute(path))
+        .transpose()?
+        .unwrap_or_else(|| input.parent().unwrap_or(Path::new("/")).to_path_buf());
+    let root = declared_root.canonicalize()?;
+    let relative = input
+        .strip_prefix(&declared_root)
+        .or_else(|_| input.strip_prefix(&root))
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source must be contained in the discovery root",
+            )
+        })?;
+    let source = root.join(relative);
     if !root.is_dir() || !source.starts_with(&root) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "source must be contained in the discovery root",
         ));
     }
-    let server_root = options.server_root.map(|p| p.canonicalize()).transpose()?;
+    let namespace = paths::Namespace {
+        root: root.clone(),
+        snapshot: options.snapshot_root.is_some(),
+    };
+    let source_identity = namespace.identity(&source)?;
+    let server_root = options
+        .server_root
+        .as_ref()
+        .map(|p| namespace.absolute(p)?.canonicalize())
+        .transpose()?;
     if server_root
         .as_ref()
         .is_some_and(|p| !p.is_dir() || !p.starts_with(&root))
@@ -141,12 +214,16 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         ));
     }
     let reader = ReadRoot::new(&root)?;
-    let relative = source.strip_prefix(&root).map_err(io::Error::other)?;
+    let relative = source_identity
+        .strip_prefix(&root)
+        .map_err(io::Error::other)?;
     let bytes = reader.read(relative, options.budgets.file_bytes)?;
     let config_prefix = source.parent().unwrap_or(Path::new("/")).to_path_buf();
+    let entry_logical = namespace.logical(&source);
     let mut discovery = Discovery {
         kind: options.kind,
         root,
+        namespace,
         config_prefix,
         reader,
         server_root,
@@ -155,9 +232,10 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         reads: 0,
         scanned_entries: 0,
         active: BTreeSet::new(),
+        identities: BTreeMap::new(),
         files: BTreeMap::new(),
         report: Report {
-            report_version: 1,
+            report_version: 2,
             source_kind: options.kind,
             deployable: false,
             files: vec![],
@@ -169,15 +247,22 @@ pub fn inspect(options: Options) -> io::Result<Report> {
                 "module/define/variable evaluation and effective inheritance require external evidence",
                 "document roots and .htaccess have not been walked; native migration remains blocked",
             ],
+            snapshot_root: None,
+            captured: vec![],
         },
     };
-    discovery.visit(source, bytes, &[], &[]);
+    discovery.report.snapshot_root = if discovery.namespace.snapshot {
+        Some(discovery.root.display().to_string())
+    } else {
+        None
+    };
+    discovery.visit(source, bytes, &[], &[], None);
     discovery.report.files = discovery.files.into_values().collect();
     if discovery.report.rules.is_empty() && discovery.report.diagnostics.is_empty() {
         discovery.report.diagnostics.push(Diagnostic::new(
             "E_EMPTY_SOURCE",
             "no source directives were discovered",
-            &options.source,
+            &entry_logical,
             "",
             0..0,
         ));
@@ -188,6 +273,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
 struct Discovery {
     kind: SourceKind,
     root: PathBuf,
+    namespace: paths::Namespace,
     config_prefix: PathBuf,
     reader: ReadRoot,
     server_root: Option<PathBuf>,
@@ -196,12 +282,20 @@ struct Discovery {
     reads: usize,
     scanned_entries: usize,
     active: BTreeSet<PathBuf>,
+    identities: BTreeMap<PathBuf, String>,
     files: BTreeMap<PathBuf, SourceFile>,
     report: Report,
 }
 
 impl Discovery {
-    fn visit(&mut self, path: PathBuf, bytes: Vec<u8>, context: &[String], chain: &[Location]) {
+    fn visit(
+        &mut self,
+        path: PathBuf,
+        bytes: Vec<u8>,
+        context: &[String],
+        chain: &[Location],
+        parent: Option<usize>,
+    ) {
         if self.reads >= self.budgets.files
             || chain.len() > self.budgets.include_depth
             || self.total_bytes.saturating_add(bytes.len() as u64) > self.budgets.total_bytes
@@ -215,7 +309,20 @@ impl Discovery {
             );
             return;
         }
-        if !self.active.insert(path.clone()) {
+        let identity = match self.namespace.identity(&path) {
+            Ok(identity) => identity,
+            Err(_) => {
+                self.problem(
+                    "E_INCLUDE_ESCAPE",
+                    "source escapes the discovery boundary",
+                    &path,
+                    "",
+                    0..0,
+                );
+                return;
+            }
+        };
+        if !self.active.insert(identity.clone()) {
             self.problem("E_INCLUDE_CYCLE", "include cycle detected", &path, "", 0..0);
             return;
         }
@@ -225,7 +332,11 @@ impl Discovery {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        if self.files.get(&path).is_some_and(|f| f.sha256 != digest) {
+        if self
+            .identities
+            .get(&identity)
+            .is_some_and(|previous| *previous != digest)
+        {
             self.problem(
                 "E_SOURCE_CHANGED",
                 "source changed during discovery",
@@ -234,17 +345,24 @@ impl Discovery {
                 0..0,
             );
         }
+        self.identities.insert(identity.clone(), digest.clone());
         self.files.insert(
             path.clone(),
             SourceFile {
-                path: path.display().to_string(),
+                path: self.namespace.logical(&path).display().to_string(),
+                snapshot_path: if self.namespace.snapshot {
+                    Some(path.display().to_string())
+                } else {
+                    None
+                },
+                resolved_path: identity.display().to_string(),
                 bytes: bytes.len(),
                 sha256: digest,
             },
         );
         match String::from_utf8(bytes) {
             Ok(text) => match syntax::parse(&text, self.kind) {
-                Ok(nodes) => self.walk(&path, &text, &nodes, context, chain),
+                Ok(nodes) => self.walk(&path, &text, &nodes, context, chain, parent),
                 Err(e) => self.problem("E_SOURCE_SYNTAX", e.message, &path, &text, e.span),
             },
             Err(_) => self.problem(
@@ -255,7 +373,7 @@ impl Discovery {
                 0..0,
             ),
         }
-        self.active.remove(&path);
+        self.active.remove(&identity);
     }
 
     fn walk(
@@ -265,6 +383,7 @@ impl Discovery {
         nodes: &[Node],
         context: &[String],
         chain: &[Location],
+        parent: Option<usize>,
     ) {
         for node in nodes {
             if self.report.rules.len() >= self.budgets.rules || context.len() >= syntax::MAX_DEPTH {
@@ -288,10 +407,13 @@ impl Discovery {
                     "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
                 ) || matches!(classify(s, self.kind, true), Intent::Unknown)
             });
-            let variable = node
-                .arguments
-                .iter()
-                .any(|a| a.contains('$') || a.contains("%{"));
+            let variable = node.arguments.iter().any(|value| match self.kind {
+                SourceKind::Apache => value.contains("${") || value.contains("%{"),
+                SourceKind::Nginx => value.as_bytes().windows(2).any(|pair| {
+                    pair[0] == b'$'
+                        && (pair[1].is_ascii_alphanumeric() || matches!(pair[1], b'_' | b'{'))
+                }),
+            });
             let include = matches!(intent, Intent::Include);
             let (disposition, code, reason) = if conditional {
                 (
@@ -326,6 +448,12 @@ impl Discovery {
                     "I_INCLUDE",
                     "literal include discovery; this does not imply effective behavior is translated",
                 )
+            } else if node.section_suffix {
+                (
+                    Disposition::ReviewRequired,
+                    "R_APACHE_SECTION_SUFFIX",
+                    "trailing section annotation is a legacy syntax case, not general inline-comment support; conversion remains blocked",
+                )
             } else {
                 (
                     Disposition::ReviewRequired,
@@ -336,14 +464,21 @@ impl Discovery {
             let index = self.report.rules.len();
             self.report.rules.push(Rule {
                 id: index + 1,
+                parent,
+                block: node.block,
                 directive: node.name.clone(),
                 context: context.to_vec(),
                 intent,
                 disposition,
                 code,
                 reason,
-                location: Location::new(path, text, node.span.clone()),
+                location: self.location(path, text, node.span.clone()),
                 include_chain: chain.to_vec(),
+            });
+            self.report.captured.push(Captured {
+                id: index + 1,
+                arguments: node.arguments.clone(),
+                block: node.block,
             });
             if self.kind == SourceKind::Apache && name == "serverroot" && !conditional && !variable
             {
@@ -355,7 +490,7 @@ impl Discovery {
                     );
                 } else if node.arguments.len() == 1 {
                     let candidate = Path::new(&node.arguments[0]);
-                    match candidate.canonicalize() {
+                    match self.namespace.absolute(candidate).and_then(|candidate| candidate.canonicalize()) {
                         Ok(p) if candidate.is_absolute() && p.is_dir() && p.starts_with(&self.root) => self.server_root = Some(p),
                         _ => self.block_rule(index, "E_SERVER_ROOT", "literal ServerRoot must be an existing absolute directory within discovery root"),
                     }
@@ -376,7 +511,7 @@ impl Discovery {
                     );
                 } else {
                     let mut next_chain = chain.to_vec();
-                    next_chain.push(Location::new(path, text, node.span.clone()));
+                    next_chain.push(self.location(path, text, node.span.clone()));
                     let optional = name == "includeoptional"
                         || self.kind == SourceKind::Nginx && contains_glob(&node.arguments[0]);
                     let before = self.report.diagnostics.len();
@@ -398,14 +533,17 @@ impl Discovery {
                                     );
                                     break;
                                 }
-                                let result = included
-                                    .strip_prefix(&self.root)
-                                    .map_err(io::Error::other)
-                                    .and_then(|relative| {
-                                        self.reader.read(relative, self.budgets.file_bytes)
+                                let result =
+                                    self.namespace.identity(&included).and_then(|canonical| {
+                                        canonical
+                                            .strip_prefix(&self.root)
+                                            .map_err(io::Error::other)
+                                            .and_then(|relative| {
+                                                self.reader.read(relative, self.budgets.file_bytes)
+                                            })
                                     });
                                 match result {
-                                Ok(bytes) => self.visit(included, bytes, context, &next_chain),
+                                Ok(bytes) => self.visit(included, bytes, context, &next_chain, parent),
                                 Err(_) => self.block_rule(index, "E_INCLUDE_READ", "included file is unreadable, nonregular or exceeds the byte budget"),
                             }
                             }
@@ -424,7 +562,7 @@ impl Discovery {
             if node.block {
                 let mut nested = context.to_vec();
                 nested.push(name);
-                self.walk(path, text, &node.children, &nested, chain);
+                self.walk(path, text, &node.children, &nested, chain, Some(index + 1));
             }
         }
     }
@@ -434,14 +572,30 @@ impl Discovery {
         value: &str,
     ) -> Result<Vec<PathBuf>, (&'static str, &'static str)> {
         let input = Path::new(value);
-        if value.is_empty() || value.contains("**") || value.as_bytes().contains(&0) {
+        if input.is_absolute() {
+            self.namespace.absolute(input).map_err(|_| {
+                (
+                    "E_INCLUDE_PATH",
+                    "include path has invalid absolute components",
+                )
+            })?;
+        }
+        if value.is_empty()
+            || value.contains("**")
+            || value.as_bytes().contains(&0)
+            || value.split('/').any(|part| matches!(part, "." | ".."))
+        {
             return Err((
                 "E_INCLUDE_PATH",
                 "empty, recursive-glob or invalid include path is unsupported",
             ));
         }
         let base = if input.is_absolute() {
-            Path::new("/")
+            if self.namespace.snapshot {
+                self.root.as_path()
+            } else {
+                Path::new("/")
+            }
         } else if self.kind == SourceKind::Apache {
             self.server_root.as_deref().ok_or((
                 "E_SERVER_ROOT_REQUIRED",
@@ -466,6 +620,16 @@ impl Discovery {
                     };
                     let mut next = BTreeSet::new();
                     if contains_glob(part) {
+                        if part.contains('\\')
+                            || part.contains("[:")
+                            || part.contains("[.")
+                            || part.contains("[=")
+                        {
+                            return Err((
+                                "E_INCLUDE_PATTERN",
+                                "escaped or locale-sensitive glob components require explicit source-server support",
+                            ));
+                        }
                         let pattern = glob::Pattern::new(part)
                             .map_err(|_| ("E_INCLUDE_PATTERN", "invalid include glob pattern"))?;
                         for parent in &paths {
@@ -500,8 +664,15 @@ impl Discovery {
                                 let entry = entry.map_err(|_| {
                                     ("E_INCLUDE_READ", "cannot read include directory entry")
                                 })?;
-                                if pattern.matches_path(Path::new(&entry.file_name())) {
-                                    next.insert(entry.path());
+                                if pattern.matches_path_with(
+                                    Path::new(&entry.file_name()),
+                                    glob::MatchOptions {
+                                        case_sensitive: true,
+                                        require_literal_separator: true,
+                                        require_literal_leading_dot: true,
+                                    },
+                                ) {
+                                    next.insert(parent.join(entry.file_name()));
                                 }
                             }
                         }
@@ -515,7 +686,7 @@ impl Discovery {
         let mut result = Vec::new();
         for path in paths {
             match path.canonicalize() {
-                Ok(path) if path.starts_with(&self.root) => result.push(path),
+                Ok(canonical) if canonical.starts_with(&self.root) => result.push(path),
                 Ok(_) => {
                     return Err((
                         "E_INCLUDE_ESCAPE",
@@ -529,6 +700,10 @@ impl Discovery {
         result.sort();
         result.dedup();
         Ok(result)
+    }
+
+    fn location(&self, path: &Path, text: &str, span: std::ops::Range<usize>) -> Location {
+        Location::new(&self.namespace.logical(path), text, span)
     }
 
     fn block_rule(&mut self, index: usize, code: &'static str, reason: &'static str) {
@@ -549,9 +724,13 @@ impl Discovery {
     ) {
         // Bound diagnostics too: stopping discovery must not grow another unbounded queue.
         if self.report.diagnostics.len() < 128 {
-            self.report
-                .diagnostics
-                .push(Diagnostic::new(code, message, path, text, span));
+            self.report.diagnostics.push(Diagnostic::new(
+                code,
+                message,
+                &self.namespace.logical(path),
+                text,
+                span,
+            ));
         }
     }
 }

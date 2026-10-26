@@ -13,6 +13,7 @@ pub(super) struct Node {
     pub span: Range<usize>,
     pub children: Vec<Node>,
     pub block: bool,
+    pub section_suffix: bool,
 }
 
 #[derive(Debug)]
@@ -30,6 +31,7 @@ enum Kind {
     End,
     Left,
     Right,
+    SectionSuffix,
 }
 
 #[derive(Debug)]
@@ -46,11 +48,13 @@ pub(super) fn parse(text: &str, format: SourceKind) -> Result<Vec<Node>, SyntaxE
         span: 0..0,
         children: vec![],
         block: true,
+        section_suffix: false,
     }];
     let mut statement: Vec<&Token> = Vec::new();
     for token in &tokens {
         match (&token.kind, format) {
-            (Kind::Word(_), _) | (Kind::Left | Kind::Right, SourceKind::Apache) => {
+            (Kind::Word(_), _)
+            | (Kind::Left | Kind::Right | Kind::SectionSuffix, SourceKind::Apache) => {
                 statement.push(token)
             }
             (Kind::Newline, SourceKind::Apache) | (Kind::End, SourceKind::Nginx) => {
@@ -60,15 +64,17 @@ pub(super) fn parse(text: &str, format: SourceKind) -> Result<Vec<Node>, SyntaxE
                 if format == SourceKind::Apache
                     && matches!(statement.first().map(|t| &t.kind), Some(Kind::Left))
                 {
-                    if !matches!(statement.last().map(|t| &t.kind), Some(Kind::Right)) {
+                    let suffix =
+                        matches!(statement.last().map(|t| &t.kind), Some(Kind::SectionSuffix));
+                    let end = statement.len().saturating_sub(if suffix { 2 } else { 1 });
+                    if !matches!(statement.get(end).map(|t| &t.kind), Some(Kind::Right)) {
                         return Err(error(token.span.clone(), "unterminated Apache section"));
                     }
-                    let header = statement
-                        .get(1..statement.len().saturating_sub(1))
-                        .unwrap_or_default();
-                    let node = node(header, true)?;
+                    let header = statement.get(1..end).unwrap_or_default();
+                    let mut node = node(header, true)?;
+                    node.section_suffix = suffix;
                     if let Some(name) = node.name.strip_prefix('/') {
-                        let Some(open) = frames.pop() else {
+                        let Some(mut open) = frames.pop() else {
                             return Err(error(token.span.clone(), "unexpected section close"));
                         };
                         if frames.is_empty()
@@ -77,6 +83,7 @@ pub(super) fn parse(text: &str, format: SourceKind) -> Result<Vec<Node>, SyntaxE
                         {
                             return Err(error(node.span, "mismatched Apache section close"));
                         }
+                        open.section_suffix |= suffix;
                         append(&mut frames, open)?;
                     } else {
                         push(&mut frames, node)?;
@@ -134,7 +141,11 @@ fn node(tokens: &[&Token], block: bool) -> Result<Node, SyntaxError> {
         return Err(error(0..0, "directive/section name is required"));
     }
     let name = words.remove(0);
-    if name.len() > 128 || !name.is_ascii() || name.bytes().any(|c| c.is_ascii_control()) {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.is_ascii()
+        || name.bytes().any(|c| c.is_ascii_control())
+    {
         return Err(error(
             tokens.first().map_or(0..0, |t| t.span.clone()),
             "invalid directive/section name",
@@ -146,6 +157,7 @@ fn node(tokens: &[&Token], block: bool) -> Result<Node, SyntaxError> {
         span: tokens.first().map_or(0, |t| t.span.start)..tokens.last().map_or(0, |t| t.span.end),
         children: vec![],
         block,
+        section_suffix: false,
     })
 }
 
@@ -186,6 +198,9 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
     let mut quote: Option<char> = None;
     let mut started = false;
     let mut line_start = true;
+    let mut section_line = false;
+    let mut after_section = false;
+    let mut need_space = false;
     while let Some((offset, ch)) = chars.next() {
         if ch == '\0' || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) {
             return Err(error(
@@ -196,34 +211,74 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
         if word.len() > MAX_TOKEN_BYTES || tokens.len() >= MAX_TOKENS {
             return Err(error(start..offset, "token byte/count budget exceeded"));
         }
+        if need_space {
+            if !ch.is_whitespace() && !matches!(ch, ';' | '{' | ')') {
+                return Err(error(
+                    offset..offset + ch.len_utf8(),
+                    "nginx quoted token needs a delimiter",
+                ));
+            }
+            need_space = false;
+        }
+        if format == SourceKind::Apache && ch == '<' && line_start && !started {
+            section_line = true;
+        }
+        if !ch.is_whitespace() && ch != '#' {
+            after_section = false;
+        }
         if ch == '\\' {
+            if format == SourceKind::Apache {
+                let mut following = chars.clone();
+                let first = following.next();
+                if matches!(first, Some((_, '\n'))) {
+                    chars.next();
+                    continue;
+                }
+                if matches!(first, Some((_, '\r'))) && matches!(following.next(), Some((_, '\n'))) {
+                    chars.next();
+                    chars.next();
+                    continue;
+                }
+            }
             if !started {
                 start = offset;
                 started = true;
             }
+            line_start = false;
+            if format == SourceKind::Apache
+                && quote.is_none()
+                && chars.peek().is_none_or(|(_, c)| *c != '\\')
+            {
+                // An unquoted backslash does not quote the following space/hash.
+                word.push('\\');
+                continue;
+            }
             let Some((_, next)) = chars.next() else {
                 return Err(error(offset..text.len(), "incomplete escape"));
             };
-            if next == '\n' {
-                continue;
+            match (format, next) {
+                (_, '\\') => word.push('\\'),
+                (SourceKind::Apache, ch) if quote == Some(ch) => word.push(ch),
+                (SourceKind::Nginx, '\'' | '"') => word.push(next),
+                (SourceKind::Nginx, 'n') => word.push('\n'),
+                (SourceKind::Nginx, 'r') => word.push('\r'),
+                (SourceKind::Nginx, 't') => word.push('\t'),
+                (_, ch) => {
+                    word.push('\\');
+                    word.push(ch);
+                }
             }
-            if next == '\r' && chars.peek().is_some_and(|(_, c)| *c == '\n') {
-                chars.next();
-                continue;
-            }
-            if next == '\0' || next.is_control() && next != '\t' {
-                return Err(error(offset..offset + 1, "invalid escaped control"));
-            }
-            // Preserve unknown escapes (regexes/Windows paths); never evaluate them.
-            if !matches!(next, '\\' | '\'' | '"' | ' ' | '\t' | '#' | '{' | '}' | ';') {
-                word.push('\\');
-            }
-            word.push(next);
             continue;
         }
         if let Some(delimiter) = quote {
             if ch == delimiter {
                 quote = None;
+                tokens.push(Token {
+                    kind: Kind::Word(std::mem::take(&mut word)),
+                    span: start..offset + ch.len_utf8(),
+                });
+                started = false;
+                need_space = format == SourceKind::Nginx;
             } else if ch == '\n' && format == SourceKind::Apache {
                 return Err(error(start..offset, "unterminated Apache quoted token"));
             } else {
@@ -231,18 +286,53 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
             }
             continue;
         }
-        if matches!(ch, '\'' | '"') {
-            if !started {
-                start = offset;
-                started = true;
-            }
+        if matches!(ch, '\'' | '"') && !started {
+            start = offset;
+            started = true;
             quote = Some(ch);
             line_start = false;
             continue;
         }
-        if ch == '#' && (format == SourceKind::Nginx || line_start) {
-            while chars.peek().is_some_and(|(_, c)| *c != '\n') {
-                chars.next();
+        let suffix =
+            ch == '#' && format == SourceKind::Apache && section_line && after_section && !started;
+        if ch == '#'
+            && ((format == SourceKind::Nginx && !started)
+                || (format == SourceKind::Apache && line_start)
+                || suffix)
+        {
+            let mut end = offset + 1;
+            loop {
+                let mut previous = None;
+                let mut last = None;
+                while let Some(&(position, next)) = chars.peek() {
+                    if next == '\n' {
+                        break;
+                    }
+                    if suffix && matches!(next, '<' | '>') {
+                        return Err(error(
+                            offset..position + 1,
+                            "ambiguous Apache section suffix",
+                        ));
+                    }
+                    chars.next();
+                    end = position + next.len_utf8();
+                    previous = last;
+                    last = Some(next);
+                }
+                if format == SourceKind::Apache
+                    && (last == Some('\\') || (last == Some('\r') && previous == Some('\\')))
+                    && chars.peek().is_some()
+                {
+                    chars.next();
+                    continue;
+                }
+                break;
+            }
+            if suffix {
+                tokens.push(Token {
+                    kind: Kind::SectionSuffix,
+                    span: offset..end,
+                });
             }
             continue;
         }
@@ -279,8 +369,8 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
             ('{', SourceKind::Nginx) => Some(Kind::Open),
             ('}', SourceKind::Nginx) => Some(Kind::Close),
             (';', SourceKind::Nginx) => Some(Kind::End),
-            ('<', SourceKind::Apache) => Some(Kind::Left),
-            ('>', SourceKind::Apache) => Some(Kind::Right),
+            ('<', SourceKind::Apache) if section_line && line_start && !started => Some(Kind::Left),
+            ('>', SourceKind::Apache) if section_line => Some(Kind::Right),
             _ => None,
         };
         if ch.is_whitespace() || delimiter.is_some() {
@@ -299,6 +389,10 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
             }
             if ch == '\n' {
                 line_start = true;
+                section_line = false;
+                after_section = false;
+            } else if format == SourceKind::Apache && ch == '>' && section_line {
+                after_section = true;
             }
         } else {
             if !started {
@@ -333,6 +427,119 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apache_continuations_do_not_create_arguments_and_comments_continue() {
+        let nodes = parse(
+            "# private note \\\nInclude hidden.conf\nHeader set X-Fixture \\\n \"joined\\nvalue\"\n",
+            SourceKind::Apache,
+        );
+        assert!(nodes.is_ok());
+        if let Ok(nodes) = nodes {
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].name, "Header");
+            assert_eq!(nodes[0].arguments, ["set", "X-Fixture", "joined\\nvalue"]);
+        }
+    }
+
+    #[test]
+    fn source_formats_keep_their_distinct_quote_and_escape_rules() {
+        let apache = parse(
+            r#"Header set X-Fixture "one""two" a\ b "c\ d" "n\n""#,
+            SourceKind::Apache,
+        );
+        assert!(apache.is_ok());
+        if let Ok(nodes) = apache {
+            assert_eq!(
+                nodes[0].arguments,
+                [
+                    "set",
+                    "X-Fixture",
+                    "one",
+                    "two",
+                    "a\\",
+                    "b",
+                    "c\\ d",
+                    "n\\n"
+                ]
+            );
+        }
+        let nginx = parse(r#"set fixture "a\tb\nc\r";"#, SourceKind::Nginx);
+        assert!(nginx.is_ok());
+        if let Ok(nodes) = nginx {
+            assert_eq!(nodes[0].arguments, ["fixture", "a\tb\nc\r"]);
+        }
+        assert!(parse(r#"set fixture "one""two";"#, SourceKind::Nginx).is_err());
+        assert!(parse(r#"set fixture "one"suffix;"#, SourceKind::Nginx).is_err());
+    }
+
+    #[test]
+    fn hashes_inside_nginx_tokens_and_unknown_escapes_remain_literal() {
+        let parsed = parse(
+            "set fixture bare#value; # discarded\nset other path\\ with\\#markers;",
+            SourceKind::Nginx,
+        );
+        assert!(parsed.is_ok());
+        if let Ok(nodes) = parsed {
+            assert_eq!(nodes[0].arguments, ["fixture", "bare#value"]);
+            assert_eq!(nodes[1].arguments, ["other", "path\\ with\\#markers"]);
+        }
+    }
+
+    #[test]
+    fn apache_section_annotations_are_explicit_and_ambiguous_tails_fail() {
+        let parsed = parse(
+            "<FilesMatch \"private\\.cfg$\"> # annotation with an unmatched quote \"\nRequire all denied\n</FilesMatch> # close\n",
+            SourceKind::Apache,
+        );
+        assert!(parsed.is_ok());
+        if let Ok(nodes) = parsed {
+            assert_eq!(nodes[0].arguments, ["private\\.cfg$"]);
+            assert!(nodes[0].section_suffix);
+            assert_eq!(nodes[0].children[0].name, "Require");
+        }
+        assert!(
+            parse(
+                "<FilesMatch private> # ambiguous > tail\n</FilesMatch>\n",
+                SourceKind::Apache
+            )
+            .is_err()
+        );
+        let parsed = parse(
+            "Header set X-Fixture value # ordinary directive arguments\n",
+            SourceKind::Apache,
+        );
+        assert!(parsed.is_ok());
+        if let Ok(nodes) = parsed {
+            assert_eq!(
+                nodes[0].arguments,
+                [
+                    "set",
+                    "X-Fixture",
+                    "value",
+                    "#",
+                    "ordinary",
+                    "directive",
+                    "arguments"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn apache_crlf_continuations_and_comment_spans_keep_original_offsets() {
+        let text = "# note \\\r\nInclude hidden.conf\r\nHeader set X-Fixture \\\r\n \"safe\"\r\n";
+        let parsed = parse(text, SourceKind::Apache);
+        assert!(parsed.is_ok());
+        if let Ok(nodes) = parsed {
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].arguments, ["set", "X-Fixture", "safe"]);
+            assert_eq!(
+                &text[nodes[0].span.start..nodes[0].span.start + 6],
+                "Header"
+            );
+        }
+    }
 
     #[test]
     fn bounded_arbitrary_unicode_and_delimiter_inputs_never_panic() {

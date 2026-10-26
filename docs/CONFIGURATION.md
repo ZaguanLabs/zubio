@@ -208,6 +208,12 @@ including when encountered in another included file. This tool accepts a
 supplied snapshot entrypoint; custom original `-p`/`-c` arrangements must be
 represented correctly in the snapshot and separately reviewed.
 
+For snapshots preserving the original absolute namespace, use `--snapshot-root`
+instead of `--root`. Absolute source includes and Apache ServerRoot are then
+mapped below that physical snapshot, with no host-filesystem fallback. `--source`
+remains physical and `--server-root` logical; the two root flags conflict.
+See [MIGRATION.md](MIGRATION.md) for working commands and report version 2.
+
 Globs match individual path components in sorted order. Recursive `**`, dot
 components, unresolved variables, macro/conditional evaluation and includes in
 unknown contexts are blocking. Include cycles use canonical identity. Missing
@@ -228,13 +234,19 @@ unreadable directory/file is not an optional success.
 | enumerated directory entries, aggregate | 4096 |
 | diagnostic entries | 128 |
 
-Each discovered directive/section has an ID, location, include chain, context,
+Each discovered directive/section has an occurrence ID, owning block `parent`,
+`block` flag, location, include chain, context,
 intent, disposition, issue code and reason. File records carry SHA-256 and byte
 length. Supported include discovery does not imply the included behavior is
 supported. Recognized behavior requires review; unknown/conditional/variable
 behavior blocks. Effective inheritance, site normalization, `.htaccess` walking,
 module inventories, conversion and equivalence verification remain later gates.
 All reports state these limitations and forbid native deployment.
+Version 2 file metadata separates logical path, optional physical snapshot path
+and canonical physical identity. Logical include order and sibling scope IDs
+survive aliases/repeated includes. Captured argument values are excluded from
+both JSON and Debug output. Apache section annotations get an explicit review
+finding; they are not silently converted into general inline-comment support.
 
 ## Initial runtime
 

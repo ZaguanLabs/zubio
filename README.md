@@ -26,6 +26,7 @@ conversion, effective security analysis and equivalence are not implemented.
 - [Configuration and CLI](docs/CONFIGURATION.md)
 - [Safety policy](docs/SAFETY_POLICY.md) and [dependency review](docs/DEPENDENCY_REVIEW.md)
 - [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
+- [Migration workflow and current limits](docs/MIGRATION.md)
 
 Use Rust 1.95.0 (2024 edition). Zubio-owned code forbids unsafe Rust; reviewed
 dependencies may contain unsafe/native internals behind safe APIs. Before a

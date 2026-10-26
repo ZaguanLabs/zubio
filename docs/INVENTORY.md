@@ -40,10 +40,20 @@ metadata and Unix listener metadata are also captured privately; their presence
 does not establish application persistence or transport compatibility.
 
 The discovered configuration count justifies raising the inspector's bounded
-file-read budget from 128 to 512; the 8 MiB aggregate byte bound remains. Absolute
-paths in the original snapshot remain untouched. Explicit source-path mapping
-is needed before using that local snapshot as importer evidence; do not rewrite
-it to silently alter include semantics.
+file-read budget from 128 to 512; the 8 MiB aggregate byte bound remains. The
+inspector now maps original absolute includes/ServerRoot through an explicit
+`--snapshot-root`, without rewriting bytes or falling back to local host files.
+See [MIGRATION.md](MIGRATION.md) for the namespace and report contracts.
+
+A protected report-version-2 rescan discovers **136 files, 2324 rule occurrences
+and 123 VirtualHost block occurrences**, with zero syntax diagnostics. All 137
+captured files retain their SHA-256 values. These are parser/discovery counts,
+not deduplicated sites, effective inheritance or complete active coverage: one
+captured file remains outside the resolved traversal. The report retains 193
+conditional, 83 variable and 581 unsupported occurrences, plus 1462 behavior
+reviews and two explicitly reviewed legacy section suffixes. It is still
+nondeployable. Private `discovery-v2-summary.json` indexes the protected report;
+no source arguments or credentials enter the public report schema.
 
 M0 remains incomplete. Root/`.htaccess` policy, deployment-user access, renewal
 arrangements, actual CoreX socket/persistence, per-site normalization, baseline
