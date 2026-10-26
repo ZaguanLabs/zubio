@@ -2,7 +2,8 @@
 
 Status: actual deployed executable identified; bounded live persistence and
 Zubio TCP/Unix comparisons pass. Isolated TLS/HTTP2/authentication/restart fixture
-implemented. Full application corpus, three-way performance comparison and
+implemented. The user-selected live model also passes bounded SSE checks through
+both Zubio transports. Full application corpus, three-way performance comparison and
 production migration remain open.
 
 ## Application identity and source review
@@ -119,6 +120,92 @@ socket and both Zubio paths recover with a second connection. Socket mode 0660,
 completed responses and settled pool/request counters are asserted. A failed
 graceful shutdown fails qualification and has bounded process-group cleanup.
 
+## Authorized live AI streaming
+
+The user selected `fireworks/deepseek-v4p1-flash-1017` explicitly. Three bounded
+inferences use the same owned prompt, `Reply with exactly zubio-ok and nothing
+else.`, temperature 0, requested maximum 32 completion tokens, streaming enabled
+and usage requested. One request goes through the existing public HTTPS API;
+the others use temporary loopback Zubio TLS listeners on fidelity, respectively
+proxying the identified live TCP/Unix instance. This is authorized functional
+testing with synthetic input; it is not a replay of production request data.
+
+All return 200/text-event-stream, the exact eight-byte answer `zubio-ok`, a
+`stop` finish, usage and terminal `[DONE]`. The public run observes 13 body reads.
+The Zubio TCP/Unix runs observe 28/27 reads and events, with nonempty answer
+content arriving before the terminal marker in a later read. Reported completion
+counts are 25/26/25 for public/TCP/Unix, within the requested bound. Reasoning/
+event IDs/timestamps and usage can vary; these independent model generations
+are checked against explicit application expectations rather than whole-response
+byte equality. No blanket ignore mode is introduced in `zubio verify`.
+
+After each proxied stream, a health request succeeds on the same frontend TLS
+connection. Each Zubio pool records one connect, one reuse, two completed
+responses and zero active requests. Both owned processes stop gracefully and
+their binary/configuration/runtime/certificate/key files are removed. Existing
+CoreX services/configuration and public listeners are not changed.
+
+### Repeatable bounded stream checker
+
+The [owned Python checker](../scripts/check_corex_stream.py) performs one real
+inference and one subsequent health request. It requires explicit origin,
+numeric connection target, approved model and a new output path; credentials
+come only from `ZAGUAN_API_KEY`. Ordinary test/CI execution does not run inference.
+The following uses an illustrative approved staging port and explicit trust:
+
+```console
+python3 scripts/check_corex_stream.py \
+  --origin https://api.zaguanai.com \
+  --connect 127.0.0.1:9443 \
+  --model fireworks/deepseek-v4p1-flash-1017 \
+  --ca-file /protected/staging-trust.pem \
+  --output /protected/new-corex-stream-result.json
+```
+
+Use Linux and Python 3.12 or newer. Provision/approve the listener first; the
+checker does not start a server or infer a target port. The HTTPS origin permits
+only an empty/root path and absent/default 443 public port. The numeric dial
+address/port is independent of Host/SNI. Certificate/name/time validation stays
+enabled, with explicit bounded PEM roots or system roots. No redirects, DNS,
+decompression, cookies, authentication negotiation or retries are used. Report
+reservation happens before any connection/inference, so an existing report
+cannot cause another inference before failing the create-new check.
+
+| Bound / assertion | Contract |
+|---|---|
+| Requested output budget | 32 completion tokens; reject reported excess |
+| Network wall time | 45 seconds including TLS/headers/body/health, enforced by a Linux process timer |
+| TCP/TLS/read progress | 20 seconds, shortened by remaining body deadline; post-stream health uses 5 seconds |
+| Trust input | 1 MiB |
+| Decoded HTTP response body | 1 MiB |
+| Complete or pending SSE event | 64 KiB |
+| Data events | At most 256, one terminal marker |
+| Accumulated answer | 64 KiB; success requires exactly `zubio-ok` |
+| Framing / content | Reject duplicate lengths/codings, CL+TE, unsupported transfer/content coding and truncated declared lengths |
+| Stream state | Parse LF/CRLF and multiline data across arbitrary reads, reject error chunks/data after DONE; require one stop and valid usage |
+| Incrementality | Nonempty answer data is observed in a read before DONE; a coalesced single-read body cannot satisfy this assertion |
+
+The incremental-read observation complements the runtime's gated SSE tests. It
+does not establish provider execution timing, full absence of buffering at every
+layer, load percentiles or superiority of either transport. Token count and
+response differences above must not be attributed to Rust or Unix sockets.
+
+Reports are create-new 0600 JSON and bind model/origin/connection/request/trust
+inputs by SHA-256. They contain status, byte/event/read counts, bounded timings,
+finish/usage and pass/fail metadata; no key, raw prompt/reasoning/answer, event
+payload, URL or header value is copied into the report. Headers remain bounded
+by Python's standard HTTP client. Exit 0 means the full stream and persistent
+health assertions pass; 1 means network/protocol/application assertions failed;
+2 means invocation/setup failed. Failed/partial streams cannot pass.
+
+Seven original parser/input tests run in CI without network or production keys.
+They cover every byte split, UTF-8 fragments, CRLF/comments/multiline data,
+coalesced versus incremental reads, malformed shapes/budgets, premature/duplicate
+terminal states and input/output rejection before dialing. A separate owned TLS
+fixture sends a valid stream followed by continuous heartbeat progress: the real
+checker fails at 45 seconds, returns a failed private report and closes physical
+IO after exactly one connection. It makes no real inference.
+
 ## Protected evidence and remaining gates
 
 Evidence is ignored and protected under `private/`:
@@ -134,13 +221,19 @@ Evidence is ignored and protected under `private/`:
 - `fidelity-inventory/zubio-target-binary-1793036991260702341.json` and
   `corex-live-zubio-staging-1793037370021374372.json` bind the deployed-host
   artifact, functional comparisons, pool counters and completed cleanup.
+- `fidelity-inventory/corex-public-stream-1793038307023077354.json` and
+  `corex-live-zubio-stream-1793039128778659166.json` bind the public and proxied
+  selected-model SSE observations. The latter also binds exact checker/binary
+  hashes, pool counters and completed temporary-process/file cleanup.
+- `corex-stream-tools/deadline-result.json` and `deadline-proof.json` record the
+  progressing-stream deadline rejection and physical connection closure.
 
 The 137 protected Apache snapshot files retain their captured hashes. API
 credentials, real socket paths/PIDs, source paths, ownership, compiler flags and
 raw application values remain outside git.
 
-Still required: exact site/backend and service-permission association, the
-applicable authenticated AI/streaming/Realtime and disconnect corpus, workload
+Still required: exact site/backend and service-permission association, the wider
+applicable authenticated AI/Realtime and disconnect corpus, workload
 connection-state assumptions and counter ownership, backlog/permission/restart
 behavior for the intended deployment, accepted resource budgets and the
 [three-way benchmark](BASELINE.md). A live production restart/rebind and public

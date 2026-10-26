@@ -1072,3 +1072,57 @@ workloads, the fair three-way benchmark, source/backend/permission association,
 production budgets and intended-instance restart qualification remain open, as
 do Nextcloud/custom PHP/static application qualification, remaining conversion,
 renewal, service/rollback, notice packaging and authorized cutover gates.
+
+## Checkpoint 24 — selected-model CoreX SSE through both live transports
+
+Use the user's explicitly selected `fireworks/deepseek-v4p1-flash-1017` for three
+bounded inferences: public HTTPS API and temporary loopback Zubio TLS listeners
+on fidelity over the identified TCP/Unix CoreX instance. The same synthetic
+prompt requests exactly `zubio-ok`, temperature 0, streaming/usage and a maximum
+32 completion tokens. All responses are 200/text-event-stream and deliver the
+exact eight-byte answer, stop, usage and terminal DONE. Public/TCP/Unix report
+25/26/25 completion tokens. Different reasoning/event metadata is expected for
+independent generations; it is not treated as transport performance evidence.
+
+TCP/Unix observe 28/27 separate reads/events, with answer bytes arriving before
+DONE in a later read. A health request then succeeds on the same frontend TLS
+socket. Each private pool shows one connect, one reuse, two completed responses
+and zero active requests. The owned processes stop gracefully and all temporary
+binary/config/runtime/key/certificate files are removed. Existing CoreX/public
+listener/service configuration stays unchanged. No inference data is replayed
+from production; no key, answer/reasoning/event payload or URL/header value is
+printed or copied into the checker reports.
+
+Add an original standalone Python-stdlib checker for this explicit application
+corpus: numeric target independent of public HTTPS Host/SNI, checked trust,
+one inference and persistent health, no redirects/retries/cookies, finite SSE
+states, byte/event/output/token assertions and a create-new 0600 report reserved
+before any network work. A Linux process timer bounds all network phases at
+45 seconds, including continuously progressing streams. Reports bind input
+identities and expose bounded structural/timing/usage metadata without values.
+No Cargo dependency, feature or runtime implementation changes.
+
+Seven original network-free tests cover every byte split, UTF-8 fragments,
+CRLF/comments/multiline data, coalesced-versus-incremental observation, malformed
+data/limits, truncation/duplicate/DONE states and input/output rejection before
+dialing. Add these tests to the existing Python-enabled CI job and ignore Python
+cache artifacts. A separate owned TLS fixture sends valid SSE then 451 progress
+heartbeats: the checker rejects it at **45.05 seconds**, creates a failed report,
+closes physical IO and opens exactly one connection. It makes no real inference.
+
+The full applicable Rust run passes **173 tests**, all **nine** external cases
+enabled; default execution remains **164 plus nine ignores**. All seven Python
+tests, ownership safety/negative control (ten roots), strict all-target Clippy,
+offline release build, formatting, documentation-link/diff checks and audit/deny pass. Unchanged graph:
+170 packages, 1378 RustSec advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, no findings or informational warnings.
+The exact live checker hash matches the source file. Remote CI remains unverified.
+
+The repeatable command, bounds, evidence indices, measured stream observations
+and limitations are in [COREX_QUALIFICATION.md](COREX_QUALIFICATION.md). This
+advances actual CoreX AI/SSE qualification, not full MVP completion. The wider
+AI/Realtime/disconnect corpus, fair three-way benchmark and source/backend/
+permission association remain open, together with production budgets,
+Nextcloud/custom PHP/static qualification, remaining conversion, renewal,
+service/rollback, notice packaging and authorized cutover gates. All owned Rust
+continues to forbid unsafe code.

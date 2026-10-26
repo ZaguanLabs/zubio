@@ -286,6 +286,15 @@ deliberately enabled and supplies
 no production credentials to the child. Live comparisons are separately
 authorized evidence, not default test or CI behavior.
 
+Checkpoint 24's optional CoreX stream checker adds no Cargo dependency or runtime
+boundary. Python's reviewed standard HTTP/TLS/IP/JSON/signal APIs implement an
+explicit numeric TLS dial, name/trust checks, one bounded inference and health
+request, finite SSE assertions and a protected report. Linux's timer bounds all
+network phases, including continuously progressing streams. Seven network-free
+CI tests and an owned TLS deadline fixture complement authorized live-model
+checks through both transports. No production key is part of CI, a command
+argument, fixture or report. See [COREX_QUALIFICATION.md](COREX_QUALIFICATION.md).
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

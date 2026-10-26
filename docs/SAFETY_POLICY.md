@@ -38,6 +38,7 @@ Run before each milestone push:
 
 ```console
 cargo fetch --locked
+python3 -m unittest discover -s scripts/tests
 cargo fmt --all -- --check
 python3 scripts/check_safety.py
 cargo clippy --all-targets --locked --offline -- -D warnings

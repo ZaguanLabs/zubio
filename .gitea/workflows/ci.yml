@@ -26,6 +26,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo fetch --locked
+      - run: python3 -m unittest discover -s scripts/tests
       - run: cargo fmt --all -- --check
       - run: python3 scripts/check_safety.py
       - run: cargo clippy --all-targets --locked --offline -- -D warnings

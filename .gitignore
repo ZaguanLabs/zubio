@@ -7,5 +7,6 @@
 # Rust builds and private deployment evidence
 /target/
 /private/
+__pycache__/
 *.pem
 *.key
