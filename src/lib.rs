@@ -6,11 +6,13 @@ pub mod config;
 pub mod diagnostic;
 pub mod discovery;
 pub mod fastcgi;
+mod framing;
 mod routing;
 pub mod server;
 mod source;
 mod static_files;
 mod streaming;
+pub mod verify;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]

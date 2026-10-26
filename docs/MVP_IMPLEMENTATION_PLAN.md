@@ -241,7 +241,11 @@ A fallback requires an operator-supplied private Apache endpoint, validated Host
 
 ### CLI to implement
 
-These are planned interfaces, not working commands. Freeze their exact option syntax in M1 and test the documented examples.
+These are target interfaces. Current implemented flags and limits are recorded in
+[CONFIGURATION.md](CONFIGURATION.md), [MIGRATION.md](MIGRATION.md) and
+[VERIFICATION.md](VERIFICATION.md); the progress ledger distinguishes implementation
+checkpoints from completed qualification gates. Unsupported planned commands fail
+instead of being treated as successful no-ops.
 
 | Command | Contract |
 |---|---|

@@ -27,6 +27,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Compare an explicit read-only corpus using each case's public Host/SNI.
+    Verify {
+        /// Numeric-IP HTTP(S) connection URL, without a path or credentials.
+        #[arg(long)]
+        baseline: String,
+        /// Numeric-IP HTTP(S) connection URL, without a path or credentials.
+        #[arg(long)]
+        candidate: String,
+        #[arg(long)]
+        cases: PathBuf,
+        /// Explicit PEM trust roots, required for HTTPS; certificate checks stay enabled.
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+        /// Save a redacted result to a new 0600 file; never overwrite.
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// Start the currently implemented handlers after full local preflight.
     Run {
         #[arg(long)]
@@ -105,6 +122,25 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> io::Result<u8> {
     match command {
+        Command::Verify {
+            baseline,
+            candidate,
+            cases,
+            ca_file,
+            report,
+        } => {
+            let result = zubio::verify::run(zubio::verify::Options {
+                baseline,
+                candidate,
+                cases,
+                ca_file,
+            })?;
+            if let Some(path) = report {
+                write_report(&path, &result)?;
+            }
+            print_json(&result)?;
+            Ok(if result.passed { 0 } else { 1 })
+        }
         Command::Run { config } => {
             zubio::server::run(&config)?;
             Ok(0)

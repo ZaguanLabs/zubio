@@ -1,7 +1,9 @@
 # Migration workflow and current limits
 
-Discovery is implemented for Apache and nginx. Native conversion, fallback
-generation and manifest-based behavioral comparison remain required M5 work.
+Discovery is implemented for Apache and nginx. A bounded read-only
+[manifest-based verifier](VERIFICATION.md) compares deterministic cases. Native
+conversion, fallback generation and the full application comparison corpus remain
+required M5 work.
 Current `migrate --inspect` commands always exit 1 with `deployable: false`;
 a readable report with zero syntax diagnostics is not a migration approval.
 There is no `--ignore-unsupported` option or operational `--dry-run` converter yet.
@@ -117,7 +119,7 @@ suites. Fallback must preserve Host/HTTPS/trust policy and prevent loops, never
 forward merely because a native route returned 404. Nextcloud remains an Apache
 fallback workload.
 
-Comparison requires explicit Host/SNI and a read-only manifest by default.
+The current verifier requires explicit Host/SNI and a read-only manifest.
 Authenticated writes, PHP uploads and WebDAV mutations require a disposable
 fixture environment and explicit mutating-test mode. Actual baseline/resource
 budgets, CoreX transport measurements, renewal/reload/rollback rehearsal and

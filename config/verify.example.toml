@@ -1,0 +1,28 @@
+# Disposable deterministic fixtures; these are not actual fidelity inventory.
+schema_version = 1
+request_timeout_ms = 10000
+run_timeout_ms = 60000
+body_bytes = 1048576
+
+[[cases]]
+id = "fixture-asset"
+authority = "public.example.test"
+method = "GET"
+path = "/fixture.txt"
+expected_status = 200
+# SHA-256 of exactly five bytes: hello
+expected_body_sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+
+[[cases]]
+id = "private-path"
+authority = "public.example.test"
+method = "GET"
+path = "/.env"
+expected_status = 404
+
+[[cases]]
+id = "fixture-head"
+authority = "public.example.test"
+method = "HEAD"
+path = "/fixture.txt"
+expected_status = 200

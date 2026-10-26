@@ -591,17 +591,33 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
         backend.halt().await;
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["upstream_connections"] != 0 {
+        loop {
+            let status = zubio::server::control(&server.config, false)?;
+            // Physical IO release and the dispatcher's closed notification are
+            // separate observations. Wait for idle-sender/request cleanup too,
+            // so this request tests a fresh refusal rather than a stale sender.
+            if status["upstream_connections"] == 0
+                && status["active_requests"] == 0
+                && status["pools"][0]["idle"] == 0
+            {
+                break;
+            }
             assert!(
                 Instant::now() < deadline,
-                "closed idle backend retained a reservation"
+                "closed idle backend retained resources: {status}"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
         let status = zubio::server::control(&server.config, false)?;
-        assert_eq!(status["pools"][0]["connect_failures"]["refused"], 1);
-        assert_eq!(status["pools"][0]["connect_attempts"], 2);
+        assert_eq!(
+            status["pools"][0]["connect_failures"]["refused"], 1,
+            "unix={unix}: {status}"
+        );
+        assert_eq!(
+            status["pools"][0]["connect_attempts"], 2,
+            "unix={unix}: {status}"
+        );
         let replacement = Backend::restart(&backend.endpoint)?;
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         assert_eq!(replacement.accepted.load(Ordering::Relaxed), 1);

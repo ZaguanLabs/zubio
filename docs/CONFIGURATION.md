@@ -5,7 +5,8 @@ and fixed TCP/Unix HTTP proxying with pooling, streaming, SSE and HTTP/1.1
 WebSockets. `run`, private
 `status` and `reload` are available. Fixed-script FastCGI/PHP-FPM over both
 transports is implemented with bounded streaming/spooling. Real application
-qualification remains open. Conversion/verification are not implemented.
+qualification remains open. Read-only deterministic `verify` is implemented;
+conversion and the complete application verification corpus remain open.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:
@@ -32,6 +33,12 @@ effective access-policy analysis and deployment equivalence are not implemented.
 JSON includes `deployable: false` and explicit limitations. An emitted report is
 not an activation approval. `--inspect` is mandatory; unsupported future flags
 are rejected rather than ignored.
+
+`verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH]`
+actively connects only to the explicit numeric-IP HTTP(S) targets. Its manifest
+sets public Host/SNI, expected statuses and deterministic comparisons. The full
+schema, limits, redaction and exit-code contracts are in
+[VERIFICATION.md](VERIFICATION.md). It never changes or activates configuration.
 
 ## Native schema
 

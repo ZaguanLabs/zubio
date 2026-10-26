@@ -7,7 +7,8 @@ Implemented checkpoints provide strict native configuration, bounded read-only
 Apache/nginx inspection, HTTP/1.1 + TLS HTTP/2 static serving, and fixed HTTP
 proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
 WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
-Private status/reload is available. Conversion and application/production
+Private status/reload and bounded read-only behavioral comparison are available.
+Conversion and application/production
 qualification remain mandatory work. No production services have been changed.
 
 ```console
@@ -18,7 +19,8 @@ cargo run --locked -- migrate nginx --source /snapshot/nginx/nginx.conf --inspec
 
 The example uses placeholder `.test` names and endpoints. Current inspection
 reports intentionally exit 1 and declare deployment blocked: configuration
-conversion, effective security analysis and equivalence are not implemented.
+conversion and effective security analysis remain incomplete. The verifier checks
+only an explicit deterministic corpus, not complete equivalence.
 
 - [Implementation progress](docs/PROGRESS.md)
 - [Specification](docs/ZUBIO_PROJECT_SPEC.md)
@@ -27,6 +29,7 @@ conversion, effective security analysis and equivalence are not implemented.
 - [Safety policy](docs/SAFETY_POLICY.md) and [dependency review](docs/DEPENDENCY_REVIEW.md)
 - [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
 - [Migration workflow and current limits](docs/MIGRATION.md)
+- [Behavioral verification and manifest](docs/VERIFICATION.md)
 
 Use Rust 1.95.0 (2024 edition). Zubio-owned code forbids unsafe Rust; reviewed
 dependencies may contain unsafe/native internals behind safe APIs. Before a

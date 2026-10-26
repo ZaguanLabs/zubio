@@ -189,6 +189,21 @@ version, package hashes/signature checks and invocation in [ADR_FASTCGI.md](ADR_
 It is not bundled with Zubio or counted as a Cargo dependency/advisory scan result.
 Actual deployed FPM monitoring/patching remains part of the environment inventory.
 
+The initial behavioral verifier uses the same Hyper low-level HTTP/1 client and
+Tokio/rustls safe interfaces, with no graph/feature changes. Targeted local source
+review checked Hyper's explicit `max_header_size` (including complete headers and
+trailer size), `max_headers`, strict response parser flags, informational callback
+and raw response-framing fields; shared Zubio policy validates the latter before
+comparison. `http::Authority::port()` cannot distinguish absent and invalid ports,
+so the verifier validates an explicit authority suffix instead of defaulting an
+invalid port. Existing integration fixtures cover these findings independently.
+Rustls client configuration uses explicit PEM roots/provider, normal WebPKI
+certificate/name/time verification, HTTP/1 ALPN, disabled resumption/early data and
+no insecure verifier. Tests prove public SNI with numeric physical connection,
+missing/untrusted roots and wrong names. Per-request/whole-run cancellation aborts
+the IO driver; bodies are hashed incrementally with existing SHA-256. This extends
+reviewed use of existing crates, not a new dependency or whole-crate audit.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

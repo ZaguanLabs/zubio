@@ -316,6 +316,52 @@ remain open, alongside the recorded M0/M2–M4 live qualification and M6 gates.
 No production services changed and no reference implementation or fixture was
 copied.
 
+## Checkpoint 10 — explicit bounded behavioral comparison
+
+- Add `verify --baseline URL --candidate URL --cases PATH` with explicit numeric
+  connection endpoints and per-case public Host/SNI. Validate the complete strict
+  TOML manifest and optional PEM roots before dialing. Only explicit GET/HEAD/
+  OPTIONS deterministic cases; no DNS, redirects, cookie jar, auth negotiation,
+  decompression, connection reuse or retry.
+- Compare expected and actual final statuses, incremental body length/SHA-256,
+  optional known fixture hash and a mandatory policy/metadata header set plus
+  explicit additions. Preserve duplicate cookie/value order and compare selected
+  trailers separately. Matching wrong statuses or pinned-body failures cannot
+  pass. No blanket body/header ignore mode.
+- Apply finite body/header/trailer/count/informational and whole-request/run
+  bounds. Share the existing strict upstream response-framing policy with the
+  proxy. Both deadline levels cancel physical IO drivers; continuous body progress
+  does not reset the total request deadline and partial runs cannot pass.
+- HTTPS uses checked public names, explicit trust roots, provider and HTTP/1 ALPN,
+  with resumption/early data disabled. No insecure certificate bypass. Tests
+  exercise numeric transport/public SNI, absent/untrusted roots and wrong names.
+- Redacted versioned JSON binds tool/manifest/endpoint/trust inputs by hash;
+  records case labels, per-endpoint statuses/counts/errors and differing field
+  names. Contents, body fingerprints, URLs, queries and credentials stay absent
+  from JSON/Debug. Explicit saved reports use new 0600 files without overwrite.
+- Eight new independent integration scenarios cover the schema example and
+  read-only prevalidation, status/body/cookie/trailer differences, redirects,
+  HEAD, malformed framing/headers, truncation, limits, ongoing-progress deadlines,
+  physical cancellation, TLS and CLI/file results. The verifier contract and
+  remaining dynamic/mutating/streaming work are in [VERIFICATION.md](VERIFICATION.md).
+- Full-suite validation exposed an existing restart-fixture synchronization gap:
+  physical reservation release alone does not establish idle-sender cleanup.
+  Wait for both and request completion before testing a fresh refusal; preserve
+  the exact connection-attempt/refusal and no-replay assertions.
+
+The default suite passes **113 tests**, with the external-FPM test explicitly
+ignored. The reviewed private PHP-FPM invocation executes all **114 tests**.
+Formatting, ownership safety/negative control (nine roots), strict Clippy,
+offline release build and dependency checks pass locally. No graph/features
+changed; 170 packages, same recorded RustSec revision. Remote CI is unverified.
+
+This is initial M5 verification, not M5 completion. Native conversion/effective
+policy and explicit fallback output remain unimplemented. Dynamic assertions,
+safe disposable mutations, HTTP2/stream/upgrade comparison and the actual
+application corpus remain qualification work. Existing M0/M2–M4 environment and
+M6 release/cutover gates remain open. No production workload was probed or changed
+by these tests; no upstream implementation or fixture was copied.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready
