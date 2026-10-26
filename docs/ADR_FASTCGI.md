@@ -56,10 +56,67 @@ operations permanently poison their reader/writer so they cannot resume midway
 through a record.
 
 Nine independent wire tests exercise these rules, including simultaneous upload
-and response pressure through a 64-byte in-memory stream. The server still
-**refuses FastCGI route activation**. Remaining integration work is bounded CGI
-header parsing, trusted parameter construction/explicit authorization policy,
-script/PATH_INFO dispatch, TCP/Unix admission, unknown-length private spooling,
-terminal-status/body validation and fake/real FPM application tests. There is no
-local PHP-FPM binary/container runtime available in the inspected PATH; read-only
-fidelity version evidence does not qualify this implementation.
+and response pressure through a 64-byte in-memory stream. Checkpoint 7 kept
+runtime activation blocked pending the adapter below.
+
+## Runtime adapter and isolated FPM evidence
+
+The runtime now dispatches fixed script mappings over shared bounded TCP/Unix
+connectors. CGI headers use `httparse 1.10.1`'s safe, strict header API, already
+resolved through the HTTP libraries. Trusted metadata construction, explicit
+authorization forwarding, environment-name collision rejection, counted streaming,
+bodyless/terminal validation and stderr redaction are implemented. See
+[configuration](CONFIGURATION.md#php-fpm-adapter) for exact behavior.
+
+Unknown input uses anonymous 0600 O_TMPFILE storage under a pinned private runtime
+directory. This deliberately requires Linux/filesystem support and fails activation
+when its runtime probe fails; no named-temp-file fallback or external helper.
+Reserve disk/concurrency before collection, bound lifetime/size, and move file,
+quota and buffer ownership into each blocking job. Cancellation cannot release
+those reservations while the job still owns file/data. Anonymous-file cleanup
+after exit is the kernel's descriptor lifetime, not a best-effort pathname sweep.
+
+Eleven original adapter integration tests cover both transports, HTTP1 and TLS
+HTTP2, parameter identity/collisions/authorization, mapped/source/missing paths,
+known/chunked uploads, quota/exhaustion/cancellation, anonymous inode/mode checks,
+absolute spool lifetime, early rejection, opposing duplex pressure, slow uploads,
+strict CGI framing/bodyless/terminal failures, timeouts, stderr-only metadata,
+incremental delivery and saturated raw pools. Neither these fixtures nor the
+following real test qualify the actual custom PHP application.
+
+An additional test ran successfully against **PHP-FPM 8.4.26**, ZTS, built
+24 September 2026, extracted from the existing official Mageia 10 Core Updates
+media into ignored private storage. RPM signatures/digests were verified with
+the installed keys before extraction/execution. No package scripts were run;
+no packages, system configuration, repositories or services were changed.
+The pool ran unprivileged with one worker, private session/upload directories,
+loopback TCP or a private Unix socket, five-second request limit and explicit
+process-group teardown. Only original disposable scripts/data were used.
+
+| Inspected test package | SHA-256 |
+|---|---|
+| php8.4-fpm-8.4.26-1.1.mga10.x86_64.rpm | a652294816529e64b2c907cfe7c0fa5668e8be25abf840f755b038a6d9528827 |
+| php8.4-common-8.4.26-1.1.mga10.x86_64.rpm | 0e67af425538761d1ddca1b55b8532869aba27155d31cb25f1169b0bdf50f9fd |
+| php8.4-session-8.4.26-1.1.mga10.x86_64.rpm | 4475b153ce6badf2f8540a1dbca489ac822484e6205eb08f355519e30e2638ad |
+
+The real test covers both transports: URL-encoded forms, an approximately 69 KiB
+multipart upload via unknown-length spooling with PHP's uploaded-file and SHA-256
+checks, sessions persisted across requests, repeated cookies, explicit authorization,
+PATH_INFO/query/peer identity, HTTP_PROXY prevention, redirects, HEAD, existing
+static PHP source denial, missing scripts and a stopped backend. Uploaded temporary
+files are removed by PHP; Zubio's quotas/physical upstream reservations return to
+zero. Re-run with an inspected executable/session extension (omit the extension
+variable only when session support is already built in):
+
+```console
+ZUBIO_TEST_FPM=/absolute/path/php-fpm \
+ZUBIO_TEST_PHP_SESSION=/absolute/path/session.so \
+cargo test --locked --offline --test fpm real_php_fpm -- --ignored
+```
+
+The default test command explicitly ignores this external-runtime test. It is
+separate evidence only when the command above runs successfully; remote CI has
+not demonstrated that gate. `fidelity`'s observed PHP-FPM version is 8.2.35,
+not this isolated 8.4.26 build. Actual pool ownership/namespace, deployed scripts,
+sessions, upload requirements, resource budgets and an application corpus remain
+required M4 qualification. Do not replace that gate with this fixture's success.

@@ -231,11 +231,41 @@ impl Pool {
         None
     }
 
-    async fn connect(
+    pub(in crate::server) async fn acquire_raw(
+        self: &Arc<Self>,
+        state: &Arc<State>,
+    ) -> Result<Tracked, StatusCode> {
+        let permit = match self.capacity.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let _waiter = self
+                    .waiters
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                tokio::time::timeout(
+                    seconds(self.options.wait_timeout_seconds),
+                    self.capacity.clone().acquire_owned(),
+                )
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            }
+        };
+        let io = self.dial(state, permit).await?;
+        self.connects.fetch_add(1, Ordering::Relaxed);
+        Ok(io)
+    }
+
+    pub(in crate::server) fn complete_raw(&self) {
+        self.exchanges.fetch_add(1, Ordering::Relaxed);
+    }
+
+    async fn dial(
         self: &Arc<Self>,
         state: &Arc<State>,
         permit: OwnedSemaphorePermit,
-    ) -> Result<Lease, StatusCode> {
+    ) -> Result<Tracked, StatusCode> {
         let mut resources = Resources {
             _global: None,
             _pool: Some(permit),
@@ -292,11 +322,20 @@ impl Pool {
             }
         };
         let activity = Arc::new(Mutex::new(Instant::now()));
-        let io = Tracked {
+        Ok(Tracked {
             transport,
             activity: activity.clone(),
             _resources: resources,
-        };
+        })
+    }
+
+    async fn connect(
+        self: &Arc<Self>,
+        state: &Arc<State>,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<Lease, StatusCode> {
+        let io = self.dial(state, permit).await?;
+        let activity = io.activity.clone();
         let mut builder = hyper::client::conn::http1::Builder::new();
         builder
             .max_headers(state.limits.header_count as usize)
@@ -412,12 +451,18 @@ enum Transport {
     Tcp(TcpStream),
     Unix(UnixStream),
 }
-struct Tracked {
+pub(in crate::server) struct Tracked {
     // Field order closes the physical socket before releasing reservations.
     // These permits also follow the IO into a WebSocket upgrade.
     transport: Transport,
     activity: Arc<Mutex<Instant>>,
     _resources: Resources,
+}
+
+impl Tracked {
+    pub(in crate::server) fn activity(&self) -> Arc<Mutex<Instant>> {
+        self.activity.clone()
+    }
 }
 
 impl AsyncRead for Tracked {

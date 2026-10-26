@@ -3,7 +3,10 @@ use std::net::IpAddr;
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Version, header};
 
 /// Inspect framing before removing hop-by-hop fields. Never erase evidence.
-pub(super) fn framing(headers: &HeaderMap, version: Version) -> Result<Option<u64>, StatusCode> {
+pub(in crate::server) fn framing(
+    headers: &HeaderMap,
+    version: Version,
+) -> Result<Option<u64>, StatusCode> {
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let length = lengths.next();
     if lengths.next().is_some() {
@@ -32,7 +35,7 @@ pub(super) fn framing(headers: &HeaderMap, version: Version) -> Result<Option<u6
         .transpose()
 }
 
-pub(super) fn sanitize(mut headers: HeaderMap) -> Result<HeaderMap, StatusCode> {
+pub(in crate::server) fn sanitize(mut headers: HeaderMap) -> Result<HeaderMap, StatusCode> {
     let mut nominated = Vec::new();
     for value in headers.get_all(header::CONNECTION) {
         for token in value
@@ -67,7 +70,41 @@ pub(super) fn sanitize(mut headers: HeaderMap) -> Result<HeaderMap, StatusCode> 
     Ok(headers)
 }
 
-pub(super) fn request(
+fn discarded_request_field(name: &str) -> bool {
+    // CGI-based backends normalize underscores and dashes to the same names.
+    // Strip identity/hop aliases before reconstructing trusted metadata.
+    let canonical = if name.contains('_') {
+        std::borrow::Cow::Owned(name.replace('_', "-"))
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    };
+    let name = canonical.as_ref();
+    name.starts_with("x-forwarded-")
+        || name.starts_with("sec-websocket-")
+        || [
+            "forwarded",
+            "x-real-ip",
+            "x-original-url",
+            "x-rewrite-url",
+            "x-ssl-client-cert",
+            "x-authenticated-user",
+            "x-remote-user",
+            "connection",
+            "transfer-encoding",
+            "content-length",
+            "upgrade",
+            "te",
+            "trailer",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "proxy-connection",
+            "keep-alive",
+            "expect",
+        ]
+        .contains(&name)
+}
+
+pub(in crate::server) fn request(
     headers: HeaderMap,
     authority: &str,
     public_authority: &str,
@@ -78,20 +115,7 @@ pub(super) fn request(
     let mut headers = sanitize(headers).map_err(|_| StatusCode::BAD_REQUEST)?;
     let discard: Vec<_> = headers
         .keys()
-        .filter(|name| {
-            name.as_str().starts_with("x-forwarded-")
-                || name.as_str().starts_with("sec-websocket-")
-                || [
-                    "forwarded",
-                    "x-real-ip",
-                    "x-original-url",
-                    "x-rewrite-url",
-                    "x-ssl-client-cert",
-                    "x-authenticated-user",
-                    "x-remote-user",
-                ]
-                .contains(&name.as_str())
-        })
+        .filter(|name| discarded_request_field(name.as_str()))
         .cloned()
         .collect();
     for name in discard {
@@ -122,7 +146,7 @@ pub(super) fn request(
     Ok(headers)
 }
 
-pub(super) fn closes(headers: &HeaderMap, version: Version) -> bool {
+pub(in crate::server) fn closes(headers: &HeaderMap, version: Version) -> bool {
     let tokens = headers
         .get_all(header::CONNECTION)
         .iter()

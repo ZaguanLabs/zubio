@@ -169,7 +169,25 @@ The [FastCGI integration decision](ADR_FASTCGI.md) records the exact inspected
 API does not satisfy duplex requirements. It was not built or added to the graph.
 The initial bounded wire primitives use existing Tokio/Bytes safe APIs; no new
 dependency, HTTP/TLS parser, scheduler, FFI shim or copied implementation is added.
-Full FPM integration and its application/security gates remain pending.
+Runtime FPM integration now consumes these primitives; actual application and
+release qualification remain pending.
+
+**httparse 1.10.1** is now direct, with its existing default std features, for
+bounded incremental CGI response headers. It was already in the 170-package
+graph through Actix/Hyper. Review checked `parse_headers`, its default strict
+HeaderParserConfig (no folding/invalid-field skipping/space-before-colon), bounded
+output slots, partial/too-many-header errors and header-type conversion. Its
+internal unsafe/SIMD implementation remains an upstream trust boundary; no owned
+parser fork or unsafe exception. CGI Status/framing/body/terminal policy stays
+in Zubio and is exercised with original fragmented/malformed wire tests. The
+[versioned API](https://docs.rs/httparse/1.10.1/httparse/fn.parse_headers.html) and
+[upstream](https://github.com/seanmonstar/httparse) are monitoring sources. No new
+native component, build macro or graph entry was introduced.
+
+The separately inspected PHP-FPM/session test software is recorded with exact
+version, package hashes/signature checks and invocation in [ADR_FASTCGI.md](ADR_FASTCGI.md).
+It is not bundled with Zubio or counted as a Cargo dependency/advisory scan result.
+Actual deployed FPM monitoring/patching remains part of the environment inventory.
 
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),

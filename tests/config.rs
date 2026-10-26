@@ -119,6 +119,33 @@ fn rejects_direct_upstream_loops_without_confusing_remote_private_hosts()
 }
 
 #[test]
+fn spool_limits_are_finite_and_fit_their_disk_budget() -> Result<(), Box<dyn std::error::Error>> {
+    for limits in [
+        "spool_file_bytes = 0",
+        "spool_file_bytes = 1073741825",
+        "spool_bytes = 1",
+        "spool_bytes = 1099511627777",
+        "spool_uploads = 0",
+        "spool_uploads = 100001",
+        "spool_timeout_seconds = 0",
+    ] {
+        rejected(
+            &EXAMPLE.replace("[runtime]", &format!("[limits]\n{limits}\n[runtime]")),
+            "E_SPOOL",
+        );
+    }
+    config::parse(
+        Path::new("config.toml"),
+        &EXAMPLE.replace(
+            "[runtime]",
+            "[limits]\nspool_file_bytes = 1\nspool_bytes = 1\nspool_uploads = 1\n[runtime]",
+        ),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
+#[test]
 fn rejects_socket_path_traversal_nul_and_length() {
     for path in [
         "relative.sock".to_string(),

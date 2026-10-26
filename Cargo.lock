@@ -1540,6 +1540,7 @@ dependencies = [
  "http 1.5.0",
  "http-body",
  "http-body-util",
+ "httparse",
  "httpdate",
  "hyper",
  "hyper-util",

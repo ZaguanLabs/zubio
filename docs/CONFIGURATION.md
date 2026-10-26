@@ -3,8 +3,8 @@
 **Current implementation:** configuration/discovery, HTTP/TLS static serving
 and fixed TCP/Unix HTTP proxying with pooling, streaming, SSE and HTTP/1.1
 WebSockets. `run`, private
-`status` and `reload` are available. FastCGI declarations remain schema models
-and **block runtime activation** until their handler is implemented. Full M3
+`status` and `reload` are available. Fixed-script FastCGI/PHP-FPM over both
+transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Conversion/verification are not implemented.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
@@ -109,6 +109,12 @@ global limit errors can point to the document start.
   absolute path or http(s) URL. Future request-dependent redirect construction
   must separately preserve escaping/public-origin policy.
 
+  FastCGI also accepts `authorization` (default false), controlling whether
+  Authorization becomes HTTP_AUTHORIZATION. Only the configured `script_name`
+  matches; with `path_info = true`, a slash-delimited suffix can become PATH_INFO.
+  An unrelated URL never selects another script. The ordinary path/source and
+  site/route guards still apply. No extension discovery or script-source fallback.
+
 Site and route tables can each contain an `access` table with optional `allow`
 and default-empty `deny` CIDR arrays (at most 256 entries each). Deny matches
 take precedence. Omitted `allow` imposes no additional restriction; an explicitly
@@ -122,7 +128,7 @@ trusted-proxy profile must not silently change this identity boundary.
 
 All fields are strict; counts/timeouts must be positive except explicitly noted
 pool capacities. These are initial development defaults, not production tuning.
-Integer storage bounds are u32 except the two u64 byte budgets below. The
+Integer storage bounds are u32 except byte budgets explicitly marked u64 below. The
 runtime uses fail-fast admission; production memory/load qualification remains
 a separate M0/M6 gate.
 
@@ -141,6 +147,10 @@ a separate M0/M6 gate.
 | body_bytes | 16777216 | bytes, u64 |
 | stream_buffer_bytes | 65536 | bytes |
 | buffered_bytes | 67108864 | aggregate bytes, u64 |
+| spool_file_bytes | 16777216 | per unknown-length upload, further capped by body_bytes |
+| spool_bytes | 536870912 | aggregate reserved disk bytes, u64 |
+| spool_uploads | 32 | concurrent unknown-length spool files |
+| spool_timeout_seconds | 60 | absolute spool lifetime through collection/replay |
 | handshake_timeout_seconds | 10 | seconds |
 | header_timeout_seconds | 10 | seconds |
 | progress_timeout_seconds | 30 | seconds |
@@ -166,8 +176,12 @@ on total RSS, allocator overhead or every TLS/library allocation.
 | max_requests | 1000 | completed requests per connection |
 | reuse | true | false requires zero idle connections |
 
-FastCGI requires `reuse = false` and `idle_connections = 0` for the planned
-single-request-per-connection implementation. HTTP pooling over TCP/Unix is implemented as described below; CoreX and full
+FastCGI requires `reuse = false` and `idle_connections = 0` for its
+single-request-per-connection implementation. Spool files are limited to
+1 byte..1 GiB each, with a containing aggregate budget up to 1 TiB and
+1..100000 concurrent files. Effective per-file size is min(body_bytes,
+spool_file_bytes); full-size disk reservations are conservative admission limits.
+HTTP pooling over TCP/Unix is implemented as described below; CoreX and full
 M3 acceptance remain pending.
 
 ## Read-only discovery model
@@ -362,3 +376,76 @@ headers/bodies, and actual accepted-connection isolation across routes, sites
 and generations. These are not CoreX/Nextcloud qualification. Actual CoreX
 persistence/restart/benchmarks, remaining fault/cancellation breadth and Nextcloud
 disposable-data workflows remain required M3 work.
+
+## PHP-FPM adapter
+
+The [FPM example](../config/zubio-fpm.example.toml) is a complete development
+configuration with explicit placeholder paths/names and a Unix endpoint. Replace
+the entire endpoint table for private TCP; never mix its fields. Inspect it with
+`zubio check --config config/zubio-fpm.example.toml --schema-only`; use ordinary
+preflight after replacing all deployment placeholders.
+
+Fixed mappings open only a named regular `.php` file below a prepared directory
+whose components reject symlinks. Recheck availability/type before forwarding;
+missing/replaced scripts fail without any static fallback. FPM executes the fixed
+SCRIPT_FILENAME pathname independently, so deployment must give both processes
+the intended namespace and protect script/ancestor paths from untrusted writes.
+The local descriptor check is not a claim that FPM executes that same descriptor
+across an external pathname replacement.
+
+Each exchange uses one fresh TCP/Unix connection, ID 1, responder role, no
+multiplexing/reuse/retry, with the shared pool/global socket, waiter, buffer and
+connect limits. Duplex request/output handling prevents write-before-read
+deadlocks. Meaningful physical I/O keeps the first-header wait alive while input
+is being sent; an absolute header deadline starts after input finishes. After
+headers, response reads must progress independently of upload traffic.
+
+Known-length input streams with exact byte counting. Unknown-length HTTP1/H2
+input is collected first into an anonymous 0600 O_TMPFILE beneath a pinned private
+runtime-directory descriptor; only then is its measured CONTENT_LENGTH sent.
+The filesystem must support O_TMPFILE: `run` probes it when preparing an FPM
+generation; read-only `check` does not create probe files. Collection and replay
+have an absolute spool lifetime. Full per-file disk and concurrency reservations
+precede collection. Each blocking filesystem job owns its file/data and blocking/
+buffer reservations until it actually finishes, including after waiter
+cancellation. Anonymous files leave no named upload files after process death;
+no startup scan deletes unrelated runtime files. Per-file size/aggregate admission
+limits return 413/503, lifetime expiry 408, and storage I/O failure 507. Private
+status exposes spool_reserved_bytes and spool_uploads_active.
+
+CGI parameters use the fixed script, explicit SCRIPT_NAME/PATH_INFO, canonical
+request path plus original query, actual method/protocol/TLS, configured public
+host/port and observed REMOTE_ADDR. Header identity sanitization is shared with
+HTTP proxying. HTTP_PROXY is never emitted. Distinct header names collapsing into
+the same uppercase/underscore environment name fail before 100-continue; repeated
+Cookie fields join with `; `, other eligible repeats with `, `. Ambiguous singular
+Content-Type/forwarded Authorization/Host fail. Authorization requires the explicit
+handler option. Parameters are unique, NUL-free and bounded to 128 pairs/64 KiB.
+
+Identity/hop-header stripping also covers underscore aliases before rebuilding
+trusted metadata, including for an HTTP upstream that later invokes CGI. For
+example X_Authenticated_User and Transfer_Encoding cannot reappear as trusted
+CGI variables after a downstream dash-to-underscore conversion.
+
+CGI headers can span records and use the maintained strict header parser. Reject
+invalid/duplicate Status, informational status, framing ambiguity, Transfer-Encoding,
+oversized headers and malformed fields. Location without Status becomes a browser
+302 redirect; CGI internal redirects are not emulated. Preserve repeated cookies
+and normal application headers after removing hop-by-hop fields. Ordinary response
+Content-Length is checked against output but removed from the HTTP head so final
+framing cannot hide an unvalidated terminal record. HEAD/304 may retain valid
+length metadata; HEAD output can be discarded within a bounded drain, while
+204/205/304 output is rejected. Bodyless responses require terminal validation
+before publication. An empty stdout record alone never completes an exchange;
+require a complete matching END_REQUEST with successful application/protocol
+status. Errors after publication close/reset the stream without a final success
+chunk or appended error response. Stderr is cumulatively capped at 64 KiB,
+discarded, and logged once as request ID plus byte count; no diagnostic text.
+
+Independent TCP/Unix fixtures cover these contracts. An explicit unprivileged
+real-FPM test additionally covers forms, multipart uploads, sessions/cookies,
+PATH_INFO, authorization, redirects, HEAD, missing scripts, source denial and a
+stopped backend. See [the decision/evidence](ADR_FASTCGI.md) for its invocation
+and version. It is excluded from the default test command until a reviewed FPM
+binary/session support is supplied. This validates the adapter against an isolated
+fixture, not the custom PHP site's deployed version, mappings or required uploads.

@@ -178,7 +178,7 @@ where
                 .encode(Message::Item((response, BodySize::None)), &mut output)?;
             write(&mut writer, &output, &state).await?;
         }
-        if context.is_proxy() {
+        if context.is_streaming() {
             let close = !codec.borrow().keep_alive()
                 || state.stop.is_cancelled()
                 || generation.retired.is_cancelled();

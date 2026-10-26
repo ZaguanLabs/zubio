@@ -230,6 +230,54 @@ PHP-FPM/PHP/container runtime; isolated real FPM validation must be arranged
 without modifying production. Actual CoreX/Nextcloud, M0/M2 and M5/M6 gates
 remain open. No production service/configuration changes.
 
+## Checkpoint 8 — TCP/Unix PHP-FPM handler and bounded spooling
+
+- Activate explicit fixed-script FastCGI mappings through the same physical
+  TCP/Unix connector/global socket and buffer admission used by HTTP. Fresh
+  connections, finite waiters/timeouts, no multiplexing/reuse/retry. Script
+  availability/type and approved PATH_INFO are checked without source fallback.
+- Trusted CGI metadata, explicit opt-in authorization, HTTP_PROXY prevention,
+  header/environment collision rejection before 100-continue, bounded strict
+  CGI headers and separate HTTP/body/terminal-status validation. Strip known
+  identity/hop fields including underscore aliases before downstream CGI
+  normalization; ordinary HTTP proxying shares this protection.
+- Counted known-length uploads and duplex response draining. First-header waits
+  can follow ongoing physical upload progress; body reads progress independently.
+  Preserve repeated cookies, redirects, HEAD/304 metadata and bodyless rules.
+  END_REQUEST remains mandatory; late errors terminate without a success trailer
+  or appended error response. Stderr becomes one numeric event, never raw text.
+- Unknown uploads spool to anonymous 0600 O_TMPFILE files under a pinned private
+  directory, with per-file/aggregate/concurrency/lifetime limits. File/data,
+  blocking and buffer permits move into filesystem jobs; cancelling their waiter
+  cannot release quotas early. Startup requires O_TMPFILE support, and anonymous
+  descriptor cleanup needs no named-file recovery sweep. Private status reports
+  active spool files and reserved disk bytes.
+- Eleven independent adapter tests parameterize TCP/Unix and exercise HTTP1/TLS
+  HTTP2, script guards, identity/auth, forms of input, early rejection, opposing
+  duplex pressure, slow uploads, exact CGI/terminal failures, stderr redaction,
+  real anonymous inode/mode checks, quotas/lifetime/cancellation and raw-pool
+  saturation. The configuration suite adds finite-spool-budget rejection cases.
+- The additional real-PHP test passes over both transports against an isolated,
+  unprivileged, one-worker **PHP-FPM 8.4.26** pool: forms, multipart uploads with
+  uploaded-file/hash checks, sessions/cookies, PATH_INFO, authorization, redirects,
+  HEAD, PHP source denial, missing scripts and stopped backends. Signed Mageia
+  RPMs were extracted privately; no package scripts/install or system service/
+  configuration/repository changes. Versions/hashes/invocation: [ADR_FASTCGI.md](ADR_FASTCGI.md).
+
+The default suite passes **88 tests** and explicitly ignores the external-runtime
+test; the separate reviewed-FPM invocation passes that test too (**89 executed
+tests total**). Formatting, ownership safety/negative control (eight roots),
+strict Clippy, offline release build and dependency checks pass locally. Httparse
+was already transitive and is now direct; graph remains 170 packages. Remote CI
+and its real-FPM gate remain unverified.
+
+This implements the initial M4 handler, **not the custom site's M4 qualification
+or the complete MVP**. Its deployed FPM was observed as 8.2.35, a different
+version. Actual script mappings/pool namespace/ownership, application/session/
+upload corpus and resource budgets remain required. M0/M2, actual CoreX/Nextcloud
+M3, safe conversion M5 and release/cutover M6 gates remain open. No production
+services were changed and no server/client source or fixtures were copied.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

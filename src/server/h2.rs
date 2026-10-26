@@ -95,7 +95,7 @@ async fn stream(
             .send_informational(head)
             .map_err(io::Error::other)?;
     }
-    if context.is_proxy() {
+    if context.is_streaming() {
         let length = context
             .headers
             .get(header::CONTENT_LENGTH)

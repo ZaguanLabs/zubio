@@ -1,6 +1,6 @@
 //! Fixed-target HTTP/1 upstreams. Transport is independent of authority/policy.
 
-mod headers;
+pub(in crate::server) mod headers;
 mod pool;
 pub(in crate::server) mod websocket;
 
@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) use pool::Pool;
 pub(super) use pool::Snapshot;
+pub(super) use pool::Tracked;
 
 use super::{RequestContext, seconds};
 use crate::{static_files::Representation, streaming::Payload};

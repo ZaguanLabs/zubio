@@ -1,0 +1,49 @@
+# Isolated-development placeholders, not fidelity inventory or production tuning.
+# `check --schema-only` needs no files. `run` requires the private directory,
+# approved script, existing FPM socket and O_TMPFILE-capable runtime filesystem.
+schema_version = 1
+
+[runtime]
+directory = "/run/zubio"
+
+[limits]
+body_bytes = 16777216
+spool_file_bytes = 16777216
+spool_bytes = 67108864
+spool_uploads = 4
+spool_timeout_seconds = 60
+
+[[listeners]]
+name = "development"
+address = "127.0.0.1:8081"
+
+[[upstreams]]
+name = "php-app"
+protocol = "fastcgi"
+
+[upstreams.endpoint]
+transport = "unix"
+path = "/run/php-fpm/app.sock"
+# For private TCP replace the complete endpoint table with:
+# transport = "tcp"
+# address = "127.0.0.1:9000"
+
+[upstreams.pool]
+connections = 4
+idle_connections = 0
+reuse = false
+waiting_requests = 4
+
+[[sites]]
+names = ["php.example.test"]
+public_origin = "http://php.example.test:8081"
+
+[[sites.routes]]
+prefix = "/index.php"
+[sites.routes.handler]
+kind = "fastcgi"
+upstream = "php-app"
+script = "/srv/php-app/index.php"
+script_name = "/index.php"
+path_info = false
+authorization = false

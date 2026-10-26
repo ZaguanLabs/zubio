@@ -1,10 +1,14 @@
-//! Bounded FastCGI responder wire primitives for the upcoming FPM handler.
+//! Bounded FastCGI responder wire primitives used by the fixed-script FPM handler.
 //!
 //! One request (ID 1) per connection, no multiplexing, keep-alive or replay.
-//! These primitives do not activate configured FastCGI routes. The adapter must
-//! still validate CGI headers/parameters, uploads and complete terminal status.
+//! The server adapter validates CGI headers/parameters, uploads and complete
+//! terminal status separately from these record-level primitives.
 
-use std::{io, time::Duration};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -32,7 +36,7 @@ impl Options {
     pub fn new(capacity: usize, progress: Duration) -> io::Result<Self> {
         if !(1..=1048576).contains(&capacity)
             || progress.is_zero()
-            || progress > Duration::from_secs(86400)
+            || progress > Duration::from_secs(u64::from(u32::MAX))
         {
             return Err(invalid("unsupported FastCGI buffer or progress limit"));
         }
@@ -237,6 +241,7 @@ pub struct ResponseReader<R> {
     stderr_limit: usize,
     finished: bool,
     failed: bool,
+    activity: Option<Arc<Mutex<tokio::time::Instant>>>,
 }
 
 impl<R: AsyncRead + Unpin> ResponseReader<R> {
@@ -254,7 +259,13 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
             stderr_limit,
             finished: false,
             failed: false,
+            activity: None,
         })
+    }
+
+    // Share physical I/O progress only while the application can wait for input.
+    pub(crate) fn share_progress(&mut self, activity: Option<Arc<Mutex<tokio::time::Instant>>>) {
+        self.activity = activity;
     }
 
     pub async fn next(&mut self) -> io::Result<Option<Event>> {
@@ -275,9 +286,7 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
             if let Some(mut record) = self.record.take() {
                 if record.remaining > 0 {
                     let mut bytes = vec![0; record.remaining.min(self.options.capacity)];
-                    let count =
-                        tokio::time::timeout(self.options.progress, self.io.read(&mut bytes))
-                            .await??;
+                    let count = self.read_some(&mut bytes).await?;
                     if count == 0 {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
@@ -355,13 +364,32 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
         }
     }
 
+    async fn read_some(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let Some(activity) = self.activity.clone() else {
+            return tokio::time::timeout(self.options.progress, self.io.read(bytes)).await?;
+        };
+        let reading = self.io.read(bytes);
+        tokio::pin!(reading);
+        loop {
+            let last = *activity.lock().unwrap_or_else(|p| p.into_inner());
+            tokio::select! {
+                result = &mut reading => return result,
+                _ = tokio::time::sleep_until(last + self.options.progress) => {
+                    if *activity.lock().unwrap_or_else(|p| p.into_inner()) == last {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "FastCGI made no progress"));
+                    }
+                }
+            }
+        }
+    }
+
     async fn padding(&mut self, count: usize) -> io::Result<()> {
         let mut bytes = [0; 255];
         self.read_exact(&mut bytes[..count]).await
     }
     async fn read_exact(&mut self, mut bytes: &mut [u8]) -> io::Result<()> {
         while !bytes.is_empty() {
-            let count = tokio::time::timeout(self.options.progress, self.io.read(bytes)).await??;
+            let count = self.read_some(bytes).await?;
             if count == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,

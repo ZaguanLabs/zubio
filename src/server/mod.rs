@@ -1,5 +1,6 @@
 //! Bounded listener/runtime integration. Protocol syntax belongs to dependencies.
 
+mod fpm;
 mod h1;
 mod h2;
 mod proxy;
@@ -37,6 +38,8 @@ struct Generation {
     config: ValidatedConfig,
     files: BTreeMap<(usize, usize), StaticFiles>,
     pools: BTreeMap<(usize, usize), Arc<proxy::Pool>>,
+    fpm: BTreeMap<(usize, usize), fpm::Mapping>,
+    spool_root: Option<Arc<crate::source::ReadRoot>>,
     hosts: BTreeMap<String, usize>,
     tls: Arc<rustls::ServerConfig>,
     retired: CancellationToken,
@@ -56,6 +59,8 @@ impl Generation {
         })?;
         let mut files = BTreeMap::new();
         let mut pools = BTreeMap::new();
+        let mut fpm = BTreeMap::new();
+        let mut spool_root = None;
         let mut hosts = BTreeMap::new();
         let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
         let mut tls_expiry_unix: Option<i64> = None;
@@ -117,10 +122,34 @@ impl Generation {
                             .ok_or_else(|| failure("HTTP upstream reference missing"))?;
                         pools.insert((site_index, route_index), proxy::Pool::new(upstream));
                     }
-                    Handler::Fastcgi { .. } => {
-                        return Err(failure(
-                            "this runtime checkpoint cannot activate FastCGI routes",
-                        ));
+                    Handler::Fastcgi {
+                        upstream,
+                        script,
+                        script_name,
+                        path_info,
+                        authorization,
+                    } => {
+                        let upstream = config
+                            .upstreams()
+                            .find(|candidate| candidate.name == *upstream)
+                            .ok_or_else(|| failure("FastCGI upstream reference missing"))?;
+                        pools.insert((site_index, route_index), proxy::Pool::new(upstream));
+                        fpm.insert(
+                            (site_index, route_index),
+                            fpm::Mapping::prepare(script, script_name, *path_info, *authorization)?,
+                        );
+                        if spool_root.is_none() {
+                            let root = crate::source::ReadRoot::new(&config.runtime().directory)?;
+                            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                            let metadata = root.open(Path::new(""))?.metadata()?;
+                            if metadata.uid() != rustix::process::geteuid().as_raw()
+                                || metadata.permissions().mode() & 0o777 != 0o700
+                            {
+                                return Err(failure("pinned spool directory permissions rejected"));
+                            }
+                            drop(root.anonymous()?);
+                            spool_root = Some(Arc::new(root));
+                        }
                     }
                     _ => {}
                 }
@@ -139,6 +168,8 @@ impl Generation {
             config,
             files,
             pools,
+            fpm,
+            spool_root,
             hosts,
             tls: Arc::new(tls),
             retired: CancellationToken::new(),
@@ -158,6 +189,8 @@ struct State {
     connections: Arc<Semaphore>,
     requests: Arc<Semaphore>,
     upstream_connections: Arc<Semaphore>,
+    spool_bytes: Arc<Semaphore>,
+    spool_uploads: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
     blocking: Arc<Semaphore>,
@@ -186,6 +219,8 @@ struct Status {
     active_requests: usize,
     upstream_connections: usize,
     buffer_reserved_bytes: u64,
+    spool_reserved_bytes: u64,
+    spool_uploads_active: usize,
     blocking_tasks_active: usize,
     handshakes_active: usize,
     accepted: u64,
@@ -273,6 +308,12 @@ impl State {
                 .limits
                 .buffered_bytes
                 .saturating_sub(self.buffers.available_permits() as u64),
+            spool_reserved_bytes: self
+                .limits
+                .spool_bytes
+                .saturating_sub(self.spool_bytes.available_permits() as u64),
+            spool_uploads_active: self.limits.spool_uploads as usize
+                - self.spool_uploads.available_permits(),
             blocking_tasks_active: generation.config.runtime().blocking_tasks as usize
                 - self.blocking.available_permits(),
             handshakes_active: self.limits.handshakes as usize
@@ -365,6 +406,9 @@ struct RequestContext {
 
 impl RequestContext {
     fn is_proxy(&self) -> bool {
+        self.is_streaming() && !self.generation.fpm.contains_key(&(self.site, self.route))
+    }
+    fn is_streaming(&self) -> bool {
         self.generation.pools.contains_key(&(self.site, self.route))
     }
     fn begin(
@@ -494,7 +538,7 @@ impl RequestContext {
             committed: Arc::new(AtomicBool::new(false)),
             started: std::time::Instant::now(),
         };
-        Ok(Self {
+        let mut context = Self {
             generation,
             site: site_index,
             route: route_index,
@@ -505,7 +549,17 @@ impl RequestContext {
             headers,
             secure: sni.is_some(),
             lease,
-        })
+        };
+        if context
+            .generation
+            .fpm
+            .contains_key(&(context.site, context.route))
+            && let Err(status) = fpm::parameters(&context, 0)
+        {
+            context.lease.status = status.as_u16();
+            return Err(status);
+        }
+        Ok(context)
     }
     async fn representation(
         &self,
@@ -554,6 +608,9 @@ impl RequestContext {
             }
             Handler::Proxy { .. } => {
                 proxy::respond(self, upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).await
+            }
+            Handler::Fastcgi { .. } => {
+                fpm::respond(self, upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).await
             }
             _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
         }
@@ -626,6 +683,11 @@ async fn serve(
         connections: Arc::new(Semaphore::new(limits.connections as usize)),
         requests: Arc::new(Semaphore::new(limits.active_requests as usize)),
         upstream_connections: Arc::new(Semaphore::new(limits.upstream_connections as usize)),
+        spool_bytes: Arc::new(Semaphore::new(
+            usize::try_from(limits.spool_bytes)
+                .map_err(|_| failure("spool budget exceeds platform"))?,
+        )),
+        spool_uploads: Arc::new(Semaphore::new(limits.spool_uploads as usize)),
         handshakes: Arc::new(Semaphore::new(limits.handshakes as usize)),
         buffers: Arc::new(Semaphore::new(
             usize::try_from(limits.buffered_bytes)

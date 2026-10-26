@@ -54,6 +54,10 @@ pub struct Limits {
     pub body_bytes: u64,
     pub stream_buffer_bytes: u32,
     pub buffered_bytes: u64,
+    pub spool_file_bytes: u32,
+    pub spool_bytes: u64,
+    pub spool_uploads: u32,
+    pub spool_timeout_seconds: u32,
     pub handshake_timeout_seconds: u32,
     pub header_timeout_seconds: u32,
     pub progress_timeout_seconds: u32,
@@ -77,6 +81,10 @@ impl Default for Limits {
             body_bytes: 16 * 1024 * 1024,
             stream_buffer_bytes: 65536,
             buffered_bytes: 64 * 1024 * 1024,
+            spool_file_bytes: 16 * 1024 * 1024,
+            spool_bytes: 512 * 1024 * 1024,
+            spool_uploads: 32,
+            spool_timeout_seconds: 60,
             handshake_timeout_seconds: 10,
             header_timeout_seconds: 10,
             progress_timeout_seconds: 30,
@@ -239,6 +247,8 @@ pub enum Handler {
         script_name: String,
         #[serde(default)]
         path_info: bool,
+        #[serde(default)]
+        authorization: bool,
     },
     Deny,
     Redirect {
@@ -522,6 +532,20 @@ impl ValidatedConfig {
             add(
                 "E_LIMIT_RANGE",
                 "protocol limits exceed supported ranges (headers 1..64 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1 TiB buffer budget)",
+                0..0,
+            );
+        }
+        if l.spool_file_bytes == 0
+            || l.spool_file_bytes > 1024 * 1024 * 1024
+            || l.spool_bytes < u64::from(l.spool_file_bytes)
+            || l.spool_bytes > 1024 * 1024 * 1024 * 1024
+            || l.spool_uploads == 0
+            || l.spool_uploads > 100000
+            || l.spool_timeout_seconds == 0
+        {
+            add(
+                "E_SPOOL",
+                "spooling needs 1 byte..1 GiB per file, a containing aggregate budget up to 1 TiB, 1..100000 uploads and a positive lifetime",
                 0..0,
             );
         }

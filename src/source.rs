@@ -102,6 +102,17 @@ pub(crate) struct ReadRoot {
 }
 
 impl ReadRoot {
+    /// Anonymous 0600 storage under the pinned directory; no pathname survives
+    /// cancellation or process death. Filesystems lacking O_TMPFILE fail closed.
+    pub(crate) fn anonymous(&self) -> io::Result<File> {
+        use rustix::fs::{Mode, OFlags};
+        Ok(File::from(rustix::fs::openat(
+            &self.directory,
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?))
+    }
     pub(crate) fn new(path: &Path) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags};
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
