@@ -30,7 +30,11 @@ pub(super) fn supports(source: &Report, r: &Rule) -> bool {
     let a = args(source, r.id);
     match source.source_kind {
         SourceKind::Apache => {
-            (r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+            (r.parent.is_none()
+                || matches!(
+                    parent_name(source, r).as_deref(),
+                    Some("virtualhost" | "directory")
+                ))
                 && name(source, r) == "header"
                 && match a {
                     [always, set, n, v] => {

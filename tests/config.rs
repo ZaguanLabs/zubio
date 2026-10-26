@@ -459,6 +459,51 @@ fn response_header_policies_are_typed_bounded_and_cannot_change_protocol_metadat
 }
 
 #[test]
+fn static_representation_rejects_unknown_modes_and_out_of_budget_mime_maps()
+-> Result<(), Box<dyn std::error::Error>> {
+    let base = EXAMPLE.replacen(
+        "kind = \"proxy\"\nupstream = \"corex\"",
+        "kind = \"static\"\nroot = \"/srv/site\"\nindex = []",
+        1,
+    );
+    config::parse(Path::new("static.toml"), &base).map_err(|e| format!("{e:?}"))?;
+    for options in [
+        "{mime_mode='unknown'}",
+        "{directory_redirect_status=302}",
+        "{default_type='invalid mime'}",
+        "{unrecognized=true}",
+    ] {
+        assert!(
+            config::parse(
+                Path::new("static.toml"),
+                &base.replacen(
+                    "index = []",
+                    &format!("index = []\nrepresentation = {options}"),
+                    1
+                )
+            )
+            .is_err()
+        );
+    }
+    let entries = (0..4097)
+        .map(|i| format!("ext{i}='text/plain'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        config::parse(
+            Path::new("static.toml"),
+            &base.replacen(
+                "index = []",
+                &format!("index = []\nmime_types={{{entries}}}"),
+                1
+            )
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn preflight_rejects_missing_roots_and_tls_material() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = common::Scratch::new()?;
     let root = scratch.path().join("absent");

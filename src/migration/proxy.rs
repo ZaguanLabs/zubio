@@ -1,7 +1,8 @@
 mod access;
 mod response_headers;
+mod static_files;
 
-use super::{Fallback, Issue};
+use super::{Fallback, Issue, StaticDeployment};
 use crate::{
     config::{self, Endpoint},
     discovery::{Disposition, Report, Rule, SourceKind},
@@ -20,15 +21,32 @@ pub(super) struct Plan {
     pub certificate: Option<(PathBuf, PathBuf)>,
     names: Vec<String>,
     origin: String,
-    endpoint: Endpoint,
-    authority: String,
-    original: bool,
-    fallback: bool,
-    pool: config::Pool,
+    handler: HandlerPlan,
     access: config::Access,
     pub access_rules: BTreeSet<usize>,
     response_headers: Vec<config::ResponseHeader>,
     pub header_rules: BTreeSet<usize>,
+    pub file_rules: BTreeSet<usize>,
+}
+
+enum HandlerPlan {
+    Proxy {
+        endpoint: Endpoint,
+        authority: String,
+        original: bool,
+        fallback: bool,
+        pool: config::Pool,
+    },
+    Static(static_files::Plan),
+}
+
+impl Plan {
+    pub(super) fn mime_entries(&self) -> usize {
+        match &self.handler {
+            HandlerPlan::Static(files) => files.mime_types.len(),
+            _ => 0,
+        }
+    }
 }
 
 fn args(source: &Report, id: usize) -> &[String] {
@@ -46,7 +64,11 @@ fn name(source: &Report, rule: &Rule) -> String {
     if source.source_kind == SourceKind::Apache {
         rule.directive.to_ascii_lowercase()
     } else {
-        rule.directive.clone()
+        source
+            .captured
+            .get(rule.id.saturating_sub(1))
+            .filter(|c| c.id == rule.id)
+            .map_or_else(|| rule.directive.clone(), |c| c.directive.clone())
     }
 }
 fn parent_name(source: &Report, r: &Rule) -> Option<String> {
@@ -78,6 +100,13 @@ pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str,
             Disposition::Supported,
             "S_RESPONSE_HEADERS",
             "literal response-header policy; table semantics, status selection, inheritance and native budgets are checked before output",
+        );
+    }
+    if static_files::supports(source, r) {
+        return (
+            Disposition::Supported,
+            "S_STATIC_SUBSET",
+            "literal static-file declaration; root mapping, MIME/index inheritance, override/symlink policy and effective site checks are required before output",
         );
     }
     let a = args(source, r.id);
@@ -265,50 +294,46 @@ pub(super) fn plan(
     scope: usize,
     ids: &[usize],
     origin: String,
+    files: Option<StaticDeployment>,
 ) -> Result<Plan, Vec<Issue>> {
-    build_plan(source, scope, ids, origin).map_err(|issue| vec![issue])
+    build_plan(source, scope, ids, origin, files).map_err(|issue| vec![issue])
 }
 
-fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> Result<Plan, Issue> {
+fn build_plan(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    origin: String,
+    files: Option<StaticDeployment>,
+) -> Result<Plan, Issue> {
     let site_names = names(source, scope)?;
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let r = rule(source, scope)
         .ok_or_else(|| fail("E_SITE_SCOPE", "source site occurrence is missing"))?;
-    let (levels, cohort, tls, target, authority, original) = match source.source_kind {
+    let (levels, cohort, tls) = match source.source_kind {
         SourceKind::Apache => {
-            let levels = [None, Some(scope)];
-            for key in ["proxyrequests", "proxypreservehost"] {
-                if value(source, scalar(source, scope, ids, key, &levels)?)
-                    .is_none_or(|v| !v.eq_ignore_ascii_case("off"))
-                {
-                    return Err(fail(
-                        "E_PROXY_POLICY",
-                        "require explicit effective ProxyRequests Off and ProxyPreserveHost Off",
-                    ));
-                }
-            }
             let listen = scalar(source, scope, ids, "listen", &[None])?
                 .ok_or_else(|| fail("E_SOURCE_LISTENER", "require one literal global Listen"))?;
-            let listen =
-                listen_key(value(source, Some(listen)).unwrap_or_default()).ok_or_else(|| {
+            let listen = value(source, Some(listen))
+                .and_then(listen_key)
+                .ok_or_else(|| {
                     fail(
                         "E_SOURCE_LISTENER",
                         "source Listen needs a numeric address or explicit port",
                     )
                 })?;
-            let address = args(source, scope);
-            let address = address
+            let addresses = args(source, scope);
+            let address = addresses
                 .first()
-                .filter(|_| address.len() == 1)
-                .and_then(|a| listen_key(a))
+                .filter(|_| addresses.len() == 1)
+                .and_then(|s| listen_key(s))
                 .ok_or_else(|| {
                     fail(
                         "E_SOURCE_LISTENER",
                         "require one literal VirtualHost address/port",
                     )
                 })?;
-            let listen_port = listen.rsplit(':').next();
-            if listen_port != address.rsplit(':').next()
+            if listen.rsplit(':').next() != address.rsplit(':').next()
                 || !(address.starts_with("*:") || listen == address)
             {
                 return Err(fail(
@@ -316,39 +341,15 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
                     "VirtualHost does not resolve to the explicit Listen cohort",
                 ));
             }
-            let pass =
-                scalar(source, scope, ids, "proxypass", &[Some(scope)])?.ok_or_else(|| {
-                    fail(
-                        "E_PROXY_ROUTE",
-                        "require one root ProxyPass with disablereuse=on",
-                    )
-                })?;
-            let pass_args = args(source, pass.id);
-            if pass_args.len() != 3
-                || pass_args[0] != "/"
-                || !pass_args[2].eq_ignore_ascii_case("disablereuse=on")
-            {
-                return Err(fail(
-                    "E_PROXY_ROUTE",
-                    "non-root mappings, ordering, options and reuse policies remain blocked",
-                ));
-            }
-            let (endpoint, authority) = apache_target(&pass_args[1]).ok_or_else(|| fail("E_PROXY_TARGET", "require root HTTP URL with private numeric TCP address or explicit Unix path and authority; no credentials/URI replacement"))?;
+            let levels = vec![None, Some(scope)];
             let tls = value(source, scalar(source, scope, ids, "sslengine", &levels)?)
                 .is_some_and(|v| v.eq_ignore_ascii_case("on"));
-            (
-                levels.to_vec(),
-                format!("{listen}|{address}"),
-                tls,
-                endpoint,
-                authority,
-                false,
-            )
+            (levels, format!("{listen}|{address}"), tls)
         }
         SourceKind::Nginx => {
             let http = r
                 .parent
-                .filter(|parent| rule(source, *parent).is_some_and(|r| name(source, r) == "http"))
+                .filter(|id| rule(source, *id).is_some_and(|r| name(source, r) == "http"))
                 .ok_or_else(|| {
                     fail("E_SITE_SCOPE", "server must be a direct HTTP context child")
                 })?;
@@ -363,74 +364,6 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
                     "require exactly one literal root prefix location; nested/regex/ordered alternatives remain blocked",
                 ));
             }
-            let location = locations[0].id;
-            let levels = vec![None, Some(http), Some(scope), Some(location)];
-            for (key, expected) in [
-                ("proxy_http_version", "1.1"),
-                ("proxy_buffering", "off"),
-                ("proxy_request_buffering", "off"),
-                ("proxy_next_upstream", "off"),
-                ("proxy_redirect", "off"),
-            ] {
-                if value(source, scalar(source, scope, ids, key, &levels)?) != Some(expected) {
-                    return Err(fail(
-                        "E_PROXY_POLICY",
-                        "require explicit HTTP/1.1, buffering/request-buffering off, next-upstream off and redirect rewriting off",
-                    ));
-                }
-            }
-            // nginx inherits the entire proxy_set_header array only when this level
-            // has none. Never merge individual header names across levels.
-            let mut headers = vec![];
-            for level in &levels {
-                let local: Vec<_> = ids
-                    .iter()
-                    .filter_map(|id| rule(source, *id))
-                    .filter(|r| r.parent == *level && name(source, r) == "proxy_set_header")
-                    .collect();
-                if !local.is_empty() {
-                    headers = local;
-                }
-            }
-            let mut host = None;
-            let mut connection = None;
-            for r in headers {
-                let a = args(source, r.id);
-                if a.len() != 2 {
-                    return Err(fail(
-                        "E_PROXY_HEADERS",
-                        "malformed effective proxy header array",
-                    ));
-                }
-                let slot = if a[0].eq_ignore_ascii_case("host") {
-                    &mut host
-                } else if a[0].eq_ignore_ascii_case("connection") {
-                    &mut connection
-                } else {
-                    return Err(fail("E_PROXY_HEADERS", "unmapped effective proxy header"));
-                };
-                if slot.replace(a[1].clone()).is_some() {
-                    return Err(fail(
-                        "E_PROXY_HEADERS",
-                        "duplicate effective proxy header name",
-                    ));
-                }
-            }
-            let authority = host.filter(|v| config::valid_authority(v)).ok_or_else(|| fail("E_PROXY_HEADERS", "require an effective literal Host and Connection close at the same inherited header-array level"))?;
-            if connection.as_deref() != Some("close") {
-                return Err(fail(
-                    "E_PROXY_HEADERS",
-                    "require explicit Connection close; direct URL backend reuse is disabled",
-                ));
-            }
-            let pass =
-                scalar(source, scope, ids, "proxy_pass", &[Some(location)])?.ok_or_else(|| {
-                    fail(
-                        "E_PROXY_ROUTE",
-                        "root location requires a direct fixed proxy_pass",
-                    )
-                })?;
-            let target = value(source, Some(pass)).and_then(nginx_target).ok_or_else(|| fail("E_PROXY_TARGET", "require a URI-less HTTP private numeric TCP or pathname Unix URL; groups/DNS/URI replacement are blocked"))?;
             let listen =
                 scalar(source, scope, ids, "listen", &[Some(scope)])?.ok_or_else(|| {
                     fail(
@@ -445,17 +378,20 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
                     "listen needs a numeric address or explicit port",
                 )
             })?;
-            let tls = a.iter().skip(1).any(|v| v == "ssl");
-            (levels, cohort, tls, target, authority, true)
+            (
+                vec![None, Some(http), Some(scope), Some(locations[0].id)],
+                cohort,
+                a.iter().skip(1).any(|v| v == "ssl"),
+            )
         }
     };
-    let (cert_key, private_key) = if source.source_kind == SourceKind::Apache {
+    let (cert_key, key_key) = if source.source_kind == SourceKind::Apache {
         ("sslcertificatefile", "sslcertificatekeyfile")
     } else {
         ("ssl_certificate", "ssl_certificate_key")
     };
     let cert = value(source, scalar(source, scope, ids, cert_key, &levels)?);
-    let key = value(source, scalar(source, scope, ids, private_key, &levels)?);
+    let key = value(source, scalar(source, scope, ids, key_key, &levels)?);
     let certificate = match (tls, cert, key) {
         (true, Some(cert), Some(key))
             if Path::new(cert).is_absolute() && Path::new(key).is_absolute() =>
@@ -480,22 +416,173 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
         ));
     }
     let (access, access_rules) = access::plan(source, scope, ids, &levels)?;
-    let (response_headers, header_rules) = response_headers::plan(source, scope, ids, &levels)?;
+    let (handler, file_rules) = if let Some(files) = files {
+        if origin_uri
+            .host()
+            .is_none_or(|host| !host.eq_ignore_ascii_case(&site_names[0]))
+            || origin_uri.port_u16().is_some()
+        {
+            return Err(fail(
+                "E_STATIC_ORIGIN",
+                "canonical static redirects require the primary source name and protocol-default public port",
+            ));
+        }
+        if ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .any(|r| matches!(name(source, r).as_str(), "proxypass" | "proxy_pass"))
+        {
+            return Err(fail(
+                "E_STATIC_HANDLER",
+                "a static root cannot also select a proxy handler",
+            ));
+        }
+        let (plan, rules) = static_files::plan(source, scope, ids, &levels, files)?;
+        (HandlerPlan::Static(plan), rules)
+    } else {
+        if static_files::present(source, ids) {
+            return Err(fail(
+                "E_STATIC_CONTRACT",
+                "static declarations require an explicit files target-root/policy contract; they cannot be discarded by a proxy mapping",
+            ));
+        }
+        (proxy_handler(source, scope, ids, &levels)?, BTreeSet::new())
+    };
+    let header_levels = match &handler {
+        HandlerPlan::Static(files) => &files.policy_levels,
+        _ => &levels,
+    };
+    let (response_headers, header_rules) =
+        response_headers::plan(source, scope, ids, header_levels)?;
     Ok(Plan {
         scope,
         cohort,
         certificate,
         names: site_names,
         origin,
-        endpoint: target,
-        authority,
-        original,
-        fallback: false,
-        pool: closed_pool(),
+        handler,
         access,
         access_rules,
         response_headers,
         header_rules,
+        file_rules,
+    })
+}
+
+fn proxy_handler(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    levels: &[Option<usize>],
+) -> Result<HandlerPlan, Issue> {
+    let fail = |code, reason| issue(scope, Some(scope), code, reason);
+    let (endpoint, authority, original) = match source.source_kind {
+        SourceKind::Apache => {
+            for key in ["proxyrequests", "proxypreservehost"] {
+                if value(source, scalar(source, scope, ids, key, levels)?)
+                    .is_none_or(|v| !v.eq_ignore_ascii_case("off"))
+                {
+                    return Err(fail(
+                        "E_PROXY_POLICY",
+                        "require explicit effective ProxyRequests Off and ProxyPreserveHost Off",
+                    ));
+                }
+            }
+            let pass =
+                scalar(source, scope, ids, "proxypass", &[Some(scope)])?.ok_or_else(|| {
+                    fail(
+                        "E_PROXY_ROUTE",
+                        "require one root ProxyPass with disablereuse=on",
+                    )
+                })?;
+            let a = args(source, pass.id);
+            if a.len() != 3 || a[0] != "/" || !a[2].eq_ignore_ascii_case("disablereuse=on") {
+                return Err(fail(
+                    "E_PROXY_ROUTE",
+                    "non-root mappings, ordering, options and reuse policies remain blocked",
+                ));
+            }
+            let (endpoint,authority)=apache_target(&a[1]).ok_or_else(||fail("E_PROXY_TARGET","require root HTTP URL with private numeric TCP address or explicit Unix path and authority; no credentials/URI replacement"))?;
+            (endpoint, authority, false)
+        }
+        SourceKind::Nginx => {
+            for (key, expected) in [
+                ("proxy_http_version", "1.1"),
+                ("proxy_buffering", "off"),
+                ("proxy_request_buffering", "off"),
+                ("proxy_next_upstream", "off"),
+                ("proxy_redirect", "off"),
+            ] {
+                if value(source, scalar(source, scope, ids, key, levels)?) != Some(expected) {
+                    return Err(fail(
+                        "E_PROXY_POLICY",
+                        "require explicit HTTP/1.1, buffering/request-buffering off, next-upstream off and redirect rewriting off",
+                    ));
+                }
+            }
+            let mut headers = vec![];
+            for level in levels {
+                let local: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| rule(source, *id))
+                    .filter(|r| r.parent == *level && name(source, r) == "proxy_set_header")
+                    .collect();
+                if !local.is_empty() {
+                    headers = local;
+                }
+            }
+            let (mut host, mut connection) = (None, None);
+            for r in headers {
+                let a = args(source, r.id);
+                if a.len() != 2 {
+                    return Err(fail(
+                        "E_PROXY_HEADERS",
+                        "malformed effective proxy header array",
+                    ));
+                }
+                let slot = if a[0].eq_ignore_ascii_case("host") {
+                    &mut host
+                } else if a[0].eq_ignore_ascii_case("connection") {
+                    &mut connection
+                } else {
+                    return Err(fail("E_PROXY_HEADERS", "unmapped effective proxy header"));
+                };
+                if slot.replace(a[1].clone()).is_some() {
+                    return Err(fail(
+                        "E_PROXY_HEADERS",
+                        "duplicate effective proxy header name",
+                    ));
+                }
+            }
+            let authority=host.filter(|v|config::valid_authority(v)).ok_or_else(||fail("E_PROXY_HEADERS","require an effective literal Host and Connection close at the same inherited header-array level"))?;
+            if connection.as_deref() != Some("close") {
+                return Err(fail(
+                    "E_PROXY_HEADERS",
+                    "require explicit Connection close; direct URL backend reuse is disabled",
+                ));
+            }
+            let location = levels
+                .last()
+                .copied()
+                .flatten()
+                .ok_or_else(|| fail("E_PROXY_ROUTE", "root location is missing"))?;
+            let pass =
+                scalar(source, scope, ids, "proxy_pass", &[Some(location)])?.ok_or_else(|| {
+                    fail(
+                        "E_PROXY_ROUTE",
+                        "root location requires a direct fixed proxy_pass",
+                    )
+                })?;
+            let endpoint=value(source,Some(pass)).and_then(nginx_target).ok_or_else(||fail("E_PROXY_TARGET","require a URI-less HTTP private numeric TCP or pathname Unix URL; groups/DNS/URI replacement are blocked"))?;
+            (endpoint, authority, true)
+        }
+    };
+    Ok(HandlerPlan::Proxy {
+        endpoint,
+        authority,
+        original,
+        fallback: false,
+        pool: closed_pool(),
     })
 }
 
@@ -675,15 +762,18 @@ fn fallback_inner(
         certificate,
         names: names(source, scope)?,
         origin,
-        endpoint: contract.endpoint,
-        authority,
-        original: true,
-        fallback: true,
-        pool: contract.pool,
+        handler: HandlerPlan::Proxy {
+            endpoint: contract.endpoint,
+            authority,
+            original: true,
+            fallback: true,
+            pool: contract.pool,
+        },
         access: config::Access::default(),
         access_rules: BTreeSet::new(),
         response_headers: vec![],
         header_rules: BTreeSet::new(),
+        file_rules: BTreeSet::new(),
     })
 }
 
@@ -836,8 +926,17 @@ pub(super) fn emit(
         numeric_table(&mut text, "limits", limits)?;
     }
     for plan in plans {
-        text.push_str(&format!("\n[[upstreams]]\nname = \"source_{}\"\nprotocol = \"http\"\nauthority = {}\n[upstreams.endpoint]\n", plan.scope, q(&plan.authority)?));
-        match &plan.endpoint {
+        let HandlerPlan::Proxy {
+            endpoint,
+            authority,
+            pool,
+            ..
+        } = &plan.handler
+        else {
+            continue;
+        };
+        text.push_str(&format!("\n[[upstreams]]\nname = \"source_{}\"\nprotocol = \"http\"\nauthority = {}\n[upstreams.endpoint]\n", plan.scope, q(authority)?));
+        match endpoint {
             Endpoint::Tcp { address } => text.push_str(&format!(
                 "transport = \"tcp\"\naddress = {}\n",
                 q(&address.to_string())?
@@ -849,7 +948,7 @@ pub(super) fn emit(
                     .ok_or_else(|| io::Error::other("Unix path must be UTF-8"))?)?
             )),
         }
-        numeric_table(&mut text, "upstreams.pool", &plan.pool)?;
+        numeric_table(&mut text, "upstreams.pool", pool)?;
     }
     for plan in plans {
         let names = plan
@@ -924,24 +1023,19 @@ pub(super) fn emit(
                 }
             }
         }
-        text.push_str(&format!(
-            "[sites.routes.handler]\nkind = \"{}\"\nupstream = \"source_{}\"\nwebsocket = false\n",
-            if plan.fallback {
-                "apache_fallback"
-            } else {
-                "proxy"
-            },
-            plan.scope
-        ));
-        if !plan.fallback {
-            text.push_str(&format!(
-                "request_target = \"{}\"\n",
-                if plan.original {
-                    "original"
-                } else {
-                    "canonical"
+        match &plan.handler {
+            HandlerPlan::Static(files) => text.push_str(&static_files::emit(files)?),
+            HandlerPlan::Proxy {
+                original, fallback, ..
+            } => {
+                text.push_str(&format!("[sites.routes.handler]\nkind = \"{}\"\nupstream = \"source_{}\"\nwebsocket = false\n",if *fallback {"apache_fallback"}else{"proxy"},plan.scope));
+                if !fallback {
+                    text.push_str(&format!(
+                        "request_target = \"{}\"\n",
+                        if *original { "original" } else { "canonical" }
+                    ));
                 }
-            ));
+            }
         }
     }
     Ok(text)

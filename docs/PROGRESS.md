@@ -731,3 +731,51 @@ actual application qualification, CoreX persistence/three-way measurements and
 M0/M6 production inventory, budgets, renewal, reproducible release, service/
 rollback rehearsal and authorized cutover remain open. No production workload,
 service or configuration was changed.
+
+## Checkpoint 18 — explicit static conversion and captured MIME assets
+
+- Compile the initial Apache/nginx static subset into one native file route,
+  with an explicit target root and `zubio_static_v1` representation contract.
+  Preserve supported MIME/index inheritance, canonical 301 directory redirects,
+  literal response headers and disabled ETags. Native weak validator identities,
+  protected files and known error-header differences remain explicit choices.
+- Require proven disabled Apache overrides and restrictive directory policy, or
+  nginx no-follow symlink policy. Unsupported contexts, handlers and dynamic
+  values block output. Never infer permission to read an imported document root
+  or discard static declarations through a proxy-only contract.
+- Capture global Apache TypesConfig assets through the existing contained source
+  namespace and shared file/byte budgets. Resolve relative paths after config
+  discovery, bind assets into source_sha256 and keep contents out of JSON/Debug.
+  nginx type values are private too; expanded literal types includes work.
+  Bound MIME tables to 4096 mappings per handler and 16384 per selection, with
+  existing source-rule/native-output limits. Missing assets never use host paths.
+- Add closed MIME modes and explicit static representation options while keeping
+  native defaults. Empty indexes disable index lookup; disabled ETags preserve
+  wildcard/date precondition handling. No dependency or feature was added.
+
+The final complete run passes all **159 tests**, including six explicitly enabled
+external-runtime tests; default execution is **153 plus six ignores**. The new
+static source fixture checks four source/candidate pairs: 62 paired response
+cases and eight native protected-file requests, **132 requests total**. It checks
+successful file/HEAD/MIME/cache/range behavior, canonical escaped redirects,
+403/404/416 decisions, conditional validators and disabled index/ETag variants.
+Malformed .htaccess stays ignored and unchanged with overrides disabled. Source
+bytes/hashes remain unchanged. The isolated binaries remain Apache 2.4.68 and
+nginx 1.30.4; these checks do not qualify deployed modules or actual sites.
+
+Formatting, strict all-target Clippy, ownership safety/negative control (ten
+roots), offline release build and audit/deny gates pass locally. The unchanged
+lockfile has 170 packages; RustSec has 1378 advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, with no findings or informational
+warnings. Remote CI remains unverified. Contracts, source references and limits
+are in [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md),
+[CONVERSION.md](CONVERSION.md) and [CONFIGURATION.md](CONFIGURATION.md). No
+upstream implementation, comment, sample or test was copied or translated; all
+owned Rust remains safe.
+
+This advances static conversion, not full M5/MVP completion. PHP/redirect and
+broader policy conversion, active .htaccess analysis, actual static/application
+qualification, CoreX persistence/three-way benchmarks and M0/M6 production
+inventory, budgets, renewal, reproducible release, service/rollback rehearsal
+and authorized cutover remain open. No production workload, service or
+configuration was changed.

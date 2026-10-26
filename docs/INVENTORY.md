@@ -61,6 +61,14 @@ measurements and production budgets still require evidence. Never fill these
 from example names/ports/socket paths. Store sensitive findings privately and
 retain only a redacted evidence index here.
 
+Static qualification additionally needs the effective global Apache TypesConfig
+asset in the protected logical snapshot namespace. Inspection captures its data
+separately and binds its hash into source_sha256; missing assets do not fall back
+to local host files. The existing configuration-capture counts above do not prove
+that MIME assets or application trees have been captured/qualified. See
+[ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md) for the explicit mapping,
+disabled-override subset and remaining active .htaccess gate.
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.

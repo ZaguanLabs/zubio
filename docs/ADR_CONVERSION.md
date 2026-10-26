@@ -1,6 +1,6 @@
 # Conversion decision and isolated source-server evidence
 
-Status: initial proxy and literal address/response-header conversion implemented.
+Status: initial static/proxy and literal address/response-header conversion implemented.
 Full M5/site qualification remains open.
 
 Use a normalized occurrence/scope model and an explicit snapshot-bound deployment
@@ -10,13 +10,14 @@ Unresolved name ownership can affect other sites and therefore blocks the whole
 selection. Source inheritance and request-target forms stay explicit.
 
 The initial subset is in [CONVERSION.md](CONVERSION.md); literal address-policy
-semantics and evidence are in [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md). It
-requires explicit source HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
+semantics and evidence are in [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md).
+The proxy subset requires explicit HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
 policies. Adding a second route, unknown auth/module/header/filesystem behavior,
 URI replacement or ambiguous context cannot retain a previously successful
-native export. Static/PHP conversion, broader access/header policy and native
-`.htaccess` analysis remain unimplemented. Explicit whole-site Apache fallback
-retains source application policy without calling it translated; its contract and trust boundary
+native export. PHP/redirect conversion, broader access/header policy and active
+`.htaccess` analysis remain unimplemented. Static file/override/MIME semantics are
+in [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md). Explicit whole-site Apache
+fallback retains source application policy without calling it translated; its contract and trust boundary
 are in [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback).
 
 Literal response-header table/inheritance semantics and real-source comparison

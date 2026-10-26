@@ -26,6 +26,28 @@ fn nginx(extra: &str) -> String {
         "worker_processes 1;\nevents {{ worker_connections 64; }}\nhttp {{\nproxy_http_version 1.1;\nproxy_buffering off;\nproxy_request_buffering off;\nproxy_next_upstream off;\nproxy_redirect off;\nproxy_set_header Host backend.test;\nproxy_set_header Connection close;\nserver {{ listen 127.0.0.1:18080; server_name public.test;\nlocation / {{ proxy_pass http://127.0.0.1:5880; {extra} }}\n}}\n}}\n"
     )
 }
+
+fn static_source(kind: SourceKind, root: &Path, mime: &Path, extra: &str) -> String {
+    match kind {
+        SourceKind::Apache => format!(
+            "Listen 127.0.0.1:18080\nTypesConfig {mime:?}\n<Directory />\nAllowOverride None\nAllowOverrideList None\nOptions None\nRequire all denied\n</Directory>\n<VirtualHost 127.0.0.1:18080>\nServerName public.test\nServerAlias alias.test\nDocumentRoot {root:?}\nUseCanonicalName On\nUseCanonicalPhysicalPort Off\n<Directory {root:?}>\nAllowOverride None\nAllowOverrideList None\nOptions None\nAuthMerging Off\nRequire all granted\nDirectoryIndex missing.html index.html\nDirectorySlash On\nDirectoryIndexRedirect Off\nAcceptPathInfo Off\nAddDefaultCharset Off\nFileETag None\nHeader always set X-Static-Policy active\n</Directory>\n{extra}\n</VirtualHost>\n"
+        ),
+        SourceKind::Nginx => format!(
+            "worker_processes 1;\nevents {{worker_connections 64;}}\nhttp {{\ntypes {{text/html html; text/plain txt; text/css css;}}\ndefault_type application/octet-stream;\ndisable_symlinks on;\nautoindex off;\ncharset off;\netag off;\nserver_name_in_redirect on;\nport_in_redirect off;\nabsolute_redirect on;\nserver {{listen 127.0.0.1:18080;server_name public.test alias.test;\nlocation / {{root {root:?};index missing.html index.html;\nadd_header X-Static-Policy active always;\n{extra}\n}}\n}}\n}}\n"
+        ),
+    }
+}
+
+fn file_deployment(report: &Report, runtime: &Path, root: &Path) -> String {
+    format!(
+        "{}[sites.files]\nroot = {root:?}\nrepresentation_policy = 'zubio_static_v1'\n",
+        deployment(
+            report,
+            runtime,
+            &[(scopes(report)[0], "http://public.test")]
+        )
+    )
+}
 fn inspect(scratch: &common::Scratch, kind: SourceKind, text: &str) -> Result<Report> {
     let source = scratch.write("source/server.conf", text)?;
     Ok(discovery::inspect(Options {
@@ -79,6 +101,233 @@ fn fallback_deployment(report: &Report, runtime: &Path, scope: usize, endpoint: 
     format!(
         "{profile}[sites.fallback]\nauthority_policy = 'validated_request'\nhttps_policy = 'trusted_forwarded'\nclient_ip_policy = 'trusted_forwarded'\napplication_policy = 'retained_apache'\n[sites.fallback.endpoint]\n{endpoint}\n"
     )
+}
+
+#[test]
+fn static_conversion_requires_explicit_roots_and_preserves_file_policy_provenance() -> Result {
+    let scratch = common::Scratch::new()?;
+    let root = scratch.path().join("public");
+    scratch.write("public/index.html", "fixture")?;
+    let mime = scratch.write("source/mime.types", "text/html html\ntext/plain txt\n")?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        let source = static_source(kind, &root, &mime, "");
+        let report = inspect(&scratch, kind, &source)?;
+        let profile = file_deployment(&report, scratch.path(), &root);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let candidate: toml::Value =
+            toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+        assert!(candidate.get("upstreams").is_none());
+        let handler = &candidate["sites"][0]["routes"][0]["handler"];
+        assert_eq!(handler["kind"].as_str(), Some("static"));
+        assert_eq!(
+            handler["representation"]["directory_redirect_status"].as_integer(),
+            Some(301)
+        );
+        assert_eq!(handler["representation"]["etag"].as_bool(), Some(false));
+        assert_eq!(handler["mime_types"]["html"].as_str(), Some("text/html"));
+        for r in compiled
+            .report
+            .rules
+            .iter()
+            .filter(|r| r.code == "S_STATIC_SUBSET")
+        {
+            assert_eq!(r.generated, ["sites[0].routes[0].handler"]);
+        }
+        let report = inspect(&scratch, kind, &source)?;
+        let no_contract = deployment(
+            &report,
+            scratch.path(),
+            &[(scopes(&report)[0], "http://public.test")],
+        );
+        let blocked = migration::compile(report, no_contract.as_bytes());
+        assert!(!blocked.report.compatible);
+        assert!(
+            blocked
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_STATIC_CONTRACT")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unrepresented_static_handlers_overrides_contexts_and_mime_data_cannot_export() -> Result {
+    let scratch = common::Scratch::new()?;
+    let root = scratch.path().join("public");
+    scratch.write("public/index.html", "fixture")?;
+    let mime = scratch.write("source/mime.types", "text/html html\n")?;
+    let apache_base = static_source(SourceKind::Apache, &root, &mime, "");
+    let nginx_base = static_source(SourceKind::Nginx, &root, &mime, "");
+    let rows = scratch.write(
+        "source/rows.types",
+        "text/html html; text/plain txt; text/css css;\n",
+    )?;
+    let included = nginx_base.replace(
+        "types {text/html html; text/plain txt; text/css css;}",
+        &format!("types {{include {rows:?};}}"),
+    );
+    let report = inspect(&scratch, SourceKind::Nginx, &included)?;
+    let profile = file_deployment(&report, scratch.path(), &root);
+    let compiled = migration::compile(report, profile.as_bytes());
+    assert!(compiled.report.compatible, "{compiled:?}");
+    for (kind, text) in [
+        (
+            SourceKind::Apache,
+            apache_base.replacen("AllowOverride None", "AllowOverride All", 1),
+        ),
+        (
+            SourceKind::Apache,
+            apache_base.replacen("AllowOverrideList None", "AllowOverrideList Require", 1),
+        ),
+        (
+            SourceKind::Apache,
+            apache_base.replacen("Options None", "Options FollowSymLinks", 1),
+        ),
+        (
+            SourceKind::Apache,
+            apache_base.replace("AuthMerging Off", "AuthMerging And"),
+        ),
+        (
+            SourceKind::Apache,
+            apache_base.replace("Require all granted", "Require valid-user"),
+        ),
+        (
+            SourceKind::Apache,
+            apache_base.replace(
+                "DirectoryIndex missing.html index.html",
+                "DirectoryIndex index.php",
+            ),
+        ),
+        (
+            SourceKind::Apache,
+            static_source(
+                SourceKind::Apache,
+                &root,
+                &mime,
+                "<Files private.txt>\nRequire all denied\n</Files>",
+            ),
+        ),
+        (
+            SourceKind::Apache,
+            static_source(SourceKind::Apache, &root, &mime, "AddType"),
+        ),
+        (
+            SourceKind::Apache,
+            static_source(
+                SourceKind::Apache,
+                &root,
+                &mime,
+                "ProxyPass / http://127.0.0.1:5880/ disablereuse=on",
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx_base.replace("disable_symlinks on", "disable_symlinks off"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx_base.replace("autoindex off", "autoindex on"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx_base.replace("charset off", "charset utf-8"),
+        ),
+        (
+            SourceKind::Nginx,
+            static_source(
+                SourceKind::Nginx,
+                &root,
+                &mime,
+                "try_files $uri /index.html;",
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            static_source(
+                SourceKind::Nginx,
+                &root,
+                &mime,
+                "types {text/html html; text/plain html;}",
+            ),
+        ),
+    ] {
+        let report = inspect(&scratch, kind, &text)?;
+        let profile = file_deployment(&report, scratch.path(), &root);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(!compiled.report.compatible, "accepted {text}: {compiled:?}");
+        assert!(compiled.candidate().is_none());
+    }
+    let per_vhost = static_source(
+        SourceKind::Apache,
+        &root,
+        &mime,
+        "TypesConfig /unread/table.types",
+    );
+    let report = inspect(&scratch, SourceKind::Apache, &per_vhost)?;
+    let profile = file_deployment(&report, scratch.path(), &root);
+    assert!(
+        !migration::compile(report, profile.as_bytes())
+            .report
+            .compatible
+    );
+    let alias = scratch.path().join("linked-root");
+    std::os::unix::fs::symlink(&root, &alias)?;
+    let report = inspect(&scratch, SourceKind::Apache, &apache_base)?;
+    let profile = file_deployment(&report, scratch.path(), &alias);
+    let compiled = migration::compile(report, profile.as_bytes());
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_STATIC_SYMLINKS")
+    );
+    for count in [4096, 4097] {
+        let extensions = (0..count)
+            .map(|i| format!("ext{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text = nginx_base.replace(
+            "types {text/html html; text/plain txt; text/css css;}",
+            &format!("types {{text/plain {extensions};}}"),
+        );
+        let report = inspect(&scratch, SourceKind::Nginx, &text)?;
+        let profile = file_deployment(&report, scratch.path(), &root);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert_eq!(compiled.report.compatible, count == 4096, "{compiled:?}");
+        if count == 4097 {
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_MIME_BUDGET")
+            );
+        }
+    }
+    for data in [
+        "application/x-httpd-php odd\n",
+        "not-a-media-type txt\n",
+        "text/plain txt # inline comment\n",
+        "text/plain \u{a0}txt\n",
+    ] {
+        scratch.write("source/mime.types", data)?;
+        let report = inspect(&scratch, SourceKind::Apache, &apache_base)?;
+        let profile = file_deployment(&report, scratch.path(), &root);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(!compiled.report.compatible);
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_MIME_DATA")
+        );
+    }
+    Ok(())
 }
 
 #[test]

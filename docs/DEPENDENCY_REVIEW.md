@@ -228,6 +228,14 @@ runtime operations still enforce access, and the command never changes limits,
 creates spool files or probes upstreams. A child-only low-NOFILE fixture checks
 the budget warning without changing parent/host limits.
 
+Static conversion adds no crate or feature. MIME asset capture reuses the
+existing contained, bounded ReadRoot and SHA-256 source identity; it never
+executes imported data. Native representation switches reuse existing safe
+HTTP/header/validator APIs. The compiler owns bounded index/MIME inheritance;
+unknown source semantics remain blockers. See
+[ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md) for the explicit policy and
+independent source-runtime evidence.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

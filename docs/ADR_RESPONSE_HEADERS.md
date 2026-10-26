@@ -75,7 +75,10 @@ last literal always-set value, independently of any normal-table unset:
 This includes the usual normal-unset/always-set pattern. It does not reinterpret
 plain `Header set` as a 2xx-only operation. Other actions/tables, early/env/status
 conditions, percent formats, expressions and directory/location/.htaccess
-contexts remain blockers. CGI/FastCGI source tables are outside this fixed HTTP
+contexts remain blockers in the proxy-only subset. The explicit static contract
+also resolves its two known Directory scopes, with native error-policy
+differences recorded in [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md).
+CGI/FastCGI source tables are outside this fixed HTTP
 proxy subset. [Apache response-header tables](https://httpd.apache.org/docs/2.4/mod/mod_headers.html#header).
 
 ## nginx arrays, statuses and empty values

@@ -35,6 +35,14 @@ struct Selection {
     mode: Mode,
     public_origin: String,
     fallback: Option<Fallback>,
+    files: Option<StaticDeployment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StaticDeployment {
+    root: PathBuf,
+    representation_policy: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -176,6 +184,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 "generated ordinary-HTTP mappings disable WebSocket upgrades; explicit source upgrade policy and its comparison suite are required before enabling them",
                 "source-server/application comparisons, deployment inventory and release approval remain separate gates",
                 "Apache fallback delegates the complete application namespace/policy to the explicitly declared backend; trust, access identity and source equivalence still require live qualification",
+                "explicit zubio_static_v1 chooses weak native ETag identities, conservative If-Range dates, nosniff/protected-file policy and octet-stream fallback where Apache supplies no type; source validators and error pages may differ and verification must report differences",
+                "zubio_static_v1 applies the selected literal directory header policy to native filesystem errors too; Apache can fail a directory walk before installing those filters, so error-header differences require explicit qualification",
+                "zubio_static_v1 finalizes configured headers once on range errors; nginx may re-enter its filter and duplicate add_header fields on 416, and verification must retain that difference",
             ],
         },
     };
@@ -244,6 +255,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         let scope = selection.scope;
         if !scopes.contains(&scope)
             || (selection.mode == Mode::Native) != selection.fallback.is_none()
+            || (selection.mode == Mode::ApacheFallback && selection.files.is_some())
             || selected.insert(scope, selection).is_some()
         {
             result.problem("E_SITE_SELECTION", Some(scope), None, "select a unique scope; apache_fallback requires its complete fallback contract and native mode forbids it");
@@ -367,6 +379,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         }
     }
     let mut plans = Vec::new();
+    let mut mime_entries = 0usize;
     for (scope, selection) in selected {
         let ids = result
             .report
@@ -376,9 +389,13 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             .map(|s| s.rule_ids.clone())
             .unwrap_or_default();
         let plan = match selection.mode {
-            Mode::Native => {
-                proxy::plan(&result.report.source, scope, &ids, selection.public_origin)
-            }
+            Mode::Native => proxy::plan(
+                &result.report.source,
+                scope,
+                &ids,
+                selection.public_origin,
+                selection.files,
+            ),
             Mode::ApacheFallback => match selection.fallback {
                 Some(fallback) => proxy::fallback_plan(
                     &result.report.source,
@@ -397,6 +414,11 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         };
         match plan {
             Ok(plan) => {
+                mime_entries = mime_entries.saturating_add(plan.mime_entries());
+                if mime_entries > 16384 {
+                    result.problem("E_MIME_BUDGET", None, None, "combined candidate MIME mappings exceed 16384 entries; reduce the selected site batch");
+                    return result;
+                }
                 if !result
                     .report
                     .issues
@@ -459,6 +481,8 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                                             format!("sites[{index}].routes[0].access")
                                         } else if plan.header_rules.contains(&evaluation.rule) {
                                             format!("sites[{index}].routes[0].response_headers")
+                                        } else if plan.file_rules.contains(&evaluation.rule) {
+                                            format!("sites[{index}].routes[0].handler")
                                         } else {
                                             format!("sites[{index}]")
                                         },

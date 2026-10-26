@@ -1,10 +1,10 @@
-# Native proxy, address and response-header conversion
+# Native static/proxy, address and response-header conversion
 
-`migrate --dry-run` compiles the documented fixed-root HTTP proxy subset of both
-source formats, including the literal address/response-header subsets, or an
+`migrate --dry-run` compiles the documented static and fixed-root HTTP proxy
+subsets of both source formats, including literal address/response headers, or an
 explicitly selected whole-site Apache fallback, into staging configuration. It
-does not activate it or approve a production migration. Static/PHP/redirect
-conversion, broader access/header policy, `.htaccess` analysis and the full real-site
+does not activate it or approve a production migration. PHP/redirect conversion,
+broader access/header policy, active `.htaccess` analysis and the full real-site
 corpus remain required M5 work. Unknown behavior never becomes a fallback
 automatically.
 
@@ -13,7 +13,7 @@ automatically.
 First run `migrate apache --inspect --json` (or nginx) using the controlled
 [source namespace](MIGRATION.md). Read `source_sha256` and the desired VirtualHost/
 server occurrence IDs. The hash binds source kind, logical file names/content
-hashes and expanded directive/parent/argument order. Source values remain absent
+hashes, captured Apache MIME assets and expanded directive/parent/argument order. Source values remain absent
 from JSON/Debug. Mapping a byte-identical absolute namespace beneath a different
 physical snapshot directory preserves the fingerprint. Local-file mode includes
 its actual logical/local file names. Changes to inputs or include expansion
@@ -72,6 +72,13 @@ directives/modules, changes services or writes into the source boundary.
 
 ## Current supported source shape
 
+Static conversion has its own explicit target-root/representation contract and
+file-policy requirements, documented in
+[ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md). It emits one native static
+route with MIME/index inheritance, 301 canonical directory redirects and known
+override/symlink restrictions. The HTTP proxy requirements below apply to proxy
+handlers. Static declarations cannot be dropped by choosing a proxy-only contract.
+
 Both formats require literal nonoverlapping ASCII DNS names, one resolved source
 address/port/TLS cohort for emitted sites and an explicitly selected target
 listener. A source site with an indeterminate name can overlap another site;
@@ -123,11 +130,11 @@ WebSocket capability. Native WebSocket routes require explicit opt-in; enabling
 source upgrades is not part of this initial converter subset. Connection
 limits/timeouts remain native profile values pending deployment budgets. Any
 other directive/context/argument gets a located blocking finding, including
-Directory/Files policy, Location policy outside the subset below, AllowOverride,
-DocumentRoot/root, other auth providers/modules, ProxyPassReverse, unmapped
+directory/file policy outside the static contract, unrepresented Location or
+override policy, other auth providers/modules, ProxyPassReverse, unmapped
 headers, URI exclusions, source retry options or FastCGI. A full-root proxy
-mapping introduces no native filesystem handler;
-this does not waive future `.htaccess` analysis for file/PHP migration.
+mapping introduces no native filesystem handler; this does not waive active
+`.htaccess` analysis for file/PHP migration.
 
 Apache canonical path mode quotes the once-decoded path using RFC 3986 path
 characters, uppercase escapes and merged adjacent slashes, after normal safety
@@ -184,8 +191,8 @@ HTTP/server/root-location levels. Unsupported contexts, dynamic values,
 protocol-owned fields and oversized output block generation. Provenance points
 to real `sites[i].routes[0].response_headers` arrays, including empty ones.
 See [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md) for exact semantics,
-bounds, normalization and comparison evidence. Static/PHP and wider header/
-cache behavior remain separate work.
+bounds, normalization and comparison evidence. PHP and wider header/
+cache behavior remain separate work; the static subset is documented separately.
 
 ## Explicit whole-site Apache fallback
 

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use super::{Result, apache, common, deployment, inspect, nginx, scopes};
+use super::{
+    Result, apache, common, deployment, file_deployment, inspect, nginx, scopes, static_source,
+};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -447,6 +449,21 @@ fn source_command(
                     "LoadModule {module} {}",
                     modules.join(file).display()
                 ));
+            }
+            if source_text
+                .lines()
+                .any(|line| line.starts_with("TypesConfig "))
+            {
+                for (module, file) in [
+                    ("dir_module", "mod_dir.so"),
+                    ("mime_module", "mod_mime.so"),
+                    ("autoindex_module", "mod_autoindex.so"),
+                ] {
+                    source_command.arg("-C").arg(format!(
+                        "LoadModule {module} {}",
+                        modules.join(file).display()
+                    ));
+                }
             }
             for directive in [
                 "ServerName public.test".to_owned(),
@@ -897,6 +914,238 @@ fn real_source_literal_response_headers_preserve_tables_inheritance_and_statuses
             assert_eq!(
                 fs::read_to_string(scratch.path().join("source/server.conf"))?,
                 source_text
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
+fn real_source_static_roots_preserve_files_mime_indexes_redirects_and_conditions() -> Result {
+    use zubio::{discovery::SourceKind, migration};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison fixture must run unprivileged".into());
+    }
+    fn values<'a>(response: &'a str, name: &str) -> Vec<&'a str> {
+        response
+            .split_once("\r\n\r\n")
+            .map_or(response, |(h, _)| h)
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+            .collect()
+    }
+    fn status(response: &str, code: u16) {
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {code} ")),
+            "{response}"
+        );
+    }
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        for variant in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let root = scratch.path().join("public");
+            for (name, body) in [
+                ("index.html", "root index"),
+                ("folder/index.html", "folder index"),
+                ("space folder/index.html", "space index"),
+                ("data.txt", "0123456789"),
+                ("style.css", "css bytes"),
+                ("document.html.unknown", "compound bytes"),
+                (".env", "private fixture"),
+                (".htaccess", "malformed ignored override contents"),
+            ] {
+                scratch.write(&format!("public/{name}"), body)?;
+            }
+            fs::create_dir(root.join("empty"))?;
+            scratch.write("outside.txt", "outside root")?;
+            std::os::unix::fs::symlink(
+                scratch.path().join("outside.txt"),
+                root.join("escape.txt"),
+            )?;
+            let mime = scratch.write(
+                "source/mime.types",
+                "text/html html\ntext/plain txt\ntext/css css\n",
+            )?;
+            let mut source = static_source(kind, &root, &mime, "");
+            if variant {
+                source=match kind {
+                    SourceKind::Apache=>source.replace("DirectoryIndex missing.html index.html","DirectoryIndex disabled").replace("FileETag None","FileETag MTime Size\nAddType Application/X-Fixture-Text .txt"),
+                    SourceKind::Nginx=>source.replace("index missing.html index.html;","index index.html; types {text/html html; Application/X-Fixture-Text txt;} etag on;"),
+                };
+            }
+            let launch = common::process_lock();
+            let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let baseline = baseline_port.local_addr()?;
+            let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let candidate = candidate_port.local_addr()?;
+            let source_text = source.replace("127.0.0.1:18080", &baseline.to_string());
+            let inspected = inspect(&scratch, kind, &source_text)?;
+            let original_fingerprint = inspected.source_sha256.clone();
+            let contract = file_deployment(&inspected, scratch.path(), &root)
+                .replace("127.0.0.1:19090", &candidate.to_string());
+            let compiled = migration::compile(inspected, contract.as_bytes());
+            assert!(
+                compiled.report.compatible,
+                "kind={kind:?} variant={variant} {compiled:?}"
+            );
+            let output = scratch.path().join("export");
+            compiled.write_output(&output)?;
+            let command = source_command(kind, &source_text, &scratch)?;
+            drop(baseline_port);
+            let mut baseline_process = Process::start(command, &scratch, "source-static", &launch)?;
+            baseline_process.ready(baseline)?;
+            let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+            command
+                .arg("run")
+                .arg("--config")
+                .arg(output.join("zubio.toml"));
+            drop(candidate_port);
+            let mut native = Process::start(command, &scratch, "native-static", &launch)?;
+            drop(launch);
+            native.ready(candidate)?;
+            let request = |address, method: &str, path: &str, headers: &str| {
+                request_from(address,"127.0.0.1".parse()?,format!("{method} {path} HTTP/1.1\r\nHost: alias.test\r\nConnection: close\r\n{headers}\r\n").as_bytes())
+            };
+            for (method, path, expected, extra) in [
+                ("GET", "/data.txt", 200, ""),
+                ("HEAD", "/data.txt", 200, ""),
+                ("GET", "/style.css", 200, ""),
+                ("GET", "/document.html.unknown", 200, ""),
+                ("GET", "/data.txt", 206, "Range: bytes=2-5\r\n"),
+                ("GET", "/data.txt", 416, "Range: bytes=90-\r\n"),
+                ("GET", "/folder?original=%25", 301, ""),
+                ("GET", "/space%20folder?original=%25", 301, ""),
+                ("GET", "/missing", 404, ""),
+                ("GET", "/empty/", 403, ""),
+                ("GET", "/escape.txt", 403, ""),
+                (
+                    "GET",
+                    "/",
+                    if kind == SourceKind::Apache && variant {
+                        403
+                    } else {
+                        200
+                    },
+                    "",
+                ),
+            ] {
+                let original = request(baseline, method, path, extra)?;
+                let generated = request(candidate, method, path, extra)?;
+                for (side, response) in [("source", &original), ("native", &generated)] {
+                    assert!(
+                        response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                        "kind={kind:?} variant={variant} path={path} side={side}: {response}"
+                    );
+                }
+                if kind == SourceKind::Apache && path == "/escape.txt" {
+                    assert!(
+                        values(&original, "x-static-policy").is_empty(),
+                        "Apache fails this directory walk before its local header filter"
+                    );
+                    assert_eq!(
+                        values(&generated, "x-static-policy"),
+                        ["active"],
+                        "native scoped error policy remains applied"
+                    );
+                } else if kind == SourceKind::Nginx && expected == 416 {
+                    assert_eq!(
+                        values(&original, "x-static-policy"),
+                        ["active", "active"],
+                        "source range error re-enters its header filter"
+                    );
+                    assert_eq!(
+                        values(&generated, "x-static-policy"),
+                        ["active"],
+                        "native finalization applies policy once"
+                    );
+                } else {
+                    assert_eq!(
+                        values(&original, "x-static-policy"),
+                        values(&generated, "x-static-policy"),
+                        "kind={kind:?} variant={variant} path={path} status={expected}"
+                    );
+                }
+                if matches!(expected, 200 | 206) {
+                    for field in [
+                        "content-type",
+                        "content-length",
+                        "last-modified",
+                        "cache-control",
+                        "content-range",
+                    ] {
+                        assert_eq!(
+                            values(&original, field),
+                            values(&generated, field),
+                            "kind={kind:?} variant={variant} path={path} field={field}"
+                        );
+                    }
+                    assert_eq!(
+                        original.split_once("\r\n\r\n").map(|(_, b)| b),
+                        generated.split_once("\r\n\r\n").map(|(_, b)| b)
+                    );
+                }
+                if expected == 301 {
+                    assert_eq!(
+                        values(&original, "location"),
+                        values(&generated, "location"),
+                        "kind={kind:?} variant={variant} path={path}"
+                    );
+                }
+            }
+            let original = request(baseline, "GET", "/data.txt", "")?;
+            let generated = request(candidate, "GET", "/data.txt", "")?;
+            for (address, response) in [(baseline, &original), (candidate, &generated)] {
+                let modified = values(response, "last-modified")
+                    .first()
+                    .copied()
+                    .ok_or("missing modification date")?;
+                status(
+                    &request(
+                        address,
+                        "GET",
+                        "/data.txt",
+                        &format!("If-Modified-Since: {modified}\r\n"),
+                    )?,
+                    304,
+                );
+                status(
+                    &request(address, "GET", "/data.txt", "If-None-Match: *\r\n")?,
+                    304,
+                );
+                if variant {
+                    let etag = values(response, "etag")
+                        .first()
+                        .copied()
+                        .ok_or("missing validator")?;
+                    status(
+                        &request(
+                            address,
+                            "GET",
+                            "/data.txt",
+                            &format!("If-None-Match: {etag}\r\n"),
+                        )?,
+                        304,
+                    );
+                } else {
+                    assert!(values(response, "etag").is_empty());
+                }
+            }
+            status(&request(candidate, "GET", "/.env", "")?, 403);
+            status(&request(candidate, "GET", "/.htaccess", "")?, 403);
+            assert_eq!(
+                fs::read_to_string(scratch.path().join("source/server.conf"))?,
+                source_text
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(".htaccess"))?,
+                "malformed ignored override contents"
+            );
+            assert_eq!(
+                inspect(&scratch, kind, &source_text)?.source_sha256,
+                original_fingerprint
             );
         }
     }

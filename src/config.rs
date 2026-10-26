@@ -333,6 +333,8 @@ pub enum Handler {
         cache_control: String,
         #[serde(default)]
         utf8_text: bool,
+        #[serde(default)]
+        representation: StaticRepresentation,
     },
     Proxy {
         upstream: String,
@@ -362,6 +364,37 @@ pub enum Handler {
         #[serde(default = "redirect_status")]
         status: u16,
     },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StaticRepresentation {
+    pub mime_mode: MimeMode,
+    pub default_type: String,
+    pub directory_redirect_status: u16,
+    pub etag: bool,
+    pub cache_control: bool,
+}
+
+impl Default for StaticRepresentation {
+    fn default() -> Self {
+        Self {
+            mime_mode: MimeMode::Guess,
+            default_type: "application/octet-stream".into(),
+            directory_redirect_status: 308,
+            etag: true,
+            cache_control: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MimeMode {
+    #[default]
+    Guess,
+    LastExtension,
+    ApacheExtensions,
 }
 
 /// Original preserves the accepted raw path/query after normalized safety guards.
@@ -916,10 +949,10 @@ impl ValidatedConfig {
                         index,
                         mime_types,
                         cache_control,
+                        representation,
                         ..
                     } => {
                         if !normal_absolute(root)
-                            || index.is_empty()
                             || index.len() > 16
                             || index.iter().any(|s| !valid_index(s))
                         {
@@ -929,7 +962,7 @@ impl ValidatedConfig {
                                 route_entry.span(),
                             );
                         }
-                        if mime_types.len() > 128
+                        if mime_types.len() > 4096
                             || mime_types.iter().any(|(ext, value)| {
                                 ext.is_empty()
                                     || ext.len() > 32
@@ -944,10 +977,20 @@ impl ValidatedConfig {
                             })
                             || cache_control.len() > 1024
                             || cache_control.parse::<http::HeaderValue>().is_err()
+                            || representation.default_type.len() > 1024
+                            || representation
+                                .default_type
+                                .parse::<mime_guess::mime::Mime>()
+                                .is_err()
+                            || representation
+                                .default_type
+                                .parse::<http::HeaderValue>()
+                                .is_err()
+                            || !matches!(representation.directory_redirect_status, 301 | 308)
                         {
                             add(
                                 "E_STATIC_HEADERS",
-                                "MIME keys must be lowercase extensions; MIME/cache values must be valid and at most 1024 bytes",
+                                "static metadata needs at most 4096 lowercase extension mappings, valid MIME/cache values up to 1024 bytes and directory redirect status 301 or 308",
                                 route_entry.span(),
                             );
                         }

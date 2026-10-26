@@ -1,10 +1,10 @@
 # Migration workflow and current limits
 
-Discovery and an initial fixed-root HTTP proxy converter are implemented for
+Discovery and initial static/fixed-root HTTP proxy conversion are implemented for
 Apache and nginx. A bounded read-only [manifest-based verifier](VERIFICATION.md)
 compares deterministic cases. Explicit whole-site Apache fallback generation is
 available with a complete operator contract. Literal address/response-header
-conversion is implemented; static/PHP conversion, broader access/header policy and the
+conversion is implemented; PHP/redirect conversion, broader access/header policy and the
 full application corpus remain required M5 work.
 Current `migrate --inspect` commands always exit 1 with `deployable: false`;
 a readable report with zero syntax diagnostics is not a migration approval.
@@ -68,7 +68,7 @@ original symlink relationship that was not reproduced.
 Reports contain `snapshot_root` when mapping is active.
 
 `source_sha256` additionally binds logical file bytes and expanded occurrence/
-argument order for a deployment contract. It contains no raw values and excludes
+argument order and captured Apache MIME-file identities/hashes for a deployment contract. It contains no raw values and excludes
 physical snapshot placement; see [CONVERSION.md](CONVERSION.md).
 
 Each file records:
@@ -77,6 +77,15 @@ Each file records:
 - `snapshot_path`: physical source path, present only in snapshot mode.
 - `resolved_path`: canonical physical identity used for contained reads/cycles.
 - Byte length and SHA-256 of the read contents.
+
+Literal global Apache TypesConfig data is captured separately in optional
+`mime_files`, with owning rule and the same file metadata. It shares discovery
+budgets and namespace containment, remains absent from JSON/Debug as content,
+and is never parsed as executable configuration. Relative paths use the
+established ServerRoot after config discovery. Changing MIME bytes changes
+source_sha256; missing snapshot assets never fall back to host files. Static
+target/override/representation requirements are in
+[ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md).
 
 Rules retain occurrence IDs, `block`, `parent`, source span and include chain.
 An included file is expanded in its caller's scope. Two virtual hosts including

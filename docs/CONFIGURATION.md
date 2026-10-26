@@ -6,7 +6,7 @@ WebSockets. `run`, private
 `status`, `reload` and local `doctor` diagnostics are available. Fixed-script FastCGI/PHP-FPM over both
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
-an initial snapshot-bound fixed-root HTTP proxy converter is available for both
+initial snapshot-bound static/fixed-root HTTP proxy conversion is available for both
 source formats, including the literal address/response-header subsets, plus
 explicit whole-site Apache fallback. The remaining conversion/application corpus
 stays open.
@@ -122,7 +122,7 @@ global limit errors can point to the document start.
   Same-type duplicate patterns fail. Runtime precedence remains exact, then
   longest segment-boundary prefix, then explicit `/`; no match returns 404.
 - Handler variants: `kind = "proxy"` plus HTTP `upstream`; `static` plus absolute
-  `root` and nonempty plain nonhidden `index` filenames (default `index.html`);
+  `root` and plain nonhidden `index` filenames (default `index.html`; empty disables indexes);
   `fastcgi` plus FPM `upstream`, absolute `.php` `script`, URL `script_name` and
   optional `path_info` (false); `deny`; `redirect` plus `location` and allowed
   status (301/302/303/307/308, default 308). No handler fallback on error is implied.
@@ -144,12 +144,21 @@ global limit errors can point to the document start.
   A disabled route rejects a WebSocket upgrade before upstream admission.
   Generated ordinary-HTTP proxy mappings explicitly keep upgrades disabled until
   their source policy and application behavior are qualified.
-  Static also accepts `mime_types` extension-to-type overrides (max 128),
+  Static also accepts `mime_types` extension-to-type mappings (max 4096),
   `cache_control` (default `no-cache`) and `utf8_text` (default false; opt in only for roots known to contain UTF-8
   text/JavaScript). File bytes are never transcoded. MIME overrides retain their
   exact configured charset. Extension keys are lowercase; values are at most
   1024 bytes. Index lists are capped at 16. TLS material and runtime directories must
   stay outside static roots, including after canonical resolution.
+  Optional `representation` selects `mime_mode` (`guess` default, `last_extension`
+  closed map, or `apache_extensions` rightmost recognized suffix), literal
+  `default_type` (default application/octet-stream), `directory_redirect_status`
+  (301 or default 308), `etag` (default true; native weak metadata validators) and
+  `cache_control` (default true, controlling emission of the configured cache
+  field). Disabling ETags preserves wildcard/date preconditions and conservative
+  If-Range fallback. MIME values/defaults are complete literal types; file bytes
+  are never transcoded. Static conversion selects its explicit representation
+  profile; see [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md).
   Redirects prohibit controls/userinfo/network-path targets and require an
   absolute path or http(s) URL. Future request-dependent redirect construction
   must separately preserve escaping/public-origin policy.

@@ -421,6 +421,90 @@ fn response_headers_cover_selected_errors_order_status_and_atomic_reload() -> Re
 }
 
 #[test]
+fn static_representation_modes_preserve_closed_mime_maps_disabled_etags_and_indexes() -> Result {
+    let server = Server::new(false, "")?;
+    server
+        .scratch
+        .write("public/document.html.unknown", "compound content")?;
+    server
+        .scratch
+        .write("public/unknown.bin", "unknown content")?;
+    let base=server.text.replacen("utf8_text = true", "utf8_text = false\nrepresentation = {mime_mode='last_extension',default_type='application/x-default',directory_redirect_status=301,etag=false,cache_control=false}\nmime_types = {html='text/html',txt='application/x-fixture-text'}",1);
+    fs::write(&server.config, &base)?;
+    assert!(server.reload()?);
+    let response = server.request("GET", "/data.txt", "")?;
+    status(&response, 200);
+    assert_eq!(
+        header(&response, "content-type"),
+        Some("application/x-fixture-text")
+    );
+    assert_eq!(header(&response, "etag"), None);
+    let modified = header(&response, "last-modified")
+        .ok_or("missing modification date")?
+        .to_owned();
+    assert_eq!(header(&response, "cache-control"), None);
+    assert_eq!(
+        header(
+            &server.request("GET", "/document.html.unknown", "")?,
+            "content-type"
+        ),
+        Some("application/x-default")
+    );
+    let response = server.request("GET", "/folder", "X-Forwarded-Host: hostile.test\r\n")?;
+    status(&response, 301);
+    assert_eq!(
+        header(&response, "location"),
+        Some("http://one.test/folder/")
+    );
+    status(
+        &server.request("GET", "/data.txt", "If-None-Match: *\r\n")?,
+        304,
+    );
+    status(&server.request("GET", "/data.txt", "If-Match: *\r\n")?, 200);
+    status(
+        &server.request("GET", "/data.txt", "If-Match: \"unknown\"\r\n")?,
+        412,
+    );
+    status(
+        &server.request("GET", "/data.txt", "If-None-Match: \"unknown\"\r\n")?,
+        200,
+    );
+    status(
+        &server.request(
+            "GET",
+            "/data.txt",
+            &format!("If-Modified-Since: {modified}\r\n"),
+        )?,
+        304,
+    );
+    let response = server.request("GET", "/data.txt", "Range: bytes=2-5\r\n")?;
+    status(&response, 206);
+    assert_eq!(body(&response), "2345");
+    fs::write(
+        &server.config,
+        base.replace(
+            "mime_mode='last_extension'",
+            "mime_mode='apache_extensions'",
+        )
+        .replacen("root =", "index = []\nroot =", 1),
+    )?;
+    assert!(server.reload()?);
+    assert_eq!(
+        header(
+            &server.request("GET", "/document.html.unknown", "")?,
+            "content-type"
+        ),
+        Some("text/html")
+    );
+    assert_eq!(
+        header(&server.request("GET", "/unknown.bin", "")?, "content-type"),
+        Some("application/x-default")
+    );
+    status(&server.request("GET", "/", "")?, 403);
+    Ok(())
+}
+
+#[test]
 fn static_files_validators_ranges_and_protected_paths() -> Result {
     let server = Server::new(false, "")?;
     let response = server.request("GET", "/data.txt", "")?;

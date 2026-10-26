@@ -96,6 +96,7 @@ impl Generation {
                         mime_types,
                         cache_control,
                         utf8_text,
+                        representation,
                     } => {
                         let root = root.canonicalize()?;
                         let runtime = config.runtime().directory.canonicalize()?;
@@ -115,7 +116,14 @@ impl Generation {
                         }
                         files.insert(
                             (site_index, route_index),
-                            StaticFiles::new(&root, index, mime_types, cache_control, *utf8_text)?,
+                            StaticFiles::new(
+                                &root,
+                                index,
+                                mime_types,
+                                cache_control,
+                                *utf8_text,
+                                representation,
+                            )?,
                         );
                     }
                     Handler::Proxy { upstream, .. } | Handler::ApacheFallback { upstream, .. } => {

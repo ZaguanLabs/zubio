@@ -24,6 +24,7 @@ pub(crate) struct StaticFiles {
     mime_types: BTreeMap<String, String>,
     cache_control: HeaderValue,
     utf8_text: bool,
+    representation: crate::config::StaticRepresentation,
 }
 
 pub(crate) struct StaticRequest<'a> {
@@ -49,6 +50,7 @@ impl StaticFiles {
         mime_types: &BTreeMap<String, String>,
         cache: &str,
         utf8_text: bool,
+        representation: &crate::config::StaticRepresentation,
     ) -> io::Result<Self> {
         Ok(Self {
             root: Arc::new(ReadRoot::new(root)?),
@@ -56,6 +58,7 @@ impl StaticFiles {
             mime_types: mime_types.clone(),
             cache_control: HeaderValue::from_str(cache).map_err(io::Error::other)?,
             utf8_text,
+            representation: representation.clone(),
         })
     }
 
@@ -119,7 +122,8 @@ impl StaticFiles {
             );
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
             return Ok(Representation {
-                status: StatusCode::PERMANENT_REDIRECT,
+                status: StatusCode::from_u16(self.representation.directory_redirect_status)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
                 headers,
                 payload: Payload::Empty,
                 close: false,
@@ -154,9 +158,14 @@ impl StaticFiles {
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
         let last_modified = LastModified::from(modified);
         let mut output = HeaderMap::new();
-        output.typed_insert(etag.clone());
+        let etag = self.representation.etag.then_some(etag);
+        if let Some(etag) = &etag {
+            output.typed_insert(etag.clone());
+        }
         output.typed_insert(last_modified);
-        output.insert(header::CACHE_CONTROL, self.cache_control.clone());
+        if self.representation.cache_control {
+            output.insert(header::CACHE_CONTROL, self.cache_control.clone());
+        }
         output.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         output.insert(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -167,7 +176,7 @@ impl StaticFiles {
             header::CONTENT_TYPE,
             HeaderValue::from_str(&content_type).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
         );
-        let condition = conditions(headers, &etag, modified, now)?;
+        let condition = conditions(headers, etag.as_ref(), modified, now)?;
         if condition != StatusCode::OK {
             if condition != StatusCode::NOT_MODIFIED {
                 output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
@@ -180,7 +189,7 @@ impl StaticFiles {
             });
         }
         let length = metadata.len();
-        let requested = if method == Method::GET && range_allowed(headers, &etag) {
+        let requested = if method == Method::GET && range_allowed(headers, etag.as_ref()) {
             let mut values = headers.get_all(header::RANGE).iter();
             match (values.next(), values.next()) {
                 (Some(value), None) => value
@@ -241,6 +250,17 @@ impl StaticFiles {
     }
 
     fn mime(&self, path: &Path) -> String {
+        if self.representation.mime_mode == crate::config::MimeMode::ApacheExtensions {
+            if let Some(mime) = path.file_name().and_then(|s| s.to_str()).and_then(|s| {
+                let (_, extensions) = s.split_once('.')?;
+                extensions
+                    .rsplit('.')
+                    .find_map(|extension| self.mime_types.get(&extension.to_ascii_lowercase()))
+            }) {
+                return mime.clone();
+            }
+            return self.representation.default_type.clone();
+        }
         if let Some(override_type) = path
             .extension()
             .and_then(|e| e.to_str())
@@ -248,7 +268,12 @@ impl StaticFiles {
         {
             return override_type.clone();
         }
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
+        if self.representation.mime_mode == crate::config::MimeMode::LastExtension {
+            return self.representation.default_type.clone();
+        }
+        let Some(mime) = mime_guess::from_path(path).first() else {
+            return self.representation.default_type.clone();
+        };
         if self.utf8_text
             && (mime.type_() == mime_guess::mime::TEXT || mime.as_ref() == "application/javascript")
         {
@@ -268,7 +293,7 @@ fn file_error(error: io::Error) -> StatusCode {
 
 fn conditions(
     headers: &HeaderMap,
-    etag: &ETag,
+    etag: Option<&ETag>,
     modified: SystemTime,
     now: SystemTime,
 ) -> Result<StatusCode, StatusCode> {
@@ -276,7 +301,10 @@ fn conditions(
         .typed_try_get::<IfMatch>()
         .map_err(|_| StatusCode::BAD_REQUEST)?
     {
-        if !condition.precondition_passes(etag) {
+        if etag.map_or_else(
+            || !condition.is_any(),
+            |etag| !condition.precondition_passes(etag),
+        ) {
             return Ok(StatusCode::PRECONDITION_FAILED);
         }
     } else if let Some(date) = header_date(headers, header::IF_UNMODIFIED_SINCE)
@@ -288,7 +316,10 @@ fn conditions(
         .typed_try_get::<IfNoneMatch>()
         .map_err(|_| StatusCode::BAD_REQUEST)?
     {
-        if !condition.precondition_passes(etag) {
+        if etag.map_or_else(
+            || condition == IfNoneMatch::any(),
+            |etag| !condition.precondition_passes(etag),
+        ) {
             return Ok(StatusCode::NOT_MODIFIED);
         }
     } else if let Some(date) = header_date(headers, header::IF_MODIFIED_SINCE)
@@ -304,7 +335,7 @@ fn header_date(headers: &HeaderMap, name: http::header::HeaderName) -> Option<Sy
     httpdate::parse_http_date(headers.get(name)?.to_str().ok()?).ok()
 }
 
-fn range_allowed(headers: &HeaderMap, etag: &ETag) -> bool {
+fn range_allowed(headers: &HeaderMap, etag: Option<&ETag>) -> bool {
     if !headers.contains_key(header::IF_RANGE) {
         return true;
     }
@@ -312,7 +343,7 @@ fn range_allowed(headers: &HeaderMap, etag: &ETag) -> bool {
     // prove a strong origin validator, so date If-Range falls back to full 200.
     headers
         .typed_get::<IfRange>()
-        .is_some_and(|condition| !condition.is_modified(Some(etag), None))
+        .is_some_and(|condition| !condition.is_modified(etag, None))
 }
 
 #[derive(Debug, PartialEq, Eq)]

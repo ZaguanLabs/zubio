@@ -83,6 +83,8 @@ pub struct Report {
     pub source_kind: SourceKind,
     pub deployable: bool,
     pub files: Vec<SourceFile>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mime_files: Vec<MimeFile>,
     pub rules: Vec<Rule>,
     pub diagnostics: Vec<Diagnostic>,
     pub limitations: Vec<&'static str>,
@@ -91,7 +93,22 @@ pub struct Report {
     #[serde(skip)]
     pub(crate) captured: Vec<Captured>,
     #[serde(skip)]
+    pub(crate) mime_data: BTreeMap<usize, MimeData>,
+    #[serde(skip)]
     pub(crate) boundary: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MimeFile {
+    pub rule: usize,
+    pub source: SourceFile,
+}
+
+pub(crate) struct MimeData(pub String);
+impl std::fmt::Debug for MimeData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MimeData([redacted])")
+    }
 }
 
 impl Report {
@@ -115,12 +132,20 @@ impl Report {
             part(&(rule.id as u64).to_be_bytes());
             part(&(rule.parent.unwrap_or(0) as u64).to_be_bytes());
             part(&[u8::from(rule.block)]);
-            part(rule.directive.as_bytes());
+            part(captured.directive.as_bytes());
             part(rule.location.file.as_bytes());
             part(&(rule.location.start as u64).to_be_bytes());
             part(&(captured.arguments.len() as u64).to_be_bytes());
             for argument in &captured.arguments {
                 part(argument.as_bytes());
+            }
+        }
+        if !self.mime_files.is_empty() {
+            part(b"zubio-mime-assets-v1");
+            for asset in &self.mime_files {
+                part(&(asset.rule as u64).to_be_bytes());
+                part(asset.source.path.as_bytes());
+                part(asset.source.sha256.as_bytes());
             }
         }
         hash.finalize()
@@ -133,6 +158,7 @@ impl Report {
 /// Argument values remain process-local; Debug and serialized reports redact them.
 pub(crate) struct Captured {
     pub id: usize,
+    pub directive: String,
     pub arguments: Vec<String>,
     pub block: bool,
 }
@@ -274,22 +300,25 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         active: BTreeSet::new(),
         identities: BTreeMap::new(),
         files: BTreeMap::new(),
+        pending_mime: vec![],
         report: Report {
             report_version: 2,
             source_sha256: String::new(),
             source_kind: options.kind,
             deployable: false,
             files: vec![],
+            mime_files: vec![],
             rules: vec![],
             diagnostics: vec![],
             limitations: vec![
-                "inspection only: no configuration conversion or behavioral equivalence is implemented",
+                "inspection only: this command does not generate or qualify a runnable candidate",
                 "directive argument values and source excerpts are omitted to avoid credential leakage",
                 "module/define/variable evaluation and effective inheritance require external evidence",
-                "document roots and .htaccess have not been walked; native migration remains blocked",
+                "document roots and active access files have not been inventoried by inspection; native static conversion requires its explicit target and override policy",
             ],
             snapshot_root: None,
             captured: vec![],
+            mime_data: BTreeMap::new(),
             boundary,
         },
     };
@@ -299,6 +328,9 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         None
     };
     discovery.visit(source, bytes, &[], &[], None);
+    for (index, operand) in std::mem::take(&mut discovery.pending_mime) {
+        discovery.mime_file(index, &operand);
+    }
     discovery.report.files = discovery.files.into_values().collect();
     discovery.report.source_sha256 = discovery.report.fingerprint();
     if discovery.report.rules.is_empty() && discovery.report.diagnostics.is_empty() {
@@ -327,10 +359,67 @@ struct Discovery {
     active: BTreeSet<PathBuf>,
     identities: BTreeMap<PathBuf, String>,
     files: BTreeMap<PathBuf, SourceFile>,
+    pending_mime: Vec<(usize, String)>,
     report: Report,
 }
 
 impl Discovery {
+    fn mime_file(&mut self, index: usize, operand: &str) {
+        let loaded = (|| -> io::Result<_> {
+            let operand = Path::new(operand);
+            let path = if operand.is_absolute() {
+                self.namespace.absolute(operand)?
+            } else {
+                self.server_root
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("ServerRoot required"))?
+                    .join(operand)
+            };
+            let identity = self.namespace.identity(&path)?;
+            if self.reads >= self.budgets.files {
+                return Err(io::Error::other("file budget"));
+            }
+            let bytes = self.reader.read(
+                identity
+                    .strip_prefix(&self.root)
+                    .map_err(io::Error::other)?,
+                self.budgets.file_bytes,
+            )?;
+            if self.total_bytes.saturating_add(bytes.len() as u64) > self.budgets.total_bytes {
+                return Err(io::Error::other("byte budget"));
+            }
+            self.reads += 1;
+            self.total_bytes += bytes.len() as u64;
+            let digest: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if self
+                .identities
+                .get(&identity)
+                .is_some_and(|old| *old != digest)
+            {
+                return Err(io::Error::other("source changed"));
+            }
+            self.identities.insert(identity.clone(), digest.clone());
+            let text = String::from_utf8(bytes).map_err(io::Error::other)?;
+            let file = SourceFile {
+                path: self.namespace.logical(&path).display().to_string(),
+                snapshot_path: self.namespace.snapshot.then(|| path.display().to_string()),
+                resolved_path: identity.display().to_string(),
+                bytes: text.len(),
+                sha256: digest,
+            };
+            Ok((text, file))
+        })();
+        match loaded {
+            Ok((text, source)) => {
+                self.report.mime_files.push(MimeFile { rule: index + 1, source });
+                self.report.mime_data.insert(index + 1, MimeData(text));
+            }
+            Err(_) => self.block_rule(index, "E_MIME_SOURCE", "TypesConfig requires a readable bounded UTF-8 regular file inside the explicit source namespace; MIME assets share discovery file/byte budgets"),
+        }
+    }
     fn visit(
         &mut self,
         path: PathBuf,
@@ -509,7 +598,14 @@ impl Discovery {
                 id: index + 1,
                 parent,
                 block: node.block,
-                directive: node.name.clone(),
+                directive: if self.kind == SourceKind::Nginx
+                    && context.last().is_some_and(|s| s == "types")
+                    && name != "include"
+                {
+                    "mime_type".into()
+                } else {
+                    node.name.clone()
+                },
                 context: context.to_vec(),
                 intent,
                 disposition,
@@ -520,9 +616,22 @@ impl Discovery {
             });
             self.report.captured.push(Captured {
                 id: index + 1,
+                directive: node.name.clone(),
                 arguments: node.arguments.clone(),
                 block: node.block,
             });
+            if self.kind == SourceKind::Apache && name == "typesconfig" && !conditional && !variable
+            {
+                if node.arguments.len() == 1 && context.is_empty() {
+                    self.pending_mime.push((index, node.arguments[0].clone()));
+                } else {
+                    self.block_rule(
+                        index,
+                        "E_MIME_SOURCE",
+                        "TypesConfig requires one literal operand at global scope; per-vhost declarations are not treated as separate MIME tables",
+                    );
+                }
+            }
             if self.kind == SourceKind::Apache && name == "serverroot" && !conditional && !variable
             {
                 if !context.is_empty() {
@@ -800,7 +909,7 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             _,
             "documentroot" | "directoryindex" | "root" | "alias" | "index" | "options"
-            | "allowoverride" | "allowoverridelist" | "accessfilename",
+            | "typesconfig" | "allowoverride" | "allowoverridelist" | "accessfilename",
         ) => StaticFiles,
         (
             _,

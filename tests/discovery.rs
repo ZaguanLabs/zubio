@@ -3,6 +3,86 @@
 mod common;
 
 #[test]
+fn apache_mime_assets_bind_snapshot_bytes_without_disclosing_or_executing_data()
+-> Result<(), Box<dyn std::error::Error>> {
+    let first = common::Scratch::new()?;
+    let second = common::Scratch::new()?;
+    for s in [&first, &second] {
+        s.write(
+            "etc/httpd/httpd.conf",
+            "TypesConfig mime.types\nServerRoot /etc/httpd\n",
+        )?;
+        s.write(
+            "etc/httpd/mime.types",
+            "application/x-private-mime-fixture txt\n# data, not executable configuration\n",
+        )?;
+    }
+    let inspect = |s: &common::Scratch| {
+        discovery::inspect(snapshot(s, "etc/httpd/httpd.conf", SourceKind::Apache))
+    };
+    let original = inspect(&first)?;
+    assert_eq!(original.mime_files.len(), 1);
+    assert_eq!(original.mime_files[0].source.path, "/etc/httpd/mime.types");
+    assert_eq!(original.source_sha256, inspect(&second)?.source_sha256);
+    assert!(!serde_json::to_string(&original)?.contains("application/x-private-mime-fixture"));
+    assert!(!format!("{original:?}").contains("application/x-private-mime-fixture"));
+    second.write("etc/httpd/mime.types", "text/plain txt\n")?;
+    assert_ne!(original.source_sha256, inspect(&second)?.source_sha256);
+    first.write("etc/httpd/mime.types", "Include /etc/passwd\n")?;
+    let data = inspect(&first)?;
+    assert_eq!(data.files.len(), 1);
+    assert_eq!(data.rules.len(), 2);
+    assert_eq!(data.mime_files.len(), 1);
+    first.write(
+        "types.conf",
+        "http { types { application/x-private-mime-fixture txt; } }\n",
+    )?;
+    let nginx = discovery::inspect(options(&first, "types.conf", SourceKind::Nginx))?;
+    assert!(nginx.rules.iter().any(|r| r.directive == "mime_type"));
+    assert!(!serde_json::to_string(&nginx)?.contains("application/x-private-mime-fixture"));
+    assert!(!format!("{nginx:?}").contains("application/x-private-mime-fixture"));
+    Ok(())
+}
+
+#[test]
+fn apache_mime_assets_share_budgets_and_cannot_escape_or_fall_back_to_the_host()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    let outside = common::Scratch::new()?;
+    s.write(
+        "etc/httpd/httpd.conf",
+        "ServerRoot /etc/httpd\nTypesConfig /etc/httpd/mime.types\n",
+    )?;
+    let inspect = |options| discovery::inspect(options);
+    let missing = inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert!(missing.rules.iter().any(|r| r.code == "E_MIME_SOURCE"));
+    let external = outside.write("external.types", "text/plain txt\n")?;
+    std::os::unix::fs::symlink(external, s.path().join("etc/httpd/mime.types"))?;
+    let escaped = inspect(snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache))?;
+    assert!(escaped.rules.iter().any(|r| r.code == "E_MIME_SOURCE"));
+    std::fs::remove_file(s.path().join("etc/httpd/mime.types"))?;
+    s.write("etc/httpd/mime.types", "text/plain txt\n")?;
+    let mut limited = snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache);
+    limited.budgets.files = 1;
+    assert!(
+        inspect(limited)?
+            .rules
+            .iter()
+            .any(|r| r.code == "E_MIME_SOURCE")
+    );
+    let mut limited = snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache);
+    limited.budgets.total_bytes =
+        std::fs::metadata(s.path().join("etc/httpd/httpd.conf"))?.len() + 1;
+    assert!(
+        inspect(limited)?
+            .rules
+            .iter()
+            .any(|r| r.code == "E_MIME_SOURCE")
+    );
+    Ok(())
+}
+
+#[test]
 fn source_fingerprint_is_portable_across_physical_snapshot_roots_and_tracks_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     let first = common::Scratch::new()?;
