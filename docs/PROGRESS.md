@@ -420,6 +420,34 @@ real fidelity apps. M0/M2–M4 live gates and M6 release/cutover remain open.
 No source implementation/sample/fixture was copied into Zubio; no production
 workload or service was changed.
 
+## Checkpoint 12 — read-only Nextcloud and host evidence
+
+- Inspect 28 literal DocumentRoot/Alias references from the protected snapshot
+  over read-only SSH, without running application PHP/occ or making application
+  requests. One referenced installed Nextcloud tree reports **34.0.2** with two
+  independent code markers. Keep active vhost/opcode-cache/PHP-pool identity
+  unresolved; the Composer-name check did not identify a package. All 137 local
+  captured configuration hashes remain unchanged. Metadata/hashes stay private.
+- Read the matching upstream `stable34` reverse-proxy/requirements sources and
+  pin commit `0a4dcc31fc296a1cfa3060448c8d37a52c6ff462` plus retrieved-file hashes.
+  Record the actual trust/authority/HTTPS/discovery and disposable application
+  qualification inputs in [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md), without
+  copying a server configuration sample or inventing a backend endpoint.
+- Capture **16 logical CPUs**, kernel MemTotal **62.20 GiB**, timestamped memory/
+  load and existing Apache/FPM systemd limit properties. [BASELINE.md](BASELINE.md)
+  distinguishes host observations from workload measurements or target budgets.
+  No production load generator, credentials copy, data mutation or service/
+  configuration change. Private evidence indices are in [INVENTORY.md](INVENTORY.md).
+
+This documentation/evidence checkpoint changes no Rust or dependency inputs;
+checkpoint 11's **127 executed tests** and required local checks remain the code
+validation evidence. Relative artifact links and diff formatting are checked.
+M0 remains open: active site/runtime mapping, original-client/trust behavior,
+CoreX source/persistence, renewal, actual baselines and selected budgets are not
+established by these metadata reads. M3/M5 still need a working explicit Apache
+fallback and the disposable/dynamic/mutating application corpus; M6 gates stay
+open. Installed application files are not treated as proof of live qualification.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

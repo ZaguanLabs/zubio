@@ -89,7 +89,16 @@ CoreX: verify deployed source/build, actual TCP/socket endpoints (the example
 idle/request limits, socket/directory ownership, service isolation and restart/
 rebind lifecycle. Establish backend counters for accepted/reused connections.
 
-Nextcloud: record deployed version, public path, DAV/client/upload requirements,
+Read-only application-file inspection on 26 October finds one referenced
+installed Nextcloud tree reporting **34.0.2**, with two independent code markers
+and private file hashes/metadata. The probe checks 28 literal DocumentRoot/Alias
+references; all 137 local snapshot hashes remain unchanged. It does not establish
+active routing, live opcode-cache/application version or the serving PHP pool.
+No application/configuration code or production request was executed. Version-
+matched upstream documentation and the remaining acceptance matrix are recorded
+in [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md).
+
+Nextcloud: verify the active version/build, public path, DAV/client/upload requirements,
 Apache fallback endpoint, trusted domains/proxies and public HTTPS detection.
 Custom PHP: establish whether FPM exists or the site currently uses mod_php,
 then record pool/version/socket/permissions and approved entry points.
@@ -98,3 +107,8 @@ Host evidence: architecture/kernel/CPU/RAM, open-file budgets, runtime/spool
 directories and capacity, service user/groups, ports, certificate renewal and
 backup/rollback arrangements. M0 cannot be marked complete until this evidence
 and the performance budgets in BASELINE.md exist.
+
+A separate read-only capacity probe captures **16 logical CPUs** and kernel
+MemTotal **62.20 GiB**, plus point-in-time memory/load and current Apache/FPM
+systemd limit properties. See [BASELINE.md](BASELINE.md) for scope and timestamp.
+These observations do not select Zubio budgets or establish workload capacity.

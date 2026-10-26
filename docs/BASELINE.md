@@ -1,8 +1,25 @@
 # Performance baseline — measurements pending
 
-No production throughput, latency, CPU, memory or capacity claim has been made.
-Record the actual Apache/CoreX deployment and hardware before defining release
-thresholds. Keep private data and authentication fixtures outside git.
+No workload throughput/latency or Zubio capacity/overhead claim has been made.
+The actual Apache/CoreX workloads and acceptance budgets remain to be measured.
+Keep private data and authentication fixtures outside git.
+
+Read-only host observation at **2026-10-26 06:58:25 UTC**:
+
+| Observation | Value / scope |
+|---|---|
+| Logical CPUs | 16, OS-reported; not a Zubio allocation |
+| MemTotal | 62.20 GiB, kernel-reported usable total |
+| MemAvailable | 30.44 GiB at that instant; not a reservation |
+| Load average | 0.07 / 0.11 / 0.29, one snapshot |
+| Existing Apache/FPM unit LimitNOFILE | 524288 each; not a proposed Zubio limit |
+| Existing unit CPUQuota/MemoryMax | Unbounded; not a measured capacity or recommended policy |
+
+CPU model/kernel and complete service properties are protected in
+`private/fidelity-inventory/capacity-probe-1792997905270334133.json`. These unit
+properties do not identify worker UIDs or the Nextcloud PHP pool. Cgroup/affinity,
+service allocation, runtime/spool filesystems, actual workload costs and target
+budgets still need evidence. No load generator or application request was used.
 
 Required comparable scenarios:
 

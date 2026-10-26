@@ -31,6 +31,7 @@ only an explicit deterministic corpus, not complete equivalence.
 - [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
 - [Migration workflow and current limits](docs/MIGRATION.md)
 - [Initial native conversion and deployment contract](docs/CONVERSION.md)
+- [Nextcloud fallback evidence and qualification](docs/NEXTCLOUD_FALLBACK.md)
 - [Behavioral verification and manifest](docs/VERIFICATION.md)
 
 Use Rust 1.95.0 (2024 edition). Zubio-owned code forbids unsafe Rust; reviewed
