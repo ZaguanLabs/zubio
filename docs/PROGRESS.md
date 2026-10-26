@@ -1221,3 +1221,59 @@ Remote CI remains unverified. All owned Rust continues to forbid unsafe code.
 This advances M0/M3 benchmark tooling and measured development-host evidence.
 Target endpoint/permission association, accepted budgets, remaining application/
 conversion/renewal/service/rollback/notice and reviewed cutover gates remain open.
+
+## Checkpoint 27 — controlled three-way comparison on fidelity
+
+Read-only capability checks identify installed Apache 2.4.62/required modules,
+Python 3.9.25, current capacity and private executable tmpfs support. Both
+original provider wire tests pass on that interpreter. A fresh one-second sample
+observes 0.56% aggregate CPU use and zero I/O wait before staging; run-start load
+is 0.11/1.92/1.80 on 16 logical CPUs. No package or system setting is changed.
+
+Run the unchanged harness with one client/nice 10 against a new isolated CoreX
+instance on the target, using exact hash-matched existing CoreX 0.53.10 and the
+same optimized Zubio artifact as checkpoint 26. Installed target Apache supplies
+the baseline executable/modules with an original private fixture configuration.
+All actors use the owned loopback provider and checked TLS 1.3/HTTP1, not real
+inference, production application data/configuration or a production API key.
+
+All **54 trials** complete **42,217 measured requests**, **216 warmups** and
+**zero response failures/unexpected provider requests**. Three repetitions
+rotate proxy order, with at least two seconds/20 samples per trial. All actual
+connection-policy assertions pass: 18,992 native warm requests reuse one existing
+connection with no new connects; 9,764 native fresh requests each open one.
+Native queue waits/outcomes are zero at this concurrency. Apache warm trials
+observe one source port and fresh requests each have a distinct port within
+their trial. Port identities remain distinct from instrumented kernel accepts;
+Apache queue timing remains unavailable.
+
+[COREX_TARGET_BENCHMARK.md](COREX_TARGET_BENCHMARK.md) and its
+[54-row numeric export](COREX_TARGET_BENCHMARK_RESULTS.csv) record repeated
+throughput/percentiles, separate user/system CPU, RSS/FD, generator costs,
+connections, source identity and limits. Keep this one-client target cohort
+separate from the two-client local cohort. TCP/Unix median throughput changes
+range from −1.1% to +5.5%; fresh uploads have non-overlapping observed three-trial
+ranges, while the other five workload/mode ranges overlap. No general transport
+advantage or production capacity/budget is established.
+
+Transfer only owned evidence through a bounded archive, rejecting links/devices/
+escaping paths, oversized members and unexpected permissions. All 205 evidence
+files/14,965,618 bytes match remote hashes/sizes and private modes. Exact harness/
+provider snapshots and controller/capability/compatibility/cleanup reports stay
+protected. After verification, a fresh SSH check observes zero owned fixture
+children, removes the complete owned temporary directory and sees three CoreX
+processes running. No production process, listener, configuration, socket
+lifecycle or permission is changed. No syscall tracing/fault injection is used.
+
+The complete target run qualifies the unchanged harness on Python 3.9, so its
+documented minimum is updated; CI remains configured for 3.12. Local nine Python
+tests and published numeric/table/source/archive checks pass. Rust source,
+features, dependency graph and optimized executable are unchanged from the
+checkpoint-25 validation of 175 tests, ten owned crate roots/negative control,
+strict Clippy, optimized build and dependency checks. Remote CI is unverified.
+All owned Rust continues to forbid unsafe code.
+
+This advances M0/M3 controlled target evidence. Representative production
+configuration/mix, endpoint/service-user/socket association, sustained streaming/
+restart/backpressure, accepted budgets and remaining application/conversion/
+renewal/service/rollback/notice/independent-review/cutover gates stay open.

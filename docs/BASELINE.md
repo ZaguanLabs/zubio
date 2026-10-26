@@ -1,13 +1,15 @@
 # Performance baseline — target qualification pending
 
-The actual Apache/CoreX workloads and acceptance budgets remain to be measured.
+The actual production Apache/CoreX workloads and acceptance budgets remain to be measured.
 Keep private data and authentication fixtures outside git.
 
 The original, isolated three-way harness is documented in
 [COREX_BENCHMARK.md](COREX_BENCHMARK.md). It holds one existing CoreX executable
 and a synthetic local provider constant while comparing Apache/TCP, Zubio/TCP
-and Zubio/Unix. Its development-host measurements are separate from the required
-fidelity workload/capacity qualification below.
+and Zubio/Unix. A subsequent [controlled fidelity cohort](COREX_TARGET_BENCHMARK.md)
+records the same cases at one client/nice 10 using installed target Apache and
+the verified CoreX executable. Both cohorts are separate from the representative
+production workload/capacity qualification below.
 
 Authorized [CoreX functional qualification](COREX_QUALIFICATION.md) now proves
 live TCP/Unix persistence and one connect/three reuses through temporary Zubio
@@ -38,9 +40,9 @@ target workload qualification:
 
 | Scenario | Purpose | Evidence |
 |---|---|---|
-| Apache → TCP → CoreX | Existing baseline | Local controlled result recorded; fidelity pending |
-| Zubio → TCP → CoreX | Proxy implementation difference | Local controlled result recorded; fidelity pending |
-| Zubio → Unix socket → CoreX | Transport difference with proxy held fixed | Local controlled result recorded; fidelity pending |
+| Apache → TCP → CoreX | Existing baseline | Local/target controlled cohorts recorded; production configuration/workload pending |
+| Zubio → TCP → CoreX | Proxy implementation difference | Local/target controlled cohorts recorded; representative production load pending |
+| Zubio → Unix socket → CoreX | Transport difference with proxy held fixed | Local/target controlled cohorts recorded; representative production load pending |
 
 Keep CoreX build/state, client HTTP/TLS, request corpus, payloads, concurrency,
 reuse policy and resource limits equivalent. Record differences explicitly.

@@ -6,6 +6,8 @@ supplied CoreX executable and a local synthetic provider. This is an isolated
 development experiment. It does not identify the production public API's backend,
 measure external inference, establish fidelity capacity or assign release budgets.
 The target qualification gates in [BASELINE.md](BASELINE.md) remain required.
+An additional [controlled target-host cohort](COREX_TARGET_BENCHMARK.md) now runs
+the same harness with one client and is reported separately.
 
 ## Recorded development-host result — 26 October 2026
 
@@ -116,7 +118,9 @@ or translated Apache, HAProxy or nginx implementation/sample/test source.
 
 ## Repeatable experiment
 
-Run as an ordinary user on Linux, with OpenSSL and Python 3.12 or newer. Supply
+Run as an ordinary user on Linux, with OpenSSL and Python 3.9 or newer. The
+complete harness is qualified on target Python 3.9.25 and local Python 3.13;
+CI is configured for Python 3.12. Supply
 inspected executables and Apache modules; the script never installs packages,
 builds CoreX, changes services, uses production configuration or targets an
 existing listener. The output directory must not exist.

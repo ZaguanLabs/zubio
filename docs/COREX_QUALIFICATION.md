@@ -3,9 +3,9 @@
 Status: actual deployed executable identified; bounded live persistence and
 Zubio TCP/Unix comparisons pass. Isolated TLS/HTTP2/authentication/restart fixture
 implemented. The user-selected live model also passes bounded SSE checks through
-both Zubio transports. A repeated controlled local three-way comparison is now
-recorded. Full target workload/performance qualification and production migration
-remain open.
+both Zubio transports. Repeated controlled local and fidelity three-way cohorts
+are recorded. Full representative workload/capacity qualification and production
+migration remain open.
 
 ## Application identity and source review
 
@@ -224,6 +224,16 @@ accept counts when numbers recycle, and its queue timing is unavailable. This
 development-host experiment does not complete fidelity capacity/budget or
 streaming/restart-load qualification.
 
+The [controlled fidelity follow-up](COREX_TARGET_BENCHMARK.md) completes 54 trials,
+42,217 measured requests and 216 warmups with the same exact CoreX/Zubio binaries
+and harness, installed target Apache, one client/nice 10, and zero response failures. Python
+3.9 compatibility is checked before the complete run. Its cohort, resource costs,
+connection evidence, repeated ranges and remaining production gates are reported
+separately. All 205 evidence files match the bounded transfer manifest. A fresh
+cleanup check confirms zero owned fixture children, all owned temporary files
+removed, and three CoreX processes observed running. No production service,
+configuration, listener, socket lifecycle or permission is changed.
+
 ## Protected evidence and remaining gates
 
 Evidence is ignored and protected under `private/`:
@@ -249,6 +259,9 @@ Evidence is ignored and protected under `private/`:
   the controlled benchmark's binaries, exact harness/fixture snapshots, release
   inputs, measured cases, counters, resource samples and logs. The separate
   preliminary archive/assessment records a corrected non-binding lifetime policy.
+- `corex-bench-tools/fidelity-benchmark27/` and the accompanying bounded archive,
+  capability/compatibility/controller/cleanup reports bind the controlled target
+  cohort, transferred-file identity, observed resource/counter data and cleanup.
 
 The 137 protected Apache snapshot files retain their captured hashes. API
 credentials, real socket paths/PIDs, source paths, ownership, compiler flags and
