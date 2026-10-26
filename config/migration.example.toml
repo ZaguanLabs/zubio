@@ -1,0 +1,12 @@
+# Deployment contract example, not actual fidelity inventory.
+# Replace fingerprint/scope using this snapshot's `migrate --inspect --json`.
+schema_version = 1
+source_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+frontend_policy = "zubio_strict_v1"
+runtime_directory = "/run/zubio-staging"
+listener = "127.0.0.1:19090"
+
+[[sites]]
+scope = 4
+mode = "native"
+public_origin = "http://public.example.test"

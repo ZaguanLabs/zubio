@@ -69,7 +69,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect source configuration without executing directives or converting sites.
+    /// Inspect or compile supported source sites without activation or source mutation.
     Migrate {
         #[arg(value_enum)]
         server: Server,
@@ -84,8 +84,16 @@ enum Command {
         /// Actual Apache ServerRoot for relative includes when not declared literally.
         #[arg(long)]
         server_root: Option<PathBuf>,
-        #[arg(long, required = true)]
+        #[arg(long, required_unless_present = "dry_run", conflicts_with = "dry_run")]
         inspect: bool,
+        /// Write resolved staging candidates, provenance and reports to a new directory.
+        #[arg(long, requires_all = ["output", "deployment"])]
+        dry_run: bool,
+        #[arg(long, requires = "dry_run")]
+        output: Option<PathBuf>,
+        /// Snapshot-bound frontend/runtime/site choices; no unresolved-rule bypass.
+        #[arg(long, requires = "dry_run")]
+        deployment: Option<PathBuf>,
         /// Write a redacted JSON report to a new file; never overwrite.
         #[arg(long)]
         report: Option<PathBuf>,
@@ -209,6 +217,9 @@ fn execute(command: Command) -> io::Result<u8> {
             snapshot_root,
             server_root,
             inspect: _,
+            dry_run,
+            output,
+            deployment,
             report,
             json,
         } => {
@@ -230,6 +241,43 @@ fn execute(command: Command) -> io::Result<u8> {
                 server_root,
                 budgets: Budgets::default(),
             })?;
+            if dry_run {
+                let (Some(deployment), Some(output)) = (deployment, output) else {
+                    return Ok(2);
+                };
+                let compiled = zubio::migration::compile_file(report_data, &deployment)?;
+                compiled.write_output(&output)?;
+                if let Some(path) = report {
+                    write_report(&path, &compiled.report)?;
+                }
+                if json {
+                    print_json(&compiled.report)?;
+                } else {
+                    let mut stdout = io::stdout().lock();
+                    writeln!(
+                        stdout,
+                        "staging export: {} candidate sites, {} unresolved sites; production qualification required",
+                        compiled.report.sites.iter().filter(|s| s.candidate).count(),
+                        compiled
+                            .report
+                            .sites
+                            .iter()
+                            .filter(|s| !s.candidate)
+                            .count()
+                    )?;
+                    for issue in compiled.report.issues.iter().take(128) {
+                        writeln!(
+                            stdout,
+                            "{} scope={:?} rule={:?}: {}",
+                            issue.code, issue.scope, issue.rule, issue.reason
+                        )?;
+                    }
+                    for diagnostic in &compiled.report.native_diagnostics {
+                        writeln!(stdout, "{diagnostic}")?;
+                    }
+                }
+                return Ok(if compiled.report.compatible { 0 } else { 1 });
+            }
             if let Some(path) = report {
                 write_report(&path, &report_data)?;
             }
@@ -263,7 +311,7 @@ fn execute(command: Command) -> io::Result<u8> {
                     writeln!(stdout, "note: {limitation}")?;
                 }
             }
-            // Conversion and effective-security analysis are intentionally not implemented yet.
+            // Inspection does not establish a fully resolved staging candidate.
             Ok(1)
         }
     }

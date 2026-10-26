@@ -240,6 +240,10 @@ pub enum Handler {
     },
     Proxy {
         upstream: String,
+        #[serde(default)]
+        websocket: bool,
+        #[serde(default)]
+        request_target: ProxyTarget,
     },
     Fastcgi {
         upstream: String,
@@ -256,6 +260,16 @@ pub enum Handler {
         #[serde(default = "redirect_status")]
         status: u16,
     },
+}
+
+/// Original preserves the accepted raw path/query after normalized safety guards.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyTarget {
+    #[default]
+    Normalized,
+    Original,
+    Canonical,
 }
 
 fn index_files() -> Vec<String> {
@@ -789,7 +803,7 @@ impl ValidatedConfig {
                             );
                         }
                     }
-                    Handler::Proxy { upstream } | Handler::Fastcgi { upstream, .. } => {
+                    Handler::Proxy { upstream, .. } | Handler::Fastcgi { upstream, .. } => {
                         let expected = if matches!(route.handler, Handler::Proxy { .. }) {
                             UpstreamProtocol::Http
                         } else {
@@ -854,7 +868,7 @@ fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-fn valid_hostname(s: &str) -> bool {
+pub(crate) fn valid_hostname(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
         && s.split('.').all(|label| {
@@ -882,9 +896,11 @@ pub(crate) fn valid_authority(s: &str) -> bool {
                     || valid_hostname(a.host()))
                 && s.strip_prefix(a.host()).is_some_and(|suffix| {
                     suffix.is_empty()
-                        || suffix
-                            .strip_prefix(':')
-                            .is_some_and(|p| p.parse::<u16>().is_ok_and(|p| p != 0))
+                        || suffix.strip_prefix(':').is_some_and(|p| {
+                            !p.is_empty()
+                                && p.bytes().all(|b| b.is_ascii_digit())
+                                && p.parse::<u16>().is_ok_and(|p| p != 0)
+                        })
                 })
         })
 }

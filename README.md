@@ -8,8 +8,9 @@ Apache/nginx inspection, HTTP/1.1 + TLS HTTP/2 static serving, and fixed HTTP
 proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
 WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
 Private status/reload and bounded read-only behavioral comparison are available.
-Conversion and application/production
-qualification remain mandatory work. No production services have been changed.
+An initial fixed-root HTTP proxy converter supports Apache and nginx. Broader
+conversion and application/production qualification remain mandatory work.
+No production services have been changed.
 
 ```console
 cargo build --locked
@@ -29,6 +30,7 @@ only an explicit deterministic corpus, not complete equivalence.
 - [Safety policy](docs/SAFETY_POLICY.md) and [dependency review](docs/DEPENDENCY_REVIEW.md)
 - [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
 - [Migration workflow and current limits](docs/MIGRATION.md)
+- [Initial native conversion and deployment contract](docs/CONVERSION.md)
 - [Behavioral verification and manifest](docs/VERIFICATION.md)
 
 Use Rust 1.95.0 (2024 edition). Zubio-owned code forbids unsafe Rust; reviewed

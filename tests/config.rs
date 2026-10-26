@@ -205,6 +205,16 @@ fn rejects_case_insensitive_site_collisions_and_wildcards() {
 
 #[test]
 fn rejects_bad_origins_without_exposing_credentials() {
+    for authority in [
+        "corex.example.test:+80",
+        "corex.example.test:0",
+        "corex.example.test:70000",
+    ] {
+        rejected(
+            &EXAMPLE.replace("http://corex.example.test", &format!("http://{authority}")),
+            "E_ORIGIN",
+        );
+    }
     let secret = "do-not-print-this-password";
     let text = EXAMPLE.replace(
         "http://corex.example.test",

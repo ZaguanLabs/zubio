@@ -1,0 +1,652 @@
+use super::Issue;
+use crate::{
+    config::{self, Endpoint},
+    discovery::{Disposition, Report, Rule, SourceKind},
+};
+use http::Uri;
+use std::{
+    collections::BTreeSet,
+    io,
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+};
+
+pub(super) struct Plan {
+    pub scope: usize,
+    pub cohort: String,
+    pub certificate: Option<(PathBuf, PathBuf)>,
+    names: Vec<String>,
+    origin: String,
+    endpoint: Endpoint,
+    authority: String,
+    original: bool,
+}
+
+fn args(source: &Report, id: usize) -> &[String] {
+    id.checked_sub(1)
+        .and_then(|i| source.captured.get(i))
+        .filter(|c| c.id == id)
+        .map_or(&[], |c| c.arguments.as_slice())
+}
+fn rule(source: &Report, id: usize) -> Option<&Rule> {
+    id.checked_sub(1)
+        .and_then(|i| source.rules.get(i))
+        .filter(|r| r.id == id)
+}
+fn name(source: &Report, rule: &Rule) -> String {
+    if source.source_kind == SourceKind::Apache {
+        rule.directive.to_ascii_lowercase()
+    } else {
+        rule.directive.clone()
+    }
+}
+fn parent_name(source: &Report, r: &Rule) -> Option<String> {
+    r.parent
+        .and_then(|id| rule(source, id))
+        .map(|r| name(source, r))
+}
+
+pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str, &'static str) {
+    if !matches!(r.code, "R_BEHAVIOR" | "I_INCLUDE" | "E_UNSUPPORTED") {
+        return (Disposition::Blocking, r.code, r.reason);
+    }
+    if r.code == "I_INCLUDE" {
+        return (
+            Disposition::Supported,
+            "S_INCLUDE",
+            "literal include expansion retains occurrence order and caller scope",
+        );
+    }
+    let a = args(source, r.id);
+    let n = name(source, r);
+    let p = parent_name(source, r);
+    let apache_scope = r.parent.is_none() || p.as_deref() == Some("virtualhost");
+    let nginx_scope = matches!(p.as_deref(), Some("http" | "server" | "location"));
+    let supported = match (source.source_kind, n.as_str(), r.block) {
+        (SourceKind::Apache, "virtualhost", true) => r.parent.is_none() && a.len() == 1,
+        (SourceKind::Nginx, "http" | "events", true) => r.parent.is_none() && a.is_empty(),
+        (SourceKind::Nginx, "server", true) => p.as_deref() == Some("http") && a.is_empty(),
+        (SourceKind::Nginx, "location", true) => p.as_deref() == Some("server") && a == ["/"],
+        (SourceKind::Apache, "listen" | "serverroot", false) => r.parent.is_none() && a.len() == 1,
+        (SourceKind::Apache, "servername", false) => apache_scope && a.len() == 1,
+        (SourceKind::Apache, "serveralias", false) => {
+            p.as_deref() == Some("virtualhost") && !a.is_empty()
+        }
+        (SourceKind::Apache, "proxyrequests" | "proxypreservehost", false) => {
+            apache_scope && a.len() == 1 && a[0].eq_ignore_ascii_case("off")
+        }
+        (SourceKind::Apache, "proxypass", false) => {
+            p.as_deref() == Some("virtualhost")
+                && a.len() == 3
+                && a[0] == "/"
+                && a[2].eq_ignore_ascii_case("disablereuse=on")
+        }
+        (SourceKind::Apache, "sslengine", false) => {
+            apache_scope
+                && a.len() == 1
+                && matches!(a[0].to_ascii_lowercase().as_str(), "on" | "off")
+        }
+        (SourceKind::Apache, "sslcertificatefile" | "sslcertificatekeyfile", false) => {
+            apache_scope && a.len() == 1
+        }
+        (SourceKind::Nginx, "listen", false) => {
+            p.as_deref() == Some("server")
+                && (1..=3).contains(&a.len())
+                && a.iter()
+                    .skip(1)
+                    .all(|v| matches!(v.as_str(), "ssl" | "default_server"))
+                && a.iter().skip(1).collect::<BTreeSet<_>>().len() == a.len() - 1
+        }
+        (SourceKind::Nginx, "server_name", false) => {
+            p.as_deref() == Some("server") && !a.is_empty()
+        }
+        (SourceKind::Nginx, "proxy_pass", false) => {
+            p.as_deref() == Some("location") && a.len() == 1
+        }
+        (SourceKind::Nginx, "proxy_http_version", false) => nginx_scope && a == ["1.1"],
+        (
+            SourceKind::Nginx,
+            "proxy_buffering"
+            | "proxy_request_buffering"
+            | "proxy_next_upstream"
+            | "proxy_redirect",
+            false,
+        ) => nginx_scope && a == ["off"],
+        (SourceKind::Nginx, "proxy_set_header", false) => {
+            nginx_scope
+                && a.len() == 2
+                && (a[0].eq_ignore_ascii_case("host") && config::valid_authority(&a[1])
+                    || a[0].eq_ignore_ascii_case("connection")
+                        && a[1].eq_ignore_ascii_case("close"))
+        }
+        (SourceKind::Nginx, "ssl_certificate" | "ssl_certificate_key", false) => {
+            matches!(p.as_deref(), Some("http" | "server")) && a.len() == 1
+        }
+        (SourceKind::Nginx, "worker_processes", false) => {
+            r.parent.is_none()
+                && a.len() == 1
+                && (a[0] == "auto" || a[0].parse::<u16>().is_ok_and(|n| n > 0))
+        }
+        (SourceKind::Nginx, "worker_connections", false) => {
+            p.as_deref() == Some("events")
+                && a.len() == 1
+                && a[0].parse::<u32>().is_ok_and(|n| n > 0)
+        }
+        _ => false,
+    };
+    if supported {
+        (
+            Disposition::Supported,
+            "S_PROXY_SUBSET",
+            "known fixed-root proxy declaration or explicit operational policy replaced by the selected bounded frontend profile; effective-site checks still apply",
+        )
+    } else {
+        (
+            Disposition::Blocking,
+            "E_UNMAPPED_RULE",
+            "directive, arguments or context has no qualified mapping in the fixed-root HTTP proxy subset",
+        )
+    }
+}
+
+fn issue(scope: usize, rule: Option<usize>, code: &'static str, reason: &'static str) -> Issue {
+    Issue {
+        code,
+        scope: Some(scope),
+        rule,
+        reason,
+    }
+}
+
+fn scalar<'a>(
+    source: &'a Report,
+    scope: usize,
+    ids: &[usize],
+    key: &str,
+    levels: &[Option<usize>],
+) -> Result<Option<&'a Rule>, Issue> {
+    let mut effective = None;
+    for level in levels {
+        let mut found = ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .filter(|r| r.parent == *level && name(source, r) == key);
+        if let Some(r) = found.next() {
+            if found.next().is_some() {
+                return Err(issue(
+                    scope,
+                    Some(r.id),
+                    "E_DUPLICATE_POLICY",
+                    "repeated scalar policy at one scope is not resolved by guessing precedence",
+                ));
+            }
+            effective = Some(r);
+        }
+    }
+    Ok(effective)
+}
+
+fn value<'a>(source: &'a Report, r: Option<&Rule>) -> Option<&'a str> {
+    r.and_then(|r| args(source, r.id).first().map(String::as_str))
+}
+
+pub(super) fn names(source: &Report, scope: usize) -> Result<Vec<String>, Issue> {
+    let key = if source.source_kind == SourceKind::Apache {
+        "servername"
+    } else {
+        "server_name"
+    };
+    let declarations: Vec<_> = source
+        .rules
+        .iter()
+        .filter(|r| r.parent == Some(scope) && name(source, r) == key)
+        .collect();
+    if declarations.len() != 1 {
+        return Err(issue(
+            scope,
+            Some(scope),
+            "E_SITE_NAMES",
+            "require one explicit site-local literal name declaration",
+        ));
+    }
+    let mut names = args(source, declarations[0].id).to_vec();
+    if source.source_kind == SourceKind::Apache {
+        for r in source
+            .rules
+            .iter()
+            .filter(|r| r.parent == Some(scope) && name(source, r) == "serveralias")
+        {
+            names.extend_from_slice(args(source, r.id));
+        }
+    }
+    if names.is_empty()
+        || names.len() > 100
+        || names
+            .iter()
+            .any(|n| !config::valid_hostname(n) || n.parse::<IpAddr>().is_ok())
+    {
+        return Err(issue(
+            scope,
+            Some(declarations[0].id),
+            "E_SITE_NAMES",
+            "literal ASCII DNS names only; wildcard/regex/IP/variable/default names remain unresolved",
+        ));
+    }
+    let mut unique = BTreeSet::new();
+    names.retain(|name| unique.insert(name.to_ascii_lowercase()));
+    Ok(names.into_iter().map(|n| n.to_ascii_lowercase()).collect())
+}
+
+pub(super) fn plan(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    origin: String,
+) -> Result<Plan, Vec<Issue>> {
+    build_plan(source, scope, ids, origin).map_err(|issue| vec![issue])
+}
+
+fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> Result<Plan, Issue> {
+    let site_names = names(source, scope)?;
+    let fail = |code, reason| issue(scope, Some(scope), code, reason);
+    let r = rule(source, scope)
+        .ok_or_else(|| fail("E_SITE_SCOPE", "source site occurrence is missing"))?;
+    let (levels, cohort, tls, target, authority, original) = match source.source_kind {
+        SourceKind::Apache => {
+            let levels = [None, Some(scope)];
+            for key in ["proxyrequests", "proxypreservehost"] {
+                if value(source, scalar(source, scope, ids, key, &levels)?)
+                    .is_none_or(|v| !v.eq_ignore_ascii_case("off"))
+                {
+                    return Err(fail(
+                        "E_PROXY_POLICY",
+                        "require explicit effective ProxyRequests Off and ProxyPreserveHost Off",
+                    ));
+                }
+            }
+            let listen = scalar(source, scope, ids, "listen", &[None])?
+                .ok_or_else(|| fail("E_SOURCE_LISTENER", "require one literal global Listen"))?;
+            let listen =
+                listen_key(value(source, Some(listen)).unwrap_or_default()).ok_or_else(|| {
+                    fail(
+                        "E_SOURCE_LISTENER",
+                        "source Listen needs a numeric address or explicit port",
+                    )
+                })?;
+            let address = args(source, scope);
+            let address = address
+                .first()
+                .filter(|_| address.len() == 1)
+                .and_then(|a| listen_key(a))
+                .ok_or_else(|| {
+                    fail(
+                        "E_SOURCE_LISTENER",
+                        "require one literal VirtualHost address/port",
+                    )
+                })?;
+            let listen_port = listen.rsplit(':').next();
+            if listen_port != address.rsplit(':').next()
+                || !(address.starts_with("*:") || listen == address)
+            {
+                return Err(fail(
+                    "E_SOURCE_LISTENER",
+                    "VirtualHost does not resolve to the explicit Listen cohort",
+                ));
+            }
+            let pass =
+                scalar(source, scope, ids, "proxypass", &[Some(scope)])?.ok_or_else(|| {
+                    fail(
+                        "E_PROXY_ROUTE",
+                        "require one root ProxyPass with disablereuse=on",
+                    )
+                })?;
+            let pass_args = args(source, pass.id);
+            if pass_args.len() != 3
+                || pass_args[0] != "/"
+                || !pass_args[2].eq_ignore_ascii_case("disablereuse=on")
+            {
+                return Err(fail(
+                    "E_PROXY_ROUTE",
+                    "non-root mappings, ordering, options and reuse policies remain blocked",
+                ));
+            }
+            let (endpoint, authority) = apache_target(&pass_args[1]).ok_or_else(|| fail("E_PROXY_TARGET", "require root HTTP URL with private numeric TCP address or explicit Unix path and authority; no credentials/URI replacement"))?;
+            let tls = value(source, scalar(source, scope, ids, "sslengine", &levels)?)
+                .is_some_and(|v| v.eq_ignore_ascii_case("on"));
+            (
+                levels.to_vec(),
+                format!("{listen}|{address}"),
+                tls,
+                endpoint,
+                authority,
+                false,
+            )
+        }
+        SourceKind::Nginx => {
+            let http = r
+                .parent
+                .filter(|parent| rule(source, *parent).is_some_and(|r| name(source, r) == "http"))
+                .ok_or_else(|| {
+                    fail("E_SITE_SCOPE", "server must be a direct HTTP context child")
+                })?;
+            let locations: Vec<_> = ids
+                .iter()
+                .filter_map(|id| rule(source, *id))
+                .filter(|r| r.block && r.parent == Some(scope) && name(source, r) == "location")
+                .collect();
+            if locations.len() != 1 || args(source, locations[0].id) != ["/"] {
+                return Err(fail(
+                    "E_PROXY_ROUTE",
+                    "require exactly one literal root prefix location; nested/regex/ordered alternatives remain blocked",
+                ));
+            }
+            let location = locations[0].id;
+            let levels = vec![None, Some(http), Some(scope), Some(location)];
+            for (key, expected) in [
+                ("proxy_http_version", "1.1"),
+                ("proxy_buffering", "off"),
+                ("proxy_request_buffering", "off"),
+                ("proxy_next_upstream", "off"),
+                ("proxy_redirect", "off"),
+            ] {
+                if value(source, scalar(source, scope, ids, key, &levels)?) != Some(expected) {
+                    return Err(fail(
+                        "E_PROXY_POLICY",
+                        "require explicit HTTP/1.1, buffering/request-buffering off, next-upstream off and redirect rewriting off",
+                    ));
+                }
+            }
+            // nginx inherits the entire proxy_set_header array only when this level
+            // has none. Never merge individual header names across levels.
+            let mut headers = vec![];
+            for level in &levels {
+                let local: Vec<_> = ids
+                    .iter()
+                    .filter_map(|id| rule(source, *id))
+                    .filter(|r| r.parent == *level && name(source, r) == "proxy_set_header")
+                    .collect();
+                if !local.is_empty() {
+                    headers = local;
+                }
+            }
+            let mut host = None;
+            let mut connection = None;
+            for r in headers {
+                let a = args(source, r.id);
+                if a.len() != 2 {
+                    return Err(fail(
+                        "E_PROXY_HEADERS",
+                        "malformed effective proxy header array",
+                    ));
+                }
+                let slot = if a[0].eq_ignore_ascii_case("host") {
+                    &mut host
+                } else if a[0].eq_ignore_ascii_case("connection") {
+                    &mut connection
+                } else {
+                    return Err(fail("E_PROXY_HEADERS", "unmapped effective proxy header"));
+                };
+                if slot.replace(a[1].clone()).is_some() {
+                    return Err(fail(
+                        "E_PROXY_HEADERS",
+                        "duplicate effective proxy header name",
+                    ));
+                }
+            }
+            let authority = host.filter(|v| config::valid_authority(v)).ok_or_else(|| fail("E_PROXY_HEADERS", "require an effective literal Host and Connection close at the same inherited header-array level"))?;
+            if connection.as_deref() != Some("close") {
+                return Err(fail(
+                    "E_PROXY_HEADERS",
+                    "require explicit Connection close; direct URL backend reuse is disabled",
+                ));
+            }
+            let pass =
+                scalar(source, scope, ids, "proxy_pass", &[Some(location)])?.ok_or_else(|| {
+                    fail(
+                        "E_PROXY_ROUTE",
+                        "root location requires a direct fixed proxy_pass",
+                    )
+                })?;
+            let target = value(source, Some(pass)).and_then(nginx_target).ok_or_else(|| fail("E_PROXY_TARGET", "require a URI-less HTTP private numeric TCP or pathname Unix URL; groups/DNS/URI replacement are blocked"))?;
+            let listen =
+                scalar(source, scope, ids, "listen", &[Some(scope)])?.ok_or_else(|| {
+                    fail(
+                        "E_SOURCE_LISTENER",
+                        "require one explicit server-local listen",
+                    )
+                })?;
+            let a = args(source, listen.id);
+            let cohort = a.first().and_then(|v| listen_key(v)).ok_or_else(|| {
+                fail(
+                    "E_SOURCE_LISTENER",
+                    "listen needs a numeric address or explicit port",
+                )
+            })?;
+            let tls = a.iter().skip(1).any(|v| v == "ssl");
+            (levels, cohort, tls, target, authority, true)
+        }
+    };
+    let (cert_key, private_key) = if source.source_kind == SourceKind::Apache {
+        ("sslcertificatefile", "sslcertificatekeyfile")
+    } else {
+        ("ssl_certificate", "ssl_certificate_key")
+    };
+    let cert = value(source, scalar(source, scope, ids, cert_key, &levels)?);
+    let key = value(source, scalar(source, scope, ids, private_key, &levels)?);
+    let certificate = match (tls, cert, key) {
+        (true, Some(cert), Some(key))
+            if Path::new(cert).is_absolute() && Path::new(key).is_absolute() =>
+        {
+            Some((cert.into(), key.into()))
+        }
+        (false, None, None) => None,
+        _ => {
+            return Err(fail(
+                "E_TLS_MAPPING",
+                "require a complete literal absolute certificate/key pair only for an enabled TLS site",
+            ));
+        }
+    };
+    let origin_uri = origin
+        .parse::<Uri>()
+        .map_err(|_| fail("E_PUBLIC_ORIGIN", "invalid explicit public origin"))?;
+    if origin_uri.scheme_str() != Some(if tls { "https" } else { "http" }) {
+        return Err(fail(
+            "E_PUBLIC_ORIGIN",
+            "explicit public origin scheme must match source TLS policy",
+        ));
+    }
+    Ok(Plan {
+        scope,
+        cohort,
+        certificate,
+        names: site_names,
+        origin,
+        endpoint: target,
+        authority,
+        original,
+    })
+}
+
+fn listen_key(value: &str) -> Option<String> {
+    let port = value.strip_prefix("*:").unwrap_or(value);
+    if port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|p| p > 0) {
+        Some(format!("*:{port}"))
+    } else {
+        value
+            .parse::<SocketAddr>()
+            .ok()
+            .filter(|a| a.port() > 0)
+            .map(|a| a.to_string())
+    }
+}
+
+pub(super) fn structure(source: &Report) -> Vec<Issue> {
+    if source.source_kind != SourceKind::Nginx {
+        return vec![];
+    }
+    let mut issues = Vec::new();
+    for key in ["http", "events"] {
+        if source
+            .rules
+            .iter()
+            .filter(|r| r.parent.is_none() && r.block && r.directive == key)
+            .count()
+            != 1
+        {
+            issues.push(Issue { code: "E_SOURCE_STRUCTURE", scope: None, rule: None,
+                reason: "nginx requires exactly one top-level HTTP and events context in this subset" });
+        }
+    }
+    for key in ["worker_processes", "worker_connections"] {
+        if source.rules.iter().filter(|r| r.directive == key).count() > 1 {
+            issues.push(Issue {
+                code: "E_SOURCE_STRUCTURE",
+                scope: None,
+                rule: None,
+                reason: "duplicate operational scalars leave source validity unresolved",
+            });
+        }
+    }
+    let mut defaults = BTreeSet::new();
+    for r in source.rules.iter().filter(|r| r.directive == "listen") {
+        let a = args(source, r.id);
+        if a.iter().any(|a| a == "default_server")
+            && let Some(key) = a.first().and_then(|a| listen_key(a))
+            && !defaults.insert(key)
+        {
+            issues.push(Issue {
+                code: "E_SOURCE_STRUCTURE",
+                scope: None,
+                rule: Some(r.id),
+                reason: "duplicate source default-server declarations require resolution",
+            });
+        }
+    }
+    issues
+}
+
+fn http_target(value: &str, suffix: &str) -> Option<(Option<SocketAddr>, String)> {
+    let rest = value.strip_prefix("http://")?;
+    let uri = value.parse::<Uri>().ok()?;
+    let authority = uri.authority()?;
+    if !config::valid_authority(authority.as_str())
+        || rest.strip_prefix(authority.as_str())? != suffix
+    {
+        return None;
+    }
+    let host = authority.host();
+    let port = match authority.as_str().strip_prefix(host)? {
+        "" => 80,
+        suffix => {
+            let p = suffix.strip_prefix(':')?;
+            if !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            p.parse::<u16>().ok().filter(|p| *p > 0)?
+        }
+    };
+    let ip = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .ok();
+    Some((
+        ip.map(|ip| SocketAddr::new(ip, port)),
+        authority.as_str().into(),
+    ))
+}
+fn apache_target(value: &str) -> Option<(Endpoint, String)> {
+    let canonical_authority = |authority: String| -> Option<String> {
+        let parsed = authority.parse::<http::uri::Authority>().ok()?;
+        let host = parsed.host().to_ascii_lowercase();
+        let port = parsed.port_u16().unwrap_or(80);
+        Some(if port == 80 {
+            host
+        } else {
+            format!("{host}:{port}")
+        })
+    };
+    if let Some(unix) = value.strip_prefix("unix:") {
+        let (path, url) = unix.split_once('|')?;
+        if !Path::new(path).is_absolute() {
+            return None;
+        }
+        let (_, authority) = http_target(url, "/")?;
+        Some((
+            Endpoint::Unix { path: path.into() },
+            canonical_authority(authority)?,
+        ))
+    } else {
+        let (address, authority) = http_target(value, "/")?;
+        Some((
+            Endpoint::Tcp { address: address? },
+            canonical_authority(authority)?,
+        ))
+    }
+}
+fn nginx_target(value: &str) -> Option<Endpoint> {
+    if let Some(path) = value.strip_prefix("http://unix:") {
+        if !Path::new(path).is_absolute() || path.contains([':', '?', '#', '|']) {
+            return None;
+        }
+        Some(Endpoint::Unix { path: path.into() })
+    } else {
+        let (address, _) = http_target(value, "")?;
+        Some(Endpoint::Tcp { address: address? })
+    }
+}
+
+pub(super) fn emit(runtime: &Path, listener: SocketAddr, plans: &[Plan]) -> io::Result<String> {
+    let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
+    let runtime = runtime
+        .to_str()
+        .ok_or_else(|| io::Error::other("runtime path must be UTF-8"))?;
+    let mut text = format!(
+        "# Generated staging candidate; review report/provenance and qualify applications before activation.\nschema_version = 1\n[runtime]\ndirectory = {}\n[[listeners]]\nname = \"migration\"\naddress = {}\nhttps = {}\n",
+        q(runtime)?,
+        q(&listener.to_string())?,
+        plans.first().is_some_and(|p| p.certificate.is_some())
+    );
+    for plan in plans {
+        text.push_str(&format!("\n[[upstreams]]\nname = \"source_{}\"\nprotocol = \"http\"\nauthority = {}\n[upstreams.endpoint]\n", plan.scope, q(&plan.authority)?));
+        match &plan.endpoint {
+            Endpoint::Tcp { address } => text.push_str(&format!(
+                "transport = \"tcp\"\naddress = {}\n",
+                q(&address.to_string())?
+            )),
+            Endpoint::Unix { path } => text.push_str(&format!(
+                "transport = \"unix\"\npath = {}\n",
+                q(path
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("Unix path must be UTF-8"))?)?
+            )),
+        }
+        text.push_str("[upstreams.pool]\nreuse = false\nidle_connections = 0\n");
+    }
+    for plan in plans {
+        let names = plan
+            .names
+            .iter()
+            .map(|n| q(n))
+            .collect::<io::Result<Vec<_>>>()?
+            .join(", ");
+        text.push_str(&format!(
+            "\n[[sites]]\nnames = [{names}]\npublic_origin = {}\n",
+            q(&plan.origin)?
+        ));
+        if let Some((cert, key)) = &plan.certificate {
+            text.push_str(&format!(
+                "[sites.tls]\ncertificate = {}\nkey = {}\n",
+                q(cert
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("certificate path must be UTF-8"))?)?,
+                q(key
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("key path must be UTF-8"))?)?
+            ));
+        }
+        text.push_str(&format!("[[sites.routes]]\nprefix = \"/\"\n[sites.routes.handler]\nkind = \"proxy\"\nupstream = \"source_{}\"\nwebsocket = false\nrequest_target = \"{}\"\n", plan.scope, if plan.original {"original"} else {"canonical"}));
+    }
+    Ok(text)
+}

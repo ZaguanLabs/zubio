@@ -2,6 +2,35 @@
 
 mod common;
 
+#[test]
+fn source_fingerprint_is_portable_across_physical_snapshot_roots_and_tracks_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let first = common::Scratch::new()?;
+    let second = common::Scratch::new()?;
+    let inspect = |scratch: &common::Scratch| -> Result<_, Box<dyn std::error::Error>> {
+        let source = scratch.write("etc/nginx/nginx.conf", "include /etc/nginx/site.conf;\n")?;
+        Ok(zubio::discovery::inspect(zubio::discovery::Options {
+            kind: zubio::discovery::SourceKind::Nginx,
+            source,
+            root: None,
+            snapshot_root: Some(scratch.path().into()),
+            server_root: None,
+            budgets: zubio::discovery::Budgets::default(),
+        })?)
+    };
+    first.write("etc/nginx/site.conf", "http { server { deny all; } }\n")?;
+    second.write("etc/nginx/site.conf", "http { server { deny all; } }\n")?;
+    let original = inspect(&first)?;
+    assert_eq!(original.source_sha256.len(), 64);
+    assert_eq!(original.source_sha256, inspect(&second)?.source_sha256);
+    second.write(
+        "etc/nginx/site.conf",
+        "http { server { deny 127.0.0.1; } }\n",
+    )?;
+    assert_ne!(original.source_sha256, inspect(&second)?.source_sha256);
+    Ok(())
+}
+
 use common::Scratch;
 use zubio::discovery::{self, Budgets, Disposition, Options, SourceKind};
 

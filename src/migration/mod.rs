@@ -1,0 +1,437 @@
+//! Conservative source-policy compilation. Unknown inherited behavior blocks.
+
+mod proxy;
+
+use crate::{
+    config,
+    diagnostic::Diagnostic,
+    discovery::{Disposition, Report as Source, SourceKind},
+    source::ReadRoot,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deployment {
+    schema_version: u32,
+    source_sha256: String,
+    frontend_policy: String,
+    runtime_directory: PathBuf,
+    listener: SocketAddr,
+    sites: Vec<Selection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    scope: usize,
+    mode: String,
+    public_origin: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub report_version: u32,
+    /// This is a staging candidate, never a production acceptance certificate.
+    pub deployable: bool,
+    pub candidate_ready: bool,
+    pub compatible: bool,
+    pub deployment_sha256: Option<String>,
+    pub candidate_sha256: Option<String>,
+    pub source: Source,
+    pub issues: Vec<Issue>,
+    pub sites: Vec<Site>,
+    pub rules: Vec<Evaluation>,
+    pub native_diagnostics: Vec<Diagnostic>,
+    pub policy_differences: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Issue {
+    pub code: &'static str,
+    pub scope: Option<usize>,
+    pub rule: Option<usize>,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Site {
+    pub scope: usize,
+    pub selected: bool,
+    pub candidate: bool,
+    pub rule_ids: Vec<usize>,
+    pub issue_ids: Vec<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Evaluation {
+    pub rule: usize,
+    pub disposition: Disposition,
+    pub code: &'static str,
+    pub reason: &'static str,
+    pub affected_scopes: Vec<usize>,
+    pub generated: Vec<String>,
+}
+
+/// Native bytes remain separate from redacted reports and Debug output.
+pub struct Compilation {
+    pub report: Report,
+    candidate: Option<String>,
+}
+impl std::fmt::Debug for Compilation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Compilation")
+            .field("report", &self.report)
+            .field("candidate", &self.candidate.as_ref().map(|_| "redacted"))
+            .finish()
+    }
+}
+impl Compilation {
+    pub fn candidate(&self) -> Option<&str> {
+        self.candidate.as_deref()
+    }
+
+    /// A fresh directory outside the source boundary; all files are create-new.
+    /// Errors may leave a partial new directory: discard it, never activate it.
+    pub fn write_output(&self, output: &Path) -> io::Result<()> {
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let parent = parent.canonicalize()?;
+        if parent.starts_with(&self.report.source.boundary) {
+            return Err(io::Error::other(
+                "migration output must be outside the source boundary",
+            ));
+        }
+        let name = output
+            .file_name()
+            .ok_or_else(|| io::Error::other("output needs a new directory name"))?;
+        if matches!(name.as_encoded_bytes(), b"." | b"..") {
+            return Err(io::Error::other("invalid output directory name"));
+        }
+        let parent = ReadRoot::new(&parent)?;
+        let directory = parent.create_private_directory(name)?;
+        if let Some(candidate) = &self.candidate {
+            directory.write_new("zubio.toml", candidate.as_bytes())?;
+        }
+        let provenance = serde_json::to_vec_pretty(&self.report.rules)?;
+        directory.write_new("provenance.json", &provenance)?;
+        // Report is the last artifact. A write error is never a completed export.
+        directory.write_new("report.json", &serde_json::to_vec_pretty(&self.report)?)?;
+        directory.sync()?;
+        parent.sync()
+    }
+}
+
+pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
+    let mut result = Compilation {
+        candidate: None,
+        report: Report {
+            report_version: 1,
+            deployable: false,
+            candidate_ready: false,
+            compatible: false,
+            deployment_sha256: (deployment.len() <= 1_048_576).then(|| hash(deployment)),
+            candidate_sha256: None,
+            source,
+            issues: vec![],
+            sites: vec![],
+            rules: vec![],
+            native_diagnostics: vec![],
+            policy_differences: vec![
+                "zubio_strict_v1 deliberately replaces source unknown/default-host behavior, generic error responses and malformed/ambiguous request admission",
+                "normalized secret/dotfile checks, fixed trusted forwarding metadata, finite budgets and no request replay remain mandatory",
+                "the explicit staging listener/public origin replace source exposure; TLS uses Zubio's reviewed policy and requires qualified renewal",
+                "generated ordinary-HTTP mappings disable WebSocket upgrades; explicit source upgrade policy and its comparison suite are required before enabling them",
+                "source-server/application comparisons, deployment inventory and release approval remain separate gates",
+            ],
+        },
+    };
+    if deployment.len() > 1_048_576 {
+        result.problem(
+            "E_DEPLOYMENT_SIZE",
+            None,
+            None,
+            "deployment exceeds 1 MiB; no digest or native output produced",
+        );
+        return result;
+    }
+    let Ok(text) = std::str::from_utf8(deployment) else {
+        result.problem(
+            "E_DEPLOYMENT",
+            None,
+            None,
+            "deployment must be bounded UTF-8 TOML",
+        );
+        return result;
+    };
+    let parsed = toml::from_str::<Deployment>(text).ok();
+    let Some(deployment) = parsed else {
+        result.problem(
+            "E_DEPLOYMENT",
+            None,
+            None,
+            "invalid deployment contract, unknown field or ill-typed value",
+        );
+        return result;
+    };
+    if deployment.schema_version != 1
+        || deployment.frontend_policy != "zubio_strict_v1"
+        || deployment.source_sha256 != result.report.source.source_sha256
+        || deployment.sites.is_empty()
+        || deployment.sites.len() > 1024
+        || deployment.listener.port() == 0
+        || !deployment.runtime_directory.is_absolute()
+    {
+        result.problem("E_DEPLOYMENT_BINDING", None, None, "require schema/profile 1, exact source fingerprint, explicit runtime/listener and 1..1024 selections");
+        return result;
+    }
+    let source = &result.report.source;
+    let mut scopes = BTreeSet::new();
+    for rule in &source.rules {
+        let name = if source.source_kind == SourceKind::Apache {
+            rule.directive.to_ascii_lowercase()
+        } else {
+            rule.directive.clone()
+        };
+        if rule.block
+            && matches!(
+                (source.source_kind, name.as_str()),
+                (SourceKind::Apache, "virtualhost") | (SourceKind::Nginx, "server")
+            )
+        {
+            scopes.insert(rule.id);
+        }
+    }
+    if scopes.is_empty() || scopes.len() > 1024 {
+        result.problem("E_SITE_SCOPES", None, None, "require 1..1024 explicit VirtualHost/server occurrences; main-server-only and non-HTTP sources remain blocked");
+        return result;
+    }
+    let mut selected = BTreeMap::new();
+    for selection in deployment.sites {
+        if selection.mode != "native"
+            || !scopes.contains(&selection.scope)
+            || selected
+                .insert(selection.scope, selection.public_origin)
+                .is_some()
+        {
+            result.problem("E_SITE_SELECTION", Some(selection.scope), None, "select a unique discovered scope with mode native; fallback is not implemented yet");
+            return result;
+        }
+    }
+    let source = &result.report.source;
+    let mut owners = BTreeMap::new();
+    let mut affiliations = 0usize;
+    for rule in &source.rules {
+        let owner = if scopes.contains(&rule.id) {
+            Some(rule.id)
+        } else {
+            rule.parent
+                .and_then(|parent| owners.get(&parent).copied().flatten())
+        };
+        owners.insert(rule.id, owner);
+        let affected: Vec<_> =
+            owner.map_or_else(|| scopes.iter().copied().collect(), |scope| vec![scope]);
+        affiliations = affiliations.saturating_add(affected.len());
+        if affiliations > 100_000 {
+            result.problem(
+                "E_POLICY_BUDGET",
+                None,
+                None,
+                "effective rule/site affiliations exceed 100000",
+            );
+            return result;
+        }
+        let (disposition, code, reason) = proxy::evaluate(source, rule);
+        result.report.rules.push(Evaluation {
+            rule: rule.id,
+            disposition,
+            code,
+            reason,
+            affected_scopes: affected,
+            generated: vec![],
+        });
+    }
+    for scope in scopes {
+        let rule_ids = result
+            .report
+            .rules
+            .iter()
+            .filter(|r| r.affected_scopes.contains(&scope))
+            .map(|r| r.rule)
+            .collect();
+        result.report.sites.push(Site {
+            scope,
+            selected: selected.contains_key(&scope),
+            candidate: false,
+            rule_ids,
+            issue_ids: vec![],
+        });
+    }
+    let mut host_owners = BTreeMap::new();
+    let all_scopes: Vec<_> = result.report.sites.iter().map(|s| s.scope).collect();
+    for scope in all_scopes {
+        match proxy::names(&result.report.source, scope) {
+            Ok(names) => for name in names {
+                if host_owners.insert(name, scope).is_some() {
+                    result.problem("E_HOST_SELECTION", None, Some(scope), "overlapping source names require first/default-host resolution; no partial native selection can bypass that ambiguity");
+                }
+            },
+            Err(_) => result.problem("E_HOST_SELECTION", None, Some(scope), "unresolved names in any source site can overlap selected sites; resolve the complete source name set"),
+        }
+    }
+    for issue in proxy::structure(&result.report.source) {
+        result.problem(issue.code, issue.scope, issue.rule, issue.reason);
+    }
+    if !result.report.source.diagnostics.is_empty() {
+        result.problem(
+            "E_SOURCE_INCOMPLETE",
+            None,
+            None,
+            "source discovery has blocking diagnostics; no native output can be emitted",
+        );
+    }
+    let evaluations: Vec<_> = result
+        .report
+        .rules
+        .iter()
+        .filter(|r| r.disposition != Disposition::Supported)
+        .map(|r| (r.rule, r.code, r.reason, r.affected_scopes.clone()))
+        .collect();
+    for (rule, code, reason, scopes) in evaluations {
+        for scope in scopes {
+            result.problem(code, Some(scope), Some(rule), reason);
+        }
+    }
+    let mut plans = Vec::new();
+    for (scope, origin) in selected {
+        let ids = result
+            .report
+            .sites
+            .iter()
+            .find(|s| s.scope == scope)
+            .map(|s| s.rule_ids.clone())
+            .unwrap_or_default();
+        match proxy::plan(&result.report.source, scope, &ids, origin) {
+            Ok(plan) => {
+                if !result
+                    .report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.scope.is_none() || issue.scope == Some(scope))
+                {
+                    plans.push(plan);
+                }
+            }
+            Err(issues) => {
+                for issue in issues {
+                    result.problem(issue.code, issue.scope, issue.rule, issue.reason);
+                }
+            }
+        }
+    }
+    if !plans.is_empty() {
+        // Cross-site/default/listener/name selection must be resolved together.
+        let cohort = plans[0].cohort.clone();
+        let tls = plans[0].certificate.is_some();
+        if plans
+            .iter()
+            .any(|p| p.cohort != cohort || p.certificate.is_some() != tls)
+        {
+            result.problem(
+                "E_LISTENER_COHORT",
+                None,
+                None,
+                "all emitted sites must share one resolved source address/port/TLS cohort",
+            );
+        } else {
+            match proxy::emit(&deployment.runtime_directory, deployment.listener, &plans) {
+                Ok(candidate) => match config::parse(Path::new("zubio.toml"), &candidate)
+                    .and_then(|native| native.preflight())
+                {
+                    Ok(()) => {
+                        result.report.candidate_sha256 = Some(hash(candidate.as_bytes()));
+                        result.report.candidate_ready = true;
+                        result.candidate = Some(candidate);
+                        for (index, plan) in plans.iter().enumerate() {
+                            if let Some(site) = result
+                                .report
+                                .sites
+                                .iter_mut()
+                                .find(|s| s.scope == plan.scope)
+                            {
+                                site.candidate = true;
+                            }
+                            for evaluation in &mut result.report.rules {
+                                if evaluation.affected_scopes.contains(&plan.scope) {
+                                    evaluation.generated.push(format!("sites[{index}]"));
+                                }
+                            }
+                        }
+                    }
+                    Err(diagnostics) => {
+                        result.report.native_diagnostics = diagnostics;
+                        result.problem("E_NATIVE_PREFLIGHT", None, None, "generated configuration failed schema or local preflight; no candidate file is emitted");
+                    }
+                },
+                Err(_) => result.problem(
+                    "E_GENERATE",
+                    None,
+                    None,
+                    "could not encode deterministic native configuration",
+                ),
+            }
+        }
+    }
+    result.report.compatible =
+        result.report.issues.is_empty() && result.report.sites.iter().all(|s| s.candidate);
+    result
+}
+
+pub fn compile_file(source: Source, deployment: &Path) -> io::Result<Compilation> {
+    Ok(compile(
+        source,
+        &crate::source::read_bounded(deployment, 1_048_576)?,
+    ))
+}
+
+impl Compilation {
+    fn problem(
+        &mut self,
+        code: &'static str,
+        scope: Option<usize>,
+        rule: Option<usize>,
+        reason: &'static str,
+    ) {
+        if self.report.issues.len() >= 100_128 {
+            return;
+        }
+        let id = self.report.issues.len() + 1;
+        self.report.issues.push(Issue {
+            code,
+            scope,
+            rule,
+            reason,
+        });
+        for site in &mut self.report.sites {
+            if scope.is_none() || scope == Some(site.scope) {
+                site.issue_ids.push(id);
+            }
+        }
+    }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}

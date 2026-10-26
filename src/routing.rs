@@ -94,6 +94,49 @@ pub(crate) fn target(path: &str) -> Result<Target, StatusCode> {
     })
 }
 
+/// Encode the already validated, once-decoded path using RFC 3986 path
+/// characters. Canonical proxy mode also merges adjacent path separators.
+pub(crate) fn canonical_proxy_path(target: &Target) -> String {
+    let mut output = String::with_capacity(target.file_path.len());
+    let mut slash = false;
+    for byte in target.file_path.bytes() {
+        if byte == b'/' && slash {
+            continue;
+        }
+        slash = byte == b'/';
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'/'
+                    | b':'
+                    | b'@'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+            )
+        {
+            output.push(char::from(byte));
+        } else {
+            output.push('%');
+            let digit = |n: u8| char::from(if n < 10 { b'0' + n } else { b'A' + n - 10 });
+            output.push(digit(byte >> 4));
+            output.push(digit(byte & 15));
+        }
+    }
+    output
+}
+
 fn hex(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),

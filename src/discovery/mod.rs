@@ -79,6 +79,7 @@ pub struct SourceFile {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub report_version: u32,
+    pub source_sha256: String,
     pub source_kind: SourceKind,
     pub deployable: bool,
     pub files: Vec<SourceFile>,
@@ -89,6 +90,44 @@ pub struct Report {
     pub snapshot_root: Option<String>,
     #[serde(skip)]
     pub(crate) captured: Vec<Captured>,
+    #[serde(skip)]
+    pub(crate) boundary: PathBuf,
+}
+
+impl Report {
+    /// Bind logical source bytes and expanded occurrence order without exposing values.
+    fn fingerprint(&self) -> String {
+        let mut hash = Sha256::new();
+        let mut part = |value: &[u8]| {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value);
+        };
+        part(b"zubio-source-v1");
+        part(match self.source_kind {
+            SourceKind::Apache => b"apache",
+            SourceKind::Nginx => b"nginx",
+        });
+        for file in &self.files {
+            part(file.path.as_bytes());
+            part(file.sha256.as_bytes());
+        }
+        for (rule, captured) in self.rules.iter().zip(&self.captured) {
+            part(&(rule.id as u64).to_be_bytes());
+            part(&(rule.parent.unwrap_or(0) as u64).to_be_bytes());
+            part(&[u8::from(rule.block)]);
+            part(rule.directive.as_bytes());
+            part(rule.location.file.as_bytes());
+            part(&(rule.location.start as u64).to_be_bytes());
+            part(&(captured.arguments.len() as u64).to_be_bytes());
+            for argument in &captured.arguments {
+                part(argument.as_bytes());
+            }
+        }
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
 }
 
 /// Argument values remain process-local; Debug and serialized reports redact them.
@@ -220,6 +259,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
     let bytes = reader.read(relative, options.budgets.file_bytes)?;
     let config_prefix = source.parent().unwrap_or(Path::new("/")).to_path_buf();
     let entry_logical = namespace.logical(&source);
+    let boundary = root.clone();
     let mut discovery = Discovery {
         kind: options.kind,
         root,
@@ -236,6 +276,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         files: BTreeMap::new(),
         report: Report {
             report_version: 2,
+            source_sha256: String::new(),
             source_kind: options.kind,
             deployable: false,
             files: vec![],
@@ -249,6 +290,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
             ],
             snapshot_root: None,
             captured: vec![],
+            boundary,
         },
     };
     discovery.report.snapshot_root = if discovery.namespace.snapshot {
@@ -258,6 +300,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
     };
     discovery.visit(source, bytes, &[], &[], None);
     discovery.report.files = discovery.files.into_values().collect();
+    discovery.report.source_sha256 = discovery.report.fingerprint();
     if discovery.report.rules.is_empty() && discovery.report.diagnostics.is_empty() {
         discovery.report.diagnostics.push(Diagnostic::new(
             "E_EMPTY_SOURCE",

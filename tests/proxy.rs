@@ -462,6 +462,7 @@ prefix = "/"
 [sites.routes.handler]
 kind = "proxy"
 upstream = "backend"
+websocket = true
 "#,
                 directory = scratch.path(),
                 scheme = if tls { "https" } else { "http" }
@@ -505,6 +506,59 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_proxy_targets_preserve_source_forms_after_normalized_safety_checks() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let request = b"GET /%61pi/../resource?value=%2f HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n";
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
+        let text = std::fs::read_to_string(&server.config)?.replace(
+            "upstream = \"backend\"",
+            "upstream = \"backend\"\nrequest_target = \"original\"",
+        );
+        std::fs::write(&server.config, text)?;
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
+        assert!(
+            server
+                .raw(b"GET /%2eenv HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                .await?
+                .starts_with("HTTP/1.1 403 ")
+        );
+        let text = std::fs::read_to_string(&server.config)?.replace(
+            "request_target = \"original\"",
+            "request_target = \"canonical\"",
+        );
+        std::fs::write(&server.config, text)?;
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        assert!(server.raw(b"GET /punct//%3f/[square]/%252f/?q=%2f HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").await?.starts_with("HTTP/1.1 200 "));
+        let oversized = format!(
+            "GET /{} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n",
+            "[".repeat(3000)
+        );
+        assert!(
+            server
+                .raw(oversized.as_bytes())
+                .await?
+                .starts_with("HTTP/1.1 414 ")
+        );
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].uri, "/resource?value=%2f");
+        assert_eq!(records[1].uri, "/%61pi/../resource?value=%2f");
+        assert_eq!(records[2].uri, "/punct/%3F/%5Bsquare%5D/%252f/?q=%2f");
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1167,6 +1221,32 @@ fn websocket_opening(path: &str, extra: &str) -> Result<Vec<u8>> {
         .ok_or("missing fixture key")?
         .to_str()?;
     Ok(format!("GET {path} HTTP/1.1\r\nHost: public.test\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n{extra}\r\n").into_bytes())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_upgrades_require_explicit_route_permission_before_backend_admission() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let text = std::fs::read_to_string(&server.config)?.replace("websocket = true\n", "");
+        std::fs::write(&server.config, text)?;
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        let response = server.raw(&websocket_opening("/ws", "")?).await?;
+        assert!(response.starts_with("HTTP/1.1 400 "));
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
+        assert!(
+            server
+                .raw(b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                .await?
+                .starts_with("HTTP/1.1 200 ")
+        );
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+    }
+    Ok(())
 }
 
 async fn read_head<T: AsyncRead + Unpin>(socket: &mut T) -> Result<String> {

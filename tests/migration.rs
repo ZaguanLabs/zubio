@@ -1,0 +1,575 @@
+#![forbid(unsafe_code)]
+
+mod common;
+#[path = "migration_runtime/mod.rs"]
+mod source_runtime;
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
+use zubio::{
+    discovery::{self, Budgets, Options, Report, SourceKind},
+    migration,
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn apache(extra: &str) -> String {
+    format!(
+        "Listen 127.0.0.1:18080\nProxyRequests Off\nProxyPreserveHost Off\n<VirtualHost 127.0.0.1:18080>\nServerName public.test\nProxyPass / http://127.0.0.1:5880/ disablereuse=on\n{extra}\n</VirtualHost>\n"
+    )
+}
+fn nginx(extra: &str) -> String {
+    format!(
+        "worker_processes 1;\nevents {{ worker_connections 64; }}\nhttp {{\nproxy_http_version 1.1;\nproxy_buffering off;\nproxy_request_buffering off;\nproxy_next_upstream off;\nproxy_redirect off;\nproxy_set_header Host backend.test;\nproxy_set_header Connection close;\nserver {{ listen 127.0.0.1:18080; server_name public.test;\nlocation / {{ proxy_pass http://127.0.0.1:5880; {extra} }}\n}}\n}}\n"
+    )
+}
+fn inspect(scratch: &common::Scratch, kind: SourceKind, text: &str) -> Result<Report> {
+    let source = scratch.write("source/server.conf", text)?;
+    Ok(discovery::inspect(Options {
+        kind,
+        source,
+        root: Some(scratch.path().join("source")),
+        snapshot_root: None,
+        server_root: None,
+        budgets: Budgets::default(),
+    })?)
+}
+fn scopes(report: &Report) -> Vec<usize> {
+    report
+        .rules
+        .iter()
+        .filter(|r| {
+            r.block && (r.directive.eq_ignore_ascii_case("virtualhost") || r.directive == "server")
+        })
+        .map(|r| r.id)
+        .collect()
+}
+fn deployment(report: &Report, runtime: &Path, selections: &[(usize, &str)]) -> String {
+    let mut text = format!(
+        "schema_version = 1\nsource_sha256 = {:?}\nfrontend_policy = 'zubio_strict_v1'\nruntime_directory = {runtime:?}\nlistener = '127.0.0.1:19090'\n",
+        report.source_sha256
+    );
+    for (scope, origin) in selections {
+        text.push_str(&format!(
+            "[[sites]]\nscope = {scope}\nmode = 'native'\npublic_origin = {origin:?}\n"
+        ));
+    }
+    text
+}
+fn compile(
+    scratch: &common::Scratch,
+    kind: SourceKind,
+    text: &str,
+) -> Result<migration::Compilation> {
+    let source = inspect(scratch, kind, text)?;
+    let selected = scopes(&source)
+        .into_iter()
+        .map(|scope| (scope, "http://public.test"))
+        .collect::<Vec<_>>();
+    let profile = deployment(&source, scratch.path(), &selected);
+    Ok(migration::compile(source, profile.as_bytes()))
+}
+
+#[test]
+fn both_proxy_subsets_emit_deterministic_preflighted_candidates_and_provenance() -> Result {
+    for (kind, text, target) in [
+        (SourceKind::Apache, apache(""), "canonical"),
+        (SourceKind::Nginx, nginx(""), "original"),
+    ] {
+        let scratch = common::Scratch::new()?;
+        let first = compile(&scratch, kind, &text)?;
+        assert!(
+            first.report.compatible && first.report.candidate_ready,
+            "{first:?}"
+        );
+        assert!(!first.report.deployable);
+        if kind == SourceKind::Apache {
+            let source = inspect(&scratch, kind, &text)?;
+            let template = include_str!("../config/migration.example.toml")
+                .replace(&"0".repeat(64), &source.source_sha256)
+                .replace("\"/run/zubio-staging\"", &format!("{:?}", scratch.path()))
+                .replace("public.example.test", "public.test");
+            assert!(
+                migration::compile(source, template.as_bytes())
+                    .report
+                    .compatible
+            );
+        }
+        assert!(
+            first
+                .candidate()
+                .ok_or("missing candidate")?
+                .contains(&format!("request_target = \"{target}\""))
+        );
+        let second = compile(&scratch, kind, &text)?;
+        assert_eq!(first.candidate(), second.candidate());
+        assert_eq!(
+            serde_json::to_vec(&first.report)?,
+            serde_json::to_vec(&second.report)?
+        );
+        assert!(
+            first
+                .report
+                .rules
+                .iter()
+                .all(|r| r.disposition == discovery::Disposition::Supported
+                    && !r.generated.is_empty())
+        );
+        let output = scratch.path().join("export");
+        first.write_output(&output)?;
+        zubio::config::load(&output.join("zubio.toml"))
+            .map_err(|_| "invalid candidate")?
+            .preflight()
+            .map_err(|_| "failed preflight")?;
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(output.join("report.json"))?)?;
+        assert_eq!(report["candidate_ready"], true);
+        assert!(output.join("provenance.json").is_file());
+        assert_eq!(
+            fs::read_to_string(scratch.path().join("source/server.conf"))?,
+            text
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_security_rules_propagate_by_scope_and_blocked_proposals_never_enter_native() -> Result {
+    let scratch = common::Scratch::new()?;
+    let two = format!(
+        "{}<VirtualHost 127.0.0.1:18080>\nServerName other.test\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+        apache("Require valid-user")
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &two)?;
+    let ids = scopes(&source);
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[
+            (ids[0], "http://public.test"),
+            (ids[1], "http://other.test"),
+        ],
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(
+        !compiled.report.compatible && compiled.report.candidate_ready,
+        "{compiled:?}"
+    );
+    assert_eq!(
+        compiled
+            .report
+            .sites
+            .iter()
+            .map(|s| s.candidate)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    let rule = compiled
+        .report
+        .source
+        .rules
+        .iter()
+        .find(|r| r.directive == "Require")
+        .ok_or("missing rule")?;
+    let mapped = compiled
+        .report
+        .rules
+        .iter()
+        .find(|r| r.rule == rule.id)
+        .ok_or("missing evaluation")?;
+    assert_eq!(mapped.affected_scopes, [ids[0]]);
+    assert!(
+        !compiled
+            .candidate()
+            .ok_or("no safe subset")?
+            .contains("public.test")
+    );
+    let global = format!("Require valid-user\n{two}");
+    let source = inspect(&scratch, SourceKind::Apache, &global)?;
+    let ids = scopes(&source);
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[
+            (ids[0], "http://public.test"),
+            (ids[1], "http://other.test"),
+        ],
+    );
+    let blocked = migration::compile(source, profile.as_bytes());
+    assert!(!blocked.report.candidate_ready && blocked.candidate().is_none());
+    assert!(
+        blocked
+            .report
+            .sites
+            .iter()
+            .all(|site| !site.issue_ids.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
+fn nginx_scalar_and_header_array_inheritance_and_location_precedence_fail_closed() -> Result {
+    let scratch = common::Scratch::new()?;
+    let good = compile(&scratch, SourceKind::Nginx, &nginx(""))?;
+    assert!(good.report.compatible);
+    for text in [
+        nginx("proxy_set_header Host override.test;"),
+        nginx("").replace(
+            "proxy_http_version 1.1;",
+            "proxy_http_version 1.1; proxy_http_version 1.1;",
+        ),
+        nginx("").replace(
+            "server_name public.test;",
+            "server_name public.test; location /admin { deny all; }",
+        ),
+        nginx("if ($request_method) { deny all; }"),
+        nginx("auth_basic 'private';"),
+        nginx("").replace("proxy_next_upstream off;", ""),
+        nginx("").replace("proxy_redirect off;", "proxy_redirect default;"),
+        nginx("").replace("events { worker_connections 64; }", ""),
+        format!("proxy_http_version 1.1;\n{}", nginx("")),
+    ] {
+        let compiled = compile(&scratch, SourceKind::Nginx, &text)?;
+        assert!(
+            !compiled.report.candidate_ready && compiled.candidate().is_none(),
+            "{compiled:?}"
+        );
+    }
+    let headers = compile(
+        &scratch,
+        SourceKind::Nginx,
+        &nginx("proxy_set_header Host override.test; proxy_set_header Connection close;"),
+    )?;
+    assert!(headers.report.compatible, "{headers:?}");
+    assert!(
+        headers
+            .candidate()
+            .ok_or("missing candidate")?
+            .contains("authority = \"override.test\"")
+    );
+    Ok(())
+}
+
+#[test]
+fn credentials_targets_filesystem_rules_conditions_and_incomplete_includes_block_without_leaks()
+-> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, text) in [
+        (
+            SourceKind::Apache,
+            apache("").replace(
+                "http://127.0.0.1:5880/",
+                "http://user:fixture-secret@127.0.0.1:5880/",
+            ),
+        ),
+        (
+            SourceKind::Apache,
+            apache("<Directory /private>\nRequire all granted\n</Directory>"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("ProxyPass /another http://127.0.0.1:5881/ disablereuse=on"),
+        ),
+        (
+            SourceKind::Apache,
+            format!(
+                "<IfModule mod_authz_core.c>\nRequire valid-user\n</IfModule>\n{}",
+                apache("")
+            ),
+        ),
+        (
+            SourceKind::Apache,
+            apache("").replace("127.0.0.1:5880/", "203.0.113.1:5880/"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("").replace(
+                "http://127.0.0.1:5880;",
+                "http://127.0.0.1:5880/replacement/;",
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("").replace("http://127.0.0.1:5880;", "http://group_name;"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("").replace("http://127.0.0.1:5880;", "http://127.0.0.1:70000;"),
+        ),
+        (
+            SourceKind::Nginx,
+            format!("include required-missing.conf;\n{}", nginx("")),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("proxy_set_header Authorization 'Bearer fixture-secret';"),
+        ),
+    ] {
+        let compiled = compile(&scratch, kind, &text)?;
+        assert!(
+            !compiled.report.candidate_ready && compiled.candidate().is_none(),
+            "{compiled:?}"
+        );
+        let json = serde_json::to_string(&compiled.report)?;
+        assert!(
+            !json.contains("fixture-secret") && !format!("{compiled:?}").contains("fixture-secret")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn socket_transport_and_authority_remain_distinct_in_both_source_dialects() -> Result {
+    let scratch = common::Scratch::new()?;
+    let path = scratch.path().join("backend.sock");
+    let _socket = std::os::unix::net::UnixListener::bind(&path)?;
+    let path = path.to_str().ok_or("socket encoding")?;
+    for (kind, text) in [
+        (
+            SourceKind::Apache,
+            apache("").replace(
+                "http://127.0.0.1:5880/",
+                &format!("unix:{path}|http://backend.test:8080/"),
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("").replace("http://127.0.0.1:5880;", &format!("http://unix:{path};")),
+        ),
+    ] {
+        let compiled = compile(&scratch, kind, &text)?;
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let native = compiled.candidate().ok_or("missing candidate")?;
+        assert!(native.contains("transport = \"unix\"") && native.contains(path));
+        assert!(native.contains("authority = \"backend.test"));
+        assert!(native.contains("reuse = false"));
+    }
+    let replaced = nginx("").replace(
+        "http://127.0.0.1:5880;",
+        &format!("http://unix:{path}:/changed/;"),
+    );
+    assert!(
+        compile(&scratch, SourceKind::Nginx, &replaced)?
+            .candidate()
+            .is_none()
+    );
+    fs::remove_file(path)?;
+    let missing = nginx("").replace("http://127.0.0.1:5880;", &format!("http://unix:{path};"));
+    assert!(
+        compile(&scratch, SourceKind::Nginx, &missing)?
+            .candidate()
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn source_binding_and_complete_host_ownership_prevent_stale_or_ambiguous_selection() -> Result {
+    let scratch = common::Scratch::new()?;
+    let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;
+    let id = scopes(&source)[0];
+    let profile = deployment(&source, scratch.path(), &[(id, "http://public.test")]);
+    let changed = inspect(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
+    let compiled = migration::compile(changed, profile.as_bytes());
+    assert_eq!(compiled.report.issues[0].code, "E_DEPLOYMENT_BINDING");
+    assert!(compiled.candidate().is_none());
+    for profile in [
+        profile.replace("zubio_strict_v1", "ignore-all"),
+        profile.replace("mode = 'native'", "mode = 'fallback'"),
+        profile.replace("scope = 4", "scope = 9999"),
+    ] {
+        let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;
+        assert!(
+            migration::compile(source, profile.as_bytes())
+                .candidate()
+                .is_none()
+        );
+    }
+    let text = format!(
+        "{}<VirtualHost 127.0.0.1:18080>\nServerName public.test\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+        apache("")
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let first = scopes(&source)[0];
+    let profile = deployment(&source, scratch.path(), &[(first, "http://public.test")]);
+    let blocked = migration::compile(source, profile.as_bytes());
+    assert!(
+        blocked
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_HOST_SELECTION")
+    );
+    assert!(blocked.candidate().is_none());
+    Ok(())
+}
+
+#[test]
+fn export_is_private_create_new_and_outside_the_source_namespace() -> Result {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = common::Scratch::new()?;
+    let compiled = compile(&scratch, SourceKind::Apache, &apache(""))?;
+    let inside = scratch.path().join("source/export");
+    assert!(compiled.write_output(&inside).is_err() && !inside.exists());
+    let output = scratch.path().join("export");
+    compiled.write_output(&output)?;
+    assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o777, 0o700);
+    let before = fs::read(output.join("zubio.toml"))?;
+    for name in ["zubio.toml", "report.json", "provenance.json"] {
+        assert_eq!(
+            fs::metadata(output.join(name))?.permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(compiled.write_output(&output).is_err());
+    let alias = scratch.path().join("alias");
+    std::os::unix::fs::symlink(&output, &alias)?;
+    assert!(compiled.write_output(&alias).is_err());
+    assert_eq!(fs::read(output.join("zubio.toml"))?, before);
+    let blocked = compile(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
+    let output = scratch.path().join("blocked");
+    blocked.write_output(&output)?;
+    assert!(!output.join("zubio.toml").exists());
+    assert!(output.join("report.json").is_file());
+    Ok(())
+}
+
+#[test]
+fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -> Result {
+    let scratch = common::Scratch::new()?;
+    let cert = scratch.path().join("cert.pem");
+    let key = scratch.path().join("key.pem");
+    let status = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=public.test",
+            "-addext",
+            "subjectAltName=DNS:public.test",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-keyout",
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    assert!(status.success());
+    let key_before = fs::read(&key)?;
+    for (kind, text) in [
+        (
+            SourceKind::Apache,
+            apache(&format!(
+                "SSLEngine On\nSSLCertificateFile {}\nSSLCertificateKeyFile {}",
+                cert.display(),
+                key.display()
+            )),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("").replace(
+                "listen 127.0.0.1:18080;",
+                &format!(
+                    "listen 127.0.0.1:18080 ssl; ssl_certificate {}; ssl_certificate_key {};",
+                    cert.display(),
+                    key.display()
+                ),
+            ),
+        ),
+    ] {
+        let source = inspect(&scratch, kind, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "https://public.test")],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.report.compatible, "{compiled:?}");
+        assert!(
+            compiled
+                .candidate()
+                .ok_or("missing TLS candidate")?
+                .contains("https = true")
+        );
+        let json = serde_json::to_string(&compiled.report)?;
+        assert!(!json.contains("BEGIN PRIVATE KEY"));
+        assert_eq!(fs::read(&key)?, key_before);
+    }
+    fs::remove_file(&key)?;
+    let source = inspect(
+        &scratch,
+        SourceKind::Apache,
+        &apache(&format!(
+            "SSLEngine On\nSSLCertificateFile {}\nSSLCertificateKeyFile {}",
+            cert.display(),
+            key.display()
+        )),
+    )?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "https://public.test")],
+    );
+    assert!(
+        migration::compile(source, profile.as_bytes())
+            .candidate()
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_exports_only_explicit_dry_runs_and_rejects_overwrite_and_missing_contract() -> Result {
+    let scratch = common::Scratch::new()?;
+    let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    );
+    let contract = scratch.write("deployment.toml", &profile)?;
+    let output = scratch.path().join("export");
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+        command
+            .args(["migrate", "apache", "--source"])
+            .arg(scratch.path().join("source/server.conf"));
+        command
+    };
+    assert_eq!(cli().arg("--dry-run").output()?.status.code(), Some(2));
+    let invoke = || {
+        let mut command = cli();
+        command
+            .args(["--dry-run", "--json", "--output"])
+            .arg(&output)
+            .arg("--deployment")
+            .arg(&contract);
+        command
+    };
+    let result = invoke().output()?;
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(json["candidate_ready"], true);
+    assert_eq!(json["deployable"], false);
+    assert_eq!(invoke().output()?.status.code(), Some(3));
+    assert_eq!(invoke().arg("--inspect").output()?.status.code(), Some(2));
+    Ok(())
+}

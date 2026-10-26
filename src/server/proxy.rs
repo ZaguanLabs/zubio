@@ -67,10 +67,27 @@ async fn respond_with(
         .authority()
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
         .as_str();
-    let mut target = context.target.route_path.clone();
+    let route = site
+        .routes
+        .get(context.route)
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut target = match &route.get_ref().handler {
+        crate::config::Handler::Proxy {
+            request_target: crate::config::ProxyTarget::Original,
+            ..
+        } => context.uri.path().to_owned(),
+        crate::config::Handler::Proxy {
+            request_target: crate::config::ProxyTarget::Canonical,
+            ..
+        } => crate::routing::canonical_proxy_path(&context.target),
+        _ => context.target.route_path.clone(),
+    };
     if let Some(query) = context.uri.query() {
         target.push('?');
         target.push_str(query);
+    }
+    if target.len() > state.limits.request_target_bytes as usize {
+        return Err(StatusCode::URI_TOO_LONG);
     }
     let target: Uri = target.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
     let upload_state = upload.state.clone();

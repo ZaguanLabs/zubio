@@ -1,12 +1,14 @@
 # Migration workflow and current limits
 
-Discovery is implemented for Apache and nginx. A bounded read-only
-[manifest-based verifier](VERIFICATION.md) compares deterministic cases. Native
-conversion, fallback generation and the full application comparison corpus remain
-required M5 work.
+Discovery and an initial fixed-root HTTP proxy converter are implemented for
+Apache and nginx. A bounded read-only [manifest-based verifier](VERIFICATION.md)
+compares deterministic cases. Static/PHP/access/header conversion, fallback
+generation and the full application corpus remain required M5 work.
 Current `migrate --inspect` commands always exit 1 with `deployable: false`;
 a readable report with zero syntax diagnostics is not a migration approval.
-There is no `--ignore-unsupported` option or operational `--dry-run` converter yet.
+There is no `--ignore-unsupported` option. `--dry-run` requires an explicit
+snapshot-bound deployment contract and a new output directory; see
+[CONVERSION.md](CONVERSION.md) for the exact subset and workflow.
 
 ## Preserve the source namespace
 
@@ -61,7 +63,13 @@ original symlink relationship that was not reproduced.
 
 ## Read report version 2
 
-Reports contain `snapshot_root` when mapping is active. Each file records:
+Reports contain `snapshot_root` when mapping is active.
+
+`source_sha256` additionally binds logical file bytes and expanded occurrence/
+argument order for a deployment contract. It contains no raw values and excludes
+physical snapshot placement; see [CONVERSION.md](CONVERSION.md).
+
+Each file records:
 
 - `path`: logical source path in snapshot mode, ordinary local path otherwise.
 - `snapshot_path`: physical source path, present only in snapshot mode.
@@ -75,7 +83,7 @@ their source file/line/hash are identical. Follow IDs when analyzing inheritance
 context-name strings alone cannot distinguish sibling sites. Do not deduplicate
 rules by source location and accidentally merge those policies.
 
-Argument values remain private in-memory data for the upcoming converter. JSON
+Argument values remain private in-memory data for conversion. JSON
 and Debug reports omit them. Paths/directive names/hashes remain infrastructure
 metadata, so keep reports protected. Explicit report writes create 0600 files
 and never overwrite. Inspection neither binds/dials sockets, executes directives,
@@ -101,9 +109,9 @@ The reference source review used `server/core.c` section handlers and
 `server/util.c` argument handling, plus nginx `src/core/ngx_conf_file.c` token
 boundaries/escape handling. Implementations and fixtures are independent.
 
-## Gates before native output and cutover
+## Gates for broader conversion and cutover
 
-The next conversion stage must establish effective site/listener/default-host
+Beyond the documented fixed-proxy subset, conversion must establish effective site/listener/default-host
 selection, inheritance/order, source variables/module conditions, roots and all
 relevant `.htaccess`, MIME/charset/cache/validator policy, TLS lifecycle, explicit
 TCP/Unix authority/path/pooling behavior, PHP entry points and access rules.

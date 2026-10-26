@@ -102,6 +102,39 @@ pub(crate) struct ReadRoot {
 }
 
 impl ReadRoot {
+    /// Create a fresh private output directory through this retained descriptor.
+    pub(crate) fn create_private_directory(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        use rustix::fs::{Mode, OFlags};
+        rustix::fs::mkdirat(&self.directory, name, Mode::from_raw_mode(0o700))?;
+        let directory = rustix::fs::openat(
+            &self.directory,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        Ok(Self { directory })
+    }
+
+    /// Fixed output names only; never replace any file or follow a final symlink.
+    pub(crate) fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        use rustix::fs::{Mode, OFlags};
+        use std::io::Write;
+        let fd = rustix::fs::openat(
+            &self.directory,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )?;
+        let mut file = File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        rustix::fs::fsync(&self.directory).map_err(Into::into)
+    }
+
     /// Anonymous 0600 storage under the pinned directory; no pathname survives
     /// cancellation or process death. Filesystems lacking O_TMPFILE fail closed.
     pub(crate) fn anonymous(&self) -> io::Result<File> {

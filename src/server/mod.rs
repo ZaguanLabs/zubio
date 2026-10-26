@@ -115,7 +115,7 @@ impl Generation {
                             StaticFiles::new(&root, index, mime_types, cache_control, *utf8_text)?,
                         );
                     }
-                    Handler::Proxy { upstream } => {
+                    Handler::Proxy { upstream, .. } => {
                         let upstream = config
                             .upstreams()
                             .find(|candidate| candidate.name == *upstream)
@@ -482,6 +482,9 @@ impl RequestContext {
         }
         match &route.handler {
             Handler::Deny => return Err(StatusCode::FORBIDDEN),
+            Handler::Proxy {
+                websocket: false, ..
+            } if proxy::websocket::requested(&headers) => return Err(StatusCode::BAD_REQUEST),
             Handler::Static { .. } if !matches!(method, Method::GET | Method::HEAD) => {
                 return Err(StatusCode::METHOD_NOT_ALLOWED);
             }

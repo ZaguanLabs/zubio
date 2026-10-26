@@ -204,6 +204,22 @@ missing/untrusted roots and wrong names. Per-request/whole-run cancellation abor
 the IO driver; bodies are hashed incrementally with existing SHA-256. This extends
 reviewed use of existing crates, not a new dependency or whole-crate audit.
 
+Conversion/output integration adds no graph entry or feature. Safe rustix mkdirat/
+openat with directory descriptors, NOFOLLOW and exclusive creation implement new
+0700 export directories/0600 artifacts outside the source boundary; filesystem
+checks/sync never activate a service. Existing SHA-256 binds logical source and
+deployment inputs. Path quoting is an independent safe-Rust transformation after
+the existing once-decoded safety check, not a new HTTP/TLS parser or source fork.
+Both rendered target length and source-policy work are bounded. WebSocket routes
+now require explicit opt-in; generated ordinary-HTTP routes disable upgrades.
+
+The separately reviewed/signature-verified Apache/nginx test executables and
+module/environment boundary are recorded in [ADR_CONVERSION.md](ADR_CONVERSION.md).
+They are optional isolated test software, not shipped runtime dependencies and
+not covered by the Cargo advisory scan. The source comparison never installs
+packages, runs package scripts or touches production services. Its older point
+versions do not qualify the supplied reference versions or deployed modules.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

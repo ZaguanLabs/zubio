@@ -6,7 +6,8 @@ WebSockets. `run`, private
 `status` and `reload` are available. Fixed-script FastCGI/PHP-FPM over both
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
-conversion and the complete application verification corpus remain open.
+an initial snapshot-bound fixed-root HTTP proxy converter is available for both
+source formats. The remaining conversion/application corpus stays open.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:
@@ -31,8 +32,11 @@ blocking compatibility inspection; 2 invalid invocation; 3 operational/read/
 write failure. Every current migration inspection returns 1 because conversion,
 effective access-policy analysis and deployment equivalence are not implemented.
 JSON includes `deployable: false` and explicit limitations. An emitted report is
-not an activation approval. `--inspect` is mandatory; unsupported future flags
-are rejected rather than ignored.
+not an activation approval. One of `--inspect` or `--dry-run` is required;
+unsupported flags fail. Explicit `--dry-run --deployment
+PATH --output DIR` compiles the documented proxy subset into a new private staging
+directory, without activation. See [CONVERSION.md](CONVERSION.md) for the contract,
+source fingerprint, strict policy differences, scope blockers and output gates.
 
 `verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH]`
 actively connects only to the explicit numeric-IP HTTP(S) targets. Its manifest
@@ -106,6 +110,16 @@ global limit errors can point to the document start.
   `fastcgi` plus FPM `upstream`, absolute `.php` `script`, URL `script_name` and
   optional `path_info` (false); `deny`; `redirect` plus `location` and allowed
   status (301/302/303/307/308, default 308). No handler fallback on error is implied.
+  Proxy `request_target` is `normalized` by default, or explicitly `original`
+  (accepted raw path) / `canonical` (quote the once-decoded path using RFC path
+  characters, uppercase escapes and merged slashes). All modes use normalized
+  safety/routing checks first and preserve query bytes. Rendered targets must fit
+  the configured target limit. Source conversion selects the qualified form;
+  manual changes require backend/path qualification.
+  Proxy WebSockets require `websocket = true` on the route; the default is false.
+  A disabled route rejects a WebSocket upgrade before upstream admission.
+  Generated ordinary-HTTP proxy mappings explicitly keep upgrades disabled until
+  their source policy and application behavior are qualified.
   Static also accepts `mime_types` extension-to-type overrides (max 128),
   `cache_control` (default `no-cache`) and `utf8_text` (default false; opt in only for roots known to contain UTF-8
   text/JavaScript). File bytes are never transcoded. MIME overrides retain their

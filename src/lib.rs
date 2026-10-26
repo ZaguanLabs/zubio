@@ -7,6 +7,7 @@ pub mod diagnostic;
 pub mod discovery;
 pub mod fastcgi;
 mod framing;
+pub mod migration;
 mod routing;
 pub mod server;
 mod source;

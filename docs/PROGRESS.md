@@ -362,6 +362,64 @@ application corpus remain qualification work. Existing M0/M2–M4 environment an
 M6 release/cutover gates remain open. No production workload was probed or changed
 by these tests; no upstream implementation or fixture was copied.
 
+## Checkpoint 11 — scoped proxy conversion and real source comparisons
+
+- Add a strict snapshot-bound deployment contract and `migrate --dry-run
+  --deployment PATH --output DIR` for the documented fixed-root HTTP proxy subset
+  of both source formats. An input fingerprint binds logical bytes and expanded
+  occurrence/argument order while omitting values from JSON/Debug. Physical
+  relocation of an identical mapped snapshot preserves it.
+- Derive affected site scopes and propagate unknown inherited rules. Unknown
+  global policy blocks every site; local unknown policy blocks its owning site.
+  Unresolved/overlapping source names block the complete selection. Bound sites
+  to 1024 and rule/site affiliations to 100000. nginx scalar/header-array
+  inheritance and Apache scalar scopes remain explicit; unsupported directives,
+  extra routes, variables, conditions and incomplete discovery fail closed.
+- Emit deterministic typed TCP/Unix root proxies with distinct authority, reuse
+  disabled, explicit public origins and validated TLS references. Native schema
+  plus local preflight must pass before any runnable file exists. Blocked sites
+  stay outside it. Reports retain source spans/include chains, effective scope
+  findings, generated site pointers, policy differences and input/output hashes.
+- Anchor fresh exports outside the source boundary through retained no-follow
+  directory descriptors: 0700 directory and exclusive 0600 candidate/provenance/
+  report artifacts, sync and no overwrite. No CLI source execution, socket bind/
+  dial, service change or activation. Partial I/O exports are failures.
+- Native proxy targets now explicitly select normalized/original/canonical
+  rendering after normalized safety checks, with a final outgoing-target cap.
+  nginx URI-less forwarding preserves accepted raw spelling; Apache canonical
+  quoting/merged slashes and lowercased/default-port Host are represented.
+  Native authority validation also rejects signed/non-digit explicit ports.
+- WebSocket upgrades now default to disabled and require `websocket = true` on
+  a native route. Ordinary generated HTTP proxies explicitly disable them, so
+  conversion cannot silently add a capability absent from nginx source policy.
+  Existing TCP/Unix/TLS upgrade fixtures explicitly opt in; disabled routes fail
+  before any backend connection.
+- Nine compiler/CLI tests plus snapshot-fingerprint and proxy-target/admission
+  scenarios cover supported output, schema example, inheritance/unknown auth,
+  stale binding, target/credential rejection, TLS material, private output and
+  source preservation. The additional external source-server test uses reviewed
+  private **Apache 2.4.68/nginx 1.30.4** binaries over both TCP/Unix backends.
+  Nine valid cases per pair compare actual Host/target/headers/bodies, encoded
+  reserved/UTF-8/percent data, duplicate slashes, HEAD, redirects and cookies.
+  An intentional hidden-path policy difference remains a failing comparison;
+  backend counts prove no replay/reuse and no hidden-path backend request.
+
+The default suite passes **125 tests** and explicitly ignores two external-runtime
+tests. The reviewed PHP-FPM and source-server invocation executes all **127**.
+Formatting, ownership safety/negative control (ten roots), strict Clippy, offline
+release build and dependency checks pass locally. No graph/features changed;
+170 packages, same recorded RustSec revision. Remote CI is still unverified.
+
+The exact subset/contract is in [CONVERSION.md](CONVERSION.md), with reviewed
+source/package hashes, fixture invocation and point-version/harness limits in
+[ADR_CONVERSION.md](ADR_CONVERSION.md). This does not complete M5: static/PHP/
+access/header/redirect conversion, `.htaccess`, explicit Apache fallback output,
+source upgrades and full real-site/dynamic/mutating comparison remain required.
+The source fixture's plain frontends do not qualify deployed TLS/modules or the
+real fidelity apps. M0/M2–M4 live gates and M6 release/cutover remain open.
+No source implementation/sample/fixture was copied into Zubio; no production
+workload or service was changed.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready
