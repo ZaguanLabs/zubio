@@ -1,8 +1,8 @@
 # Nextcloud fallback qualification
 
-Status: explicit Apache fallback passes an isolated Nextcloud 34.0.2 HTTP/1.1
-corpus of **134 cases** on fidelity, including browser-style session/CSRF and
-chunked-upload assembly. The deployed application's complete fallback is not yet qualified.
+Status: explicit Apache fallback passes an isolated Nextcloud 34.0.2 corpus of
+**268 HTTP/1.1 and HTTP/2 cases** on fidelity, including browser-style session/CSRF
+and chunked-upload assembly. The deployed application's complete fallback is not yet qualified.
 Keep Apache responsible for the whole application. Native Nextcloud PHP hosting
 remains outside this release's initial migration path.
 
@@ -177,10 +177,67 @@ connect failures. Graceful shutdown leaves no fixture children/runtime data;
 a separate check removes the entire owned temporary namespace after evidence
 hash/mode verification. Production services/configuration/data remain untouched.
 
-Form login/logout, the tested CSRF/cookie contract and a controlled resumable
+At checkpoint 29, form login/logout, the tested CSRF/cookie contract and a controlled resumable
 upload sequence now have target evidence. HTTP/2 with the application, actual
 sync clients, aliases/spoofed identity, lifecycle/pressure, enabled apps and the
 real deployment profile remain open. Native Nextcloud hosting stays out of scope.
+
+## HTTP/2 application parity — checkpoint 30
+
+The checker now accepts an optional explicit `--curl /absolute/path/curl` input
+and repeats the complete corpus over HTTP/2. A controlled target run passes
+**268 cases: 67 Apache and 67 Zubio cases over each frontend protocol**. All
+four cohorts have matching paired methods/statuses and the same semantic/byte
+assertions. The [new export](NEXTCLOUD_HTTP2_RESULTS.csv) records each case's
+verified frontend HTTP version; prior exports retain their original cohorts.
+The successful private report SHA-256 is
+`5ec1dafaf4885acbec07cb4f80acd2490a256f21def46d7b0a4d17ffba4f1501`.
+
+The same inspected target PHP/Apache/Zubio/Nextcloud identities remain in use.
+Load installed Apache `mod_http2` only into the disposable baseline and enable
+both frontend protocols on its private TLS vhosts; the candidate's Apache
+fallback backend remains HTTP/1.1. The native PHP adapter remains a separate
+private Unix FPM pool. No production configuration or new package is installed.
+
+The original [HTTP/2 client adapter](../scripts/http2_fixture.py) stages the
+installed target curl **7.76.1**, libcurl 7.76.1/OpenSSL 3.5.5/nghttp2 1.43.0.
+Curl executable SHA-256:
+`20caf5c2b813733b68de01bb05d74f8cef96c9be28f1c00c16a41440c9d1953e`.
+It uses checked certificate/name verification, TLS 1.3 only, explicit public
+authority and an owned numeric loopback destination. Require curl's final
+negotiated version **2**, one actual connect per transfer, and HTTP/2 response
+status framing. HTTP/1.1 fallback is a failure. No redirect/retry/insecure mode,
+curlrc, inherited proxy/CA configuration or verbose request logging is used.
+Configuration carrying credentials/cookies/tokens enters curl through stdin;
+OS arguments contain only the executable and fixed configuration-input flags.
+See the [curl configuration/header documentation](https://curl.se/docs/manpage.html?category=23)
+for the maintained tool's option contract.
+
+Each HTTP/2 case uses a **new TLS connection**. Cookie sessions, CSRF, logout,
+DAV, ranges, conditional reads, filename policy and 5 MiB-plus chunk assembly/
+abort all pass across reconnects. The native PHP multipart case omits request
+Content-Length on HTTP/2, exercising counted unknown-length input without
+HTTP/1.1 chunk framing. Request-body staging is private/create-new/0600 and
+bounded to 8 MiB; it is removed after each exchange. Response/header/config
+memory and process lifetimes have explicit bounds, with child reaping on every
+exit. This is functional protocol parity, not a frontend connection-reuse,
+multiplexed-concurrency, streaming-load or performance result.
+
+Three additional local tests cover negotiation/connect-count proof, interim
+responses, repeated cookies/exact binary bytes, framing/size failures, private
+unknown-length uploads/config escaping and actual overflow-child termination.
+All **19 Python tests** pass. The private archive's **23 payload files/174,652
+bytes** match recorded hashes/modes, including all five checker/fixture/client/
+support/probe source snapshots. Native status records 134 completed requests,
+124 complete Apache responses (two connects/122 reuses), ten native FPM responses,
+and zero partial/active requests, spool reservations, queue waits or connect
+failures. All actors shut down gracefully; a separate check finds no owned
+children/remaining runtime data and removes the entire owned target namespace.
+
+HTTP/2 now has controlled application evidence. Actual sync clients, aliases/
+spoofed identity, multiplexed pressure and lifecycle tests, production-size
+upload/external-storage policy, actual enabled apps and the deployed fallback
+profile remain required. These results do not complete M3 or authorize cutover.
 
 ## Repeat the controlled corpus
 
@@ -200,6 +257,10 @@ python3 scripts/check_nextcloud.py \
   --httpd /absolute/path/httpd --apache-modules /absolute/path/httpd/modules \
   --zubio /absolute/path/zubio --output /absolute/private/new-results
 ```
+
+Add `--curl /absolute/path/curl` to run both protocols. That requires an inspected
+HTTP/2-capable curl and the installed Apache HTTP/2 module; neither is downloaded
+by the checker. Omitting the flag retains the HTTP/1.1-only corpus.
 
 The run has a 600-second overall deadline and finite actor/request/console
 timeouts. Preserve the private failure report/logs if any assertion fails;

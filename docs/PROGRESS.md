@@ -1400,3 +1400,62 @@ actual sync clients/production-size upload policy, aliases/spoofed identity,
 restart/cancellation/backpressure and actual deployed apps/profile still need
 qualification. Static/Next.js/custom-PHP migration, accepted budgets, renewal,
 systemd, rollback, notices, independent review and authorized cutover remain open.
+
+## Checkpoint 30 — full disposable application corpus over HTTP/2
+
+Read-only target capability checks find an installed HTTP/2-capable curl and
+Apache HTTP/2 module. Extend the original checker with explicit optional
+`--curl` input; stage/hash that executable and load the installed module only
+into the private Apache baseline. Existing HTTP/1.1 mode remains available.
+No package, production listener/configuration, service or socket policy changes.
+
+The same Nextcloud 34.0.2/PHP-FPM 8.3.36/Apache 2.4.62/Zubio artifact passes
+**268 cases**, 67 per baseline/candidate/protocol cohort. All four cohorts have
+matching paired methods/statuses and the same exact-byte/semantic assertions.
+HTTP/2 covers forms, sessions, authorization, unknown-length multipart input,
+application status/redirects/discovery/source denial, authenticated DAV/file
+names, binary/range/conditional reads, resumed chunk assembly/abort, form login,
+cookie-only identity, CSRF rejection/success and logout-cookie revocation.
+
+The original curl adapter uses TLS 1.3/certificate/name verification and explicit
+owned loopback dialing while retaining public authority. Require negotiated
+HTTP/2 plus one actual connect per case and HTTP/2 response framing; silent
+fallback fails. Each case uses a fresh TLS connection, keeping sessions in the
+application instead of relying on frontend affinity. No frontend reuse,
+multiplexed-load or performance conclusion is inferred. The Apache fallback
+backend stays HTTP/1.1 and native PHP uses its separate private Unix FPM pool.
+
+Credentials/cookies/tokens go only through stdin configuration, not OS arguments.
+Disable curlrc, inherited environment proxy/CA settings, redirects and retries.
+Bound config/headers/request/response memory and process lifetime; pump pipes
+without unbounded collection and terminate/reap on every exceptional exit.
+Request-body staging uses new private 0600 files, removed after each exchange;
+the HTTP/2 unknown-length case explicitly suppresses Content-Length. Preserve
+repeated cookies and binary bytes; reject ambiguous lengths/bodyless data.
+
+Three new local tests exercise protocol/connect proof, interim headers, repeated
+cookies and binary bytes, malformed/oversized replies, private uploads/config
+escaping and an actual overflow child requiring termination/reaping. All
+**19 Python tests** pass. The successful report, 268-row export, exact tool and
+source identities and remaining limits are documented in
+[NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md#http2-application-parity--checkpoint-30)
+and [NEXTCLOUD_HTTP2_RESULTS.csv](NEXTCLOUD_HTTP2_RESULTS.csv).
+
+Verify all **23 private payload files/174,652 bytes**, their hashes/modes and all
+five checker/fixture/HTTP2-client/shared-support/probe source snapshots. Native
+counters show 134 completed requests, 124 complete Apache responses on two
+connections/122 reuses, ten native FPM responses, no partial/active requests,
+spool reservations, queue waits or connect failures. Graceful teardown and a
+fresh independent target check leave zero owned children/empty runtime; remove
+the whole owned target namespace after archive verification.
+
+Rust source/tests, Cargo graph/features and optimized executable remain unchanged;
+checkpoint 28's 175 fully enabled Rust tests, unsafe compiler negative control,
+Clippy/build and dependency checks remain applicable. All owned Rust continues
+to forbid unsafe code. Remote CI remains unverified.
+
+This advances M3/M4 functional target evidence. Real sync clients, identity/alias
+policy, multiplexed pressure, lifecycle/large-upload/external-storage requirements
+and actual deployed application profiles remain open. Static/Next.js/custom PHP,
+accepted budgets, renewal/service/rollback/notices/independent review and
+separately authorized cutover still gate the MVP.

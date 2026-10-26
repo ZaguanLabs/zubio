@@ -19,6 +19,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 
 from nextcloud_fixture import Fixture, VERSION, plain_path, write
+from http2_fixture import Client as Http2Client
 
 
 RESPONSE_LIMIT = 8_388_608
@@ -83,6 +84,8 @@ def session_cookie_flags(fields):
 
 
 class Client(http.client.HTTPConnection):
+    http_version = "1.1"
+
     def __init__(self, port, certificate, hostname="public.test"):
         super().__init__(hostname, port, timeout=20)
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -113,16 +116,20 @@ def send(client, method, path, body=None, headers=None, cookies=None, chunked=Fa
     fields.update(headers or {})
     if cookies:
         fields["Cookie"] = "; ".join(name + "=" + value for name, value in cookies.items())
-    client.request(method, path, body, fields, encode_chunked=chunked)
-    response = client.getresponse()
-    lengths = response.headers.get_all("Content-Length", [])
-    if len(lengths) > 1 or lengths and response.headers.get_all("Transfer-Encoding"):
+    if isinstance(client, Http2Client):
+        status, fields, data = client.exchange(method, path, body, fields, chunked, RESPONSE_LIMIT)
+    else:
+        client.request(method, path, body, fields, encode_chunked=chunked)
+        response = client.getresponse()
+        status, fields = response.status, response.headers
+        data = response.read(RESPONSE_LIMIT + 1)
+    lengths = fields.get_all("Content-Length", [])
+    if len(lengths) > 1 or lengths and fields.get_all("Transfer-Encoding"):
         raise ValueError("ambiguous frontend framing")
-    data = response.read(RESPONSE_LIMIT + 1)
     if len(data) > RESPONSE_LIMIT:
         raise ValueError("application response limit")
     if cookies is not None:
-        for value in response.headers.get_all("Set-Cookie", []):
+        for value in fields.get_all("Set-Cookie", []):
             parsed = SimpleCookie()
             parsed.load(value)
             for name, item in parsed.items():
@@ -130,12 +137,18 @@ def send(client, method, path, body=None, headers=None, cookies=None, chunked=Fa
                     cookies.pop(name, None)
                 else:
                     cookies[name] = item.value
-    return response.status, response.headers, data
+    return status, fields, data
 
 
 class Checks:
-    def __init__(self, fixture, report):
+    def __init__(self, fixture, report, http2=False):
         self.fixture, self.report = fixture, report
+        self.http2 = http2
+
+    def client(self, port, hostname="public.test"):
+        if self.http2:
+            return Http2Client(self.fixture.curl, self.fixture.root, port, self.fixture.certificate, hostname)
+        return Client(port, self.fixture.certificate, hostname)
 
     def case(self, name, client, method, path, expected, body=None, headers=None, cookies=None, chunked=False):
         self.report["phase"] = name
@@ -143,11 +156,12 @@ class Checks:
         if status not in ([expected] if isinstance(expected, int) else expected):
             raise ValueError("unexpected application status at " + name + ": " + str(status))
         self.report["cases"].append({"name": name, "method": method, "status": status,
-                                     "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+                                     "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                     "http_version": client.http_version})
         return fields, data
 
     def app(self, role, port):
-        with closing(Client(port, self.fixture.certificate)) as client:
+        with closing(self.client(port)) as client:
             fields, body = self.case(role + "-status", client, "GET", "/status.php", 200)
             value = json.loads(body)
             assert value["installed"] is True and value["maintenance"] is False
@@ -220,7 +234,7 @@ class Checks:
         self.case(role + "-chunks-last-first", client, "PUT", upload + "/00002", 201, last, fields)
         # Resume from a new frontend connection. The upload state belongs to the
         # application, rather than the HTTP connection or Zubio's pool.
-        with closing(Client(port, self.fixture.certificate)) as resumed:
+        with closing(self.client(port)) as resumed:
             self.case(role + "-chunks-resume-first", resumed, "PUT", upload + "/00001", 201, first, fields)
             self.case(role + "-chunks-intermediate-denied", resumed, "GET", upload + "/00001", 405,
                       headers=authentication)
@@ -250,7 +264,7 @@ class Checks:
         login_path = "/index.php/login"
         user_path = "/ocs/v2.php/cloud/user?format=json"
         ocs = {"OCS-APIRequest": "true"}
-        with closing(Client(port, self.fixture.certificate)) as client:
+        with closing(self.client(port)) as client:
             fields, body = self.case(role + "-session-login-page", client, "GET", login_path, 200, cookies=cookies)
             session_cookie_flags(fields)
             Page(body)
@@ -305,11 +319,11 @@ class Checks:
             "logout_revoked_old_cookie": True, "secure_httponly_samesite_session_cookies": True}
 
     def php(self, role, port):
-        with closing(Client(port, self.fixture.certificate, "php.test")) as client:
+        with closing(self.client(port, "php.test")) as client:
             _fields, data = self.case(role + "-php-configuration", client, "GET", "/index.php?case=configuration", 200)
             value = json.loads(data)
             assert value["sapi"] == "fpm-fcgi"
-            assert value["fix_pathinfo"] == (1 if role == "baseline" else 0)
+            assert value["fix_pathinfo"] == (1 if role.startswith("baseline") else 0)
             self.report.setdefault("php_runtime", {})[role] = value
             form = b"name=Jane+Doe&value=%25"
             fields, data = self.case(role + "-php-form", client, "POST", "/index.php/info?case=inspect", 200,
@@ -348,22 +362,25 @@ def main():
     for name in ("archive", "php", "fpm", "php-extensions", "httpd", "apache-modules", "zubio", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--archive-sha256", required=True)
+    parser.add_argument("--curl", type=Path, help="also run the corpus over checked HTTP/2 with this inspected curl")
     parser.add_argument("--probe", type=Path, default=Path(__file__).resolve().parents[1] / "tests/fixtures/fpm.php")
     args = parser.parse_args()
     if os.geteuid() == 0 or not __debug__:
         parser.error("run as an ordinary user with Python assertions enabled")
     os.umask(0o077)
+    if args.curl:
+        args.curl = plain_path(args.curl.resolve(strict=True))
     for name in ("archive", "php", "fpm", "php_extensions", "httpd", "apache_modules", "zubio", "probe"):
         setattr(args, name, plain_path(getattr(args, name).resolve(strict=True)))
     args.output = plain_path(args.output.absolute())
     args.output.mkdir(mode=0o700)
-    identities = {"checker": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                  "fixture": hashlib.sha256(Path(__file__).with_name("nextcloud_fixture.py").read_bytes()).hexdigest(),
-                  "probe": hashlib.sha256(args.probe.read_bytes()).hexdigest()}
+    sources = {"checker": Path(__file__), "fixture": Path(__file__).with_name("nextcloud_fixture.py"),
+               "http2_client": Path(__file__).with_name("http2_fixture.py"),
+               "support": Path(__file__).with_name("corex_benchmark_fixture.py"), "probe": args.probe}
+    identities = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
     report = {"complete": False, "phase": "setup", "cases": [], "source_sha256": identities,
               "python": os.sys.version, "kernel": os.uname().release}
-    for name, path in (("checker", Path(__file__)), ("fixture", Path(__file__).with_name("nextcloud_fixture.py")),
-                       ("probe", args.probe)):
+    for name, path in sources.items():
         write(args.output / (name + "-source.txt"), path.read_text())
     signal.signal(signal.SIGALRM, expired)
     signal.alarm(600)
@@ -377,20 +394,21 @@ def main():
             report["phase"] = "start-web"
             print(json.dumps({"stage": report["phase"]}), flush=True)
             fixture.start_web(args.apache_modules)
-            checks = Checks(fixture, report)
-            for role, port in (("baseline", fixture.baseline_port), ("candidate", fixture.candidate_port)):
-                print(json.dumps({"stage": role + "-php"}), flush=True)
-                checks.php(role, port)
-                print(json.dumps({"stage": role + "-nextcloud"}), flush=True)
-                checks.app(role, port)
-                print(json.dumps({"stage": role + "-login-session"}), flush=True)
-                checks.login(role, port)
+            for http2 in ([False, True] if args.curl else [False]):
+                checks = Checks(fixture, report, http2)
+                for role, port in (("baseline", fixture.baseline_port), ("candidate", fixture.candidate_port)):
+                    role += "-h2" if http2 else ""
+                    print(json.dumps({"stage": role + "-php"}), flush=True)
+                    checks.php(role, port)
+                    print(json.dumps({"stage": role + "-nextcloud"}), flush=True)
+                    checks.app(role, port)
+                    print(json.dumps({"stage": role + "-login-session"}), flush=True)
+                    checks.login(role, port)
             report["native_status"] = fixture.status()
             assert report["native_status"]["active_requests"] == 0
         report["complete"] = True
         report["phase"] = "complete"
-        for name, path in (("checker", Path(__file__)), ("fixture", Path(__file__).with_name("nextcloud_fixture.py")),
-                           ("probe", args.probe)):
+        for name, path in sources.items():
             if hashlib.sha256(path.read_bytes()).hexdigest() != identities[name]:
                 report["complete"] = False
                 raise ValueError("qualification source changed during execution")

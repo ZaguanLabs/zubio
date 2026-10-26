@@ -129,8 +129,8 @@ alone cannot decide effective access. Native preflight already uses effective
 access checks without dialing. No permission changes are needed or authorized
 by this observation. Active vhost-to-pool association remains unproved.
 
-An isolated **Nextcloud 34.0.2/PHP 8.3.36** instance now passes 134 baseline/
-candidate functional cases on fidelity, with matching observed version-file
+An isolated **Nextcloud 34.0.2/PHP 8.3.36** instance now passes 268 baseline/
+candidate HTTP/1.1 and HTTP/2 functional cases on fidelity, with matching observed version-file
 hash and fresh generated data/configuration, including cookie login/logout/CSRF
 and a resumed chunk assembly/cancellation sequence. This is separate from the deployed
 application and does not establish its enabled apps, live routing or PHP pool.

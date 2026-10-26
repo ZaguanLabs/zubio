@@ -181,6 +181,15 @@ class Fixture:
         self.httpd = root / "httpd"
         self.zubio = root / "zubio"
         self.identities = {}
+        self.curl = None
+        if args.curl:
+            self.curl = root / "curl"
+            self.identities["curl"] = stage(args.curl, self.curl)
+            version = subprocess.run([str(self.curl), "-q", "--version"], env=environment(root),
+                                     capture_output=True, timeout=5, check=True).stdout
+            if len(version) > 8192 or b"HTTP2" not in version:
+                raise ValueError("curl lacks the required HTTP/2 capability")
+            write(output / "curl-version.txt", version.decode())
         for name, source, target in (("php", args.php, self.php), ("fpm", args.fpm, self.fpm_binary),
                                      ("httpd", args.httpd, self.httpd), ("zubio", args.zubio, self.zubio)):
             self.identities[name] = stage(source, target)
@@ -339,6 +348,8 @@ DocumentRoot "{document}"
                     header += "ServerAlias alias.test\n"
                 if https:
                     header += f'SSLEngine On\nSSLCertificateFile "{cert}"\nSSLCertificateKeyFile "{key}"\n'
+                    if self.curl:
+                        header += "Protocols h2 http/1.1\n"
                 header += f'''<Directory "{document}">
 Require all granted
 CGIPassAuth On
@@ -355,6 +366,8 @@ AcceptPathInfo On
         command = [str(self.httpd), "-X", "-f", str(root / "apache.conf")]
         loaded = ("mpm_event", "unixd", "authz_core", "authz_host", "alias", "dir", "mime", "headers",
                   "env", "setenvif", "rewrite", "proxy", "proxy_http", "proxy_fcgi", "ssl", "log_config")
+        if self.curl:
+            loaded += ("http2",)
         self.identities["apache_modules"] = {}
         for name in loaded:
             path = modules / ("mod_" + name + ".so")
