@@ -841,3 +841,72 @@ analysis, actual static/application qualification, CoreX persistence/three-way
 benchmarks and M0/M6 production inventory, budgets, renewal, reproducible release,
 service/rollback rehearsal and authorized cutover remain open. No production
 workload, service or configuration was changed.
+
+## Checkpoint 20 — approved PHP entries and counted FastCGI input
+
+- Add snapshot-bound PHP entry approvals with explicit public path, logical
+  source filename, approved target script and Authorization policy. Compile
+  exact anchored-literal Apache ProxyPassMatch and nginx exact-location entries
+  alongside the qualified static root, using typed private TCP/Unix endpoints,
+  fresh-connection pools and real per-entry handler/access/header provenance.
+- Resolve Apache's implicit URI append before comparing the approved filename.
+  Require a known backend grant scope, FPM backend type and matching CGIPassAuth;
+  never promote a file restriction or unknown auth expression into an implicit
+  grant. Require proxy-sendcl for counted unknown-length input. General regexes,
+  substitutions, backend scope ambiguity and mod_php/SetHandler remain blockers.
+- Resolve nginx parameter arrays as replacements at each level. Qualify only
+  exact known CGI symbols/literals in known unconditional scopes; unsupported
+  expressions and conditions stay blocked. Check required fields, duplicates,
+  explicit HTTP_PROXY suppression, approved script/root/name and Authorization.
+  Require counted request buffering and qualified no-replay/streaming settings.
+- Reuse the bounded anonymous spool for explicitly buffered known lengths too.
+  Preserve nginx's complete-input boundary before FPM contact, without weakening
+  quota, cancellation, absolute lifetime or physical-job ownership. Native
+  defaults retain known-length streaming and measured unknown-length input.
+- Add explicit CGI document_root, independent of the script parent, plus actual
+  frontend socket REMOTE_PORT/SERVER_ADDR and normalized DOCUMENT_URI for H1/H2.
+  Keep canonical public identity and existing protected-path/header guards.
+  Limit approvals to 32 per site/256 per selection, associated source work to
+  4096 occurrences and effective parameter arrays to 128 declarations.
+- Share the existing real-FPM process and response helpers between runtime and
+  conversion tests. Use owned disposable scripts; no upstream source, existing
+  server configuration or production workload is modified by qualification.
+
+The new external fixture covers **eight source/candidate pairs**, both formats,
+both backend transports and Authorization on/off. Its **104 paired cases plus
+32 native file-guard requests total 240 requests**. Forms, encoded entry paths,
+larger chunked multipart uploads with hashes, sessions, cookies, redirects, HEAD,
+static coexistence, actual connection metadata, missing scripts and stopped pools
+are checked explicitly. Source configuration/MIME fingerprints and script bytes
+stay unchanged; native request/upstream/spool-upload/blocking counters return to
+zero. Canonical Host/public port, missing metadata and generic backend errors
+are explicit differences, not suppressed verifier output.
+
+Native tests additionally prove that buffered partial known-length input holds
+spool admission without contacting FPM, competing uploads fail when full and
+completion/cancellation release reservations. Tests check explicit document roots,
+symlink rejection, trusted H1/H2 socket fields, unknown/changed security policy,
+script guessing, Authorization mismatches and parameter-array inheritance.
+
+The final complete run passes all **169 tests**, including eight explicitly
+enabled external-runtime tests; default execution is **161 plus eight ignores**.
+Formatting, strict all-target Clippy, ownership safety/negative control (ten
+roots), offline release build and audit/deny gates pass locally. No dependency
+or feature changed: 170 packages; RustSec has 1378 advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, with no findings or informational
+warnings. Remote CI remains unverified.
+
+Contracts and observed source quirks are in
+[ADR_PHP_CONVERSION.md](ADR_PHP_CONVERSION.md),
+[ADR_FASTCGI.md](ADR_FASTCGI.md) and [CONFIGURATION.md](CONFIGURATION.md). The
+isolated binaries remain Apache 2.4.68/nginx 1.30.4 and PHP-FPM 8.4.26; they do not
+qualify fidelity's actual modules, PHP 8.2.35 pool or custom application. No
+upstream implementation, comment, sample or test was copied or translated;
+all owned Rust remains safe.
+
+This advances explicit PHP conversion, not full M4/M5/MVP completion. PHP root
+indexes/front controllers, wider routing/access/header policy, active .htaccess
+analysis, actual static/application/Nextcloud qualification, CoreX persistence/
+three-way benchmarks and M0/M6 inventory, budgets, renewal, reproducible release,
+service/rollback rehearsal and authorized cutover remain open. No production
+service or configuration was changed.

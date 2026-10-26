@@ -1,4 +1,4 @@
-use std::{cell::RefCell, io, net::IpAddr, rc::Rc, sync::Arc};
+use std::{cell::RefCell, io, rc::Rc, sync::Arc};
 
 use actix_http::{
     ConnectionType, ServiceConfig,
@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::codec::{Decoder, Encoder};
 
-use super::{Generation, RequestContext, State, empty, seconds};
+use super::{Generation, RequestContext, SocketIdentity, State, empty, seconds};
 use crate::static_files::Representation;
 
 type Codec = Rc<RefCell<ProtocolCodec>>;
@@ -20,7 +20,7 @@ type Codec = Rc<RefCell<ProtocolCodec>>;
 pub(super) async fn serve<T>(
     io: T,
     state: Arc<State>,
-    peer: IpAddr,
+    peer: SocketIdentity,
     sni: Option<String>,
     generation: Arc<Generation>,
     config: ServiceConfig,

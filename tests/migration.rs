@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod common;
+#[path = "common/real_fpm.rs"]
+mod real_fpm;
 #[path = "migration_runtime/mod.rs"]
 mod source_runtime;
 
@@ -14,7 +16,7 @@ use zubio::{
     migration,
 };
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn apache(extra: &str) -> String {
     format!(
@@ -65,6 +67,345 @@ fn nginx_locations(source: &str, locations: &str) -> Result<String> {
         .strip_suffix("\n}\n}\n")
         .ok_or("fixture must close server and http")?;
     Ok(format!("{prefix}\n{locations}\n}}\n}}\n"))
+}
+
+fn php_source(
+    kind: SourceKind,
+    root: &Path,
+    mime: &Path,
+    endpoint: &str,
+    authorization: bool,
+    template: bool,
+    extra: &str,
+) -> Result<String> {
+    let script = root.join("index.php");
+    Ok(match kind {
+        SourceKind::Apache => static_source(
+            kind,
+            root,
+            mime,
+            &format!(
+                "ProxyRequests Off\n<Proxy *>\nProxyFCGIBackendType FPM\nCGIPassAuth {}\nSetEnv proxy-sendcl 1\nAuthMerging Off\nRequire all granted\n</Proxy>\nHeader always set X-PHP-Policy fixed\nProxyPassMatch ^/index[.]php$ {endpoint}{} disablereuse=on\n{extra}",
+                if authorization { "On" } else { "Off" },
+                root.display()
+            ),
+        ),
+        SourceKind::Nginx => {
+            let filename = if template {
+                "$document_root$fastcgi_script_name".to_owned()
+            } else {
+                script.to_string_lossy().into_owned()
+            };
+            let mut params = std::collections::BTreeMap::from([
+                ("SCRIPT_NAME", "$fastcgi_script_name"),
+                ("SCRIPT_FILENAME", filename.as_str()),
+                ("REQUEST_URI", "$request_uri"),
+                ("DOCUMENT_ROOT", "$document_root"),
+                ("SERVER_NAME", "$server_name"),
+                ("SERVER_PORT", "$server_port"),
+                ("SERVER_ADDR", "$server_addr"),
+                ("REMOTE_ADDR", "$remote_addr"),
+                ("REMOTE_PORT", "$remote_port"),
+                ("REQUEST_METHOD", "$request_method"),
+                ("QUERY_STRING", "$query_string"),
+                ("CONTENT_LENGTH", "$content_length"),
+                ("CONTENT_TYPE", "$content_type"),
+                ("SERVER_PROTOCOL", "$server_protocol"),
+                ("REQUEST_SCHEME", "$scheme"),
+                ("DOCUMENT_URI", "$document_uri"),
+                ("GATEWAY_INTERFACE", "CGI/1.1"),
+                ("HTTP_PROXY", ""),
+                (
+                    "HTTP_AUTHORIZATION",
+                    if authorization {
+                        "$http_authorization"
+                    } else {
+                        ""
+                    },
+                ),
+            ]);
+            params.insert("REDIRECT_STATUS", "200");
+            let params = params
+                .into_iter()
+                .map(|(key, value)| format!("fastcgi_param {key} {value:?};\n"))
+                .collect::<String>();
+            nginx_locations(
+                &static_source(kind, root, mime, ""),
+                &format!(
+                    "location = /index.php {{\nroot {root:?};\nfastcgi_pass {endpoint};\nfastcgi_buffering off;\nfastcgi_request_buffering on;\nfastcgi_next_upstream off;\n{params}\nadd_header X-PHP-Policy fixed always;\n{extra}\n}}"
+                ),
+            )?
+        }
+    })
+}
+
+fn php_deployment(
+    report: &Report,
+    runtime: &Path,
+    root: &Path,
+    source_script: &Path,
+    script: &Path,
+    authorization: bool,
+) -> String {
+    format!(
+        "{}[sites.php]\nparameter_policy = 'zubio_fastcgi_v1'\n[[sites.php.entries]]\npath = '/index.php'\nsource_script = {source_script:?}\nscript = {script:?}\nauthorization = {authorization}\n",
+        file_deployment(report, runtime, root)
+    )
+}
+
+#[test]
+fn approved_php_entries_preserve_source_paths_transports_parameters_and_provenance() -> Result {
+    let scratch = common::Scratch::new()?;
+    let root = scratch.path().join("legacy");
+    let target_root = scratch.path().join("public");
+    let script = scratch.write("public/index.php", "<?php echo 'approved';")?;
+    let mime = scratch.write("source/mime.types", "text/html html\n")?;
+    let socket = scratch.path().join("fpm.sock");
+    let _socket = std::os::unix::net::UnixListener::bind(&socket)?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        for unix in [false, true] {
+            for authorization in [false, true] {
+                let endpoint = match (kind, unix) {
+                    (SourceKind::Apache, false) => "fcgi://127.0.0.1:19001".into(),
+                    (SourceKind::Apache, true) => {
+                        format!("unix:{}|fcgi://localhost", socket.display())
+                    }
+                    (SourceKind::Nginx, false) => "127.0.0.1:19001".into(),
+                    (SourceKind::Nginx, true) => format!("unix:{}", socket.display()),
+                };
+                let source = php_source(kind, &root, &mime, &endpoint, authorization, unix, "")?;
+                let report = inspect(&scratch, kind, &source)?;
+                let profile = php_deployment(
+                    &report,
+                    scratch.path(),
+                    &target_root,
+                    &root.join("index.php"),
+                    &script,
+                    authorization,
+                );
+                let compiled = migration::compile(report, profile.as_bytes());
+                assert!(
+                    compiled.report.compatible,
+                    "{kind:?} unix={unix} auth={authorization} {compiled:?}"
+                );
+                let native: toml::Value =
+                    toml::from_str(compiled.candidate().ok_or("missing PHP candidate")?)?;
+                let handler = &native["sites"][0]["routes"][1]["handler"];
+                assert_eq!(handler["kind"].as_str(), Some("fastcgi"));
+                assert_eq!(handler["script"].as_str(), script.to_str());
+                assert_eq!(handler["document_root"].as_str(), target_root.to_str());
+                assert_eq!(handler["authorization"].as_bool(), Some(authorization));
+                assert_eq!(handler["path_info"].as_bool(), Some(false));
+                assert_eq!(
+                    handler["request_buffering"].as_bool(),
+                    Some(kind == SourceKind::Nginx)
+                );
+                assert_eq!(native["upstreams"][0]["protocol"].as_str(), Some("fastcgi"));
+                assert_eq!(
+                    native["upstreams"][0]["pool"]["reuse"].as_bool(),
+                    Some(false)
+                );
+                assert_eq!(
+                    native["upstreams"][0]["endpoint"]["transport"].as_str(),
+                    Some(if unix { "unix" } else { "tcp" })
+                );
+                for rule in compiled
+                    .report
+                    .rules
+                    .iter()
+                    .filter(|r| r.code == "S_PHP_SUBSET")
+                {
+                    assert!(
+                        rule.generated
+                            .iter()
+                            .any(|p| p == "sites[0].routes[1].handler"),
+                        "{rule:?}"
+                    );
+                }
+                let report = inspect(&scratch, kind, &source)?;
+                assert_eq!(
+                    compiled.candidate(),
+                    migration::compile(report, profile.as_bytes()).candidate()
+                );
+                if kind == SourceKind::Nginx {
+                    let params = source
+                        .lines()
+                        .filter(|line| line.starts_with("fastcgi_param "))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let inherited = source.replacen(&params, "", 1).replacen(
+                        "http {",
+                        &format!("http {{\n{params}\n"),
+                        1,
+                    );
+                    let report = inspect(&scratch, kind, &inherited)?;
+                    let profile = php_deployment(
+                        &report,
+                        scratch.path(),
+                        &target_root,
+                        &root.join("index.php"),
+                        &script,
+                        authorization,
+                    );
+                    let inherited = migration::compile(report, profile.as_bytes());
+                    assert!(inherited.report.compatible, "{inherited:?}");
+                }
+                assert!(!serde_json::to_string(&compiled.report)?.contains("SCRIPT_FILENAME"));
+                let report = inspect(&scratch, kind, &source)?;
+                let missing = file_deployment(&report, scratch.path(), &target_root);
+                let blocked = migration::compile(report, missing.as_bytes());
+                assert!(blocked.candidate().is_none());
+                assert!(
+                    blocked
+                        .report
+                        .issues
+                        .iter()
+                        .any(|i| i.code == "E_PHP_CONTRACT")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn php_conversion_rejects_script_guessing_unknown_parameters_and_policy_changes() -> Result {
+    let scratch = common::Scratch::new()?;
+    let root = scratch.path().join("legacy");
+    let target_root = scratch.path().join("public");
+    let script = scratch.write("public/index.php", "<?php echo 'approved';")?;
+    let mime = scratch.write("source/mime.types", "text/html html\n")?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        let endpoint = if kind == SourceKind::Apache {
+            "fcgi://127.0.0.1:19001"
+        } else {
+            "127.0.0.1:19001"
+        };
+        let source = php_source(kind, &root, &mime, endpoint, true, false, "")?;
+        let mut invalid = vec![
+            if kind == SourceKind::Apache {
+                source.replace("^/index[.]php$", "^/other[.]php$")
+            } else {
+                source.replace("index.php", "other.php")
+            },
+            source.replace("127.0.0.1:19001", "unresolved.test:19001"),
+        ];
+        match kind {
+            SourceKind::Apache => {
+                invalid.extend([
+                    source.replace("^/index[.]php$", "^/.*[.]php$"),
+                    source.replace("^/index[.]php$", "^/index.php$"),
+                    source.replace("disablereuse=on", "enablereuse=on"),
+                    source.replace("CGIPassAuth On", "CGIPassAuth Off"),
+                    source.replace("SetEnv proxy-sendcl 1\n", ""),
+                    source.replace("SetEnv proxy-sendcl 1", "SetEnv arbitrary-command supplied"),
+                    source.replace(
+                        "AuthMerging Off\nRequire all granted\n</Proxy>",
+                        "AuthMerging Off\nRequire all denied\n</Proxy>",
+                    ),
+                    source.replace("ProxyFCGIBackendType FPM", "ProxyFCGIBackendType GENERIC"),
+                ]);
+                invalid.push(php_source(
+                    kind,
+                    &root,
+                    &mime,
+                    endpoint,
+                    true,
+                    false,
+                    "SetHandler application/x-httpd-php",
+                )?);
+            }
+            SourceKind::Nginx => {
+                let params = source
+                    .lines()
+                    .filter(|line| line.starts_with("fastcgi_param "))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let partial = source
+                    .replacen(
+                        &params,
+                        &format!(
+                            "fastcgi_param SCRIPT_FILENAME {:?};",
+                            root.join("index.php")
+                        ),
+                        1,
+                    )
+                    .replacen("http {", &format!("http {{\n{params}\n"), 1);
+                invalid.push(partial);
+                invalid.extend([
+                    source.replace("location = /index.php", "location ~ /.*[.]php"),
+                    source.replace(
+                        "fastcgi_next_upstream off",
+                        "fastcgi_next_upstream error timeout",
+                    ),
+                    source.replace(
+                        "fastcgi_request_buffering on",
+                        "fastcgi_request_buffering off",
+                    ),
+                    source.replace("$remote_addr", "$http_x_forwarded_for"),
+                    source.replace("$http_authorization", ""),
+                    source.replace("fastcgi_param HTTP_PROXY \"\";", ""),
+                    source.replace("$content_length", "$unresolved_length"),
+                ]);
+                invalid.push(php_source(
+                    kind,
+                    &root,
+                    &mime,
+                    endpoint,
+                    true,
+                    false,
+                    "fastcgi_param SCRIPT_FILENAME /unapproved.php;",
+                )?);
+                invalid.push(php_source(
+                    kind,
+                    &root,
+                    &mime,
+                    endpoint,
+                    true,
+                    false,
+                    "UnmappedSecurityRule deny;",
+                )?);
+            }
+        }
+        for (index, text) in invalid.into_iter().enumerate() {
+            assert_ne!(text, source, "{kind:?} mutation {index} made no change");
+            let report = inspect(&scratch, kind, &text)?;
+            let profile = php_deployment(
+                &report,
+                scratch.path(),
+                &target_root,
+                &root.join("index.php"),
+                &script,
+                true,
+            );
+            let blocked = migration::compile(report, profile.as_bytes());
+            assert!(
+                blocked.candidate().is_none(),
+                "{kind:?} mutation={index} issues={:?}",
+                blocked.report.issues
+            );
+            assert!(!blocked.report.issues.is_empty());
+        }
+        let report = inspect(&scratch, kind, &source)?;
+        let profile = php_deployment(
+            &report,
+            scratch.path(),
+            &target_root,
+            &root.join("unapproved.php"),
+            &script,
+            true,
+        );
+        let blocked = migration::compile(report, profile.as_bytes());
+        assert!(blocked.candidate().is_none());
+        assert!(
+            blocked
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_PHP_PARAMETERS")
+        );
+    }
+    Ok(())
 }
 
 #[test]

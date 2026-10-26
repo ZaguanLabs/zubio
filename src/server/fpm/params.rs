@@ -57,13 +57,13 @@ pub(in crate::server) fn parameters(
         (
             "DOCUMENT_ROOT",
             mapping
-                .script
-                .parent()
-                .and_then(|p| p.to_str())
+                .document_root
+                .to_str()
                 .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
                 .to_owned(),
         ),
         ("PATH_INFO", info.to_owned()),
+        ("DOCUMENT_URI", context.target.route_path.clone()),
         ("QUERY_STRING", context.uri.query().unwrap_or("").to_owned()),
         ("REQUEST_URI", request_uri),
         ("REQUEST_METHOD", context.method.to_string()),
@@ -103,6 +103,8 @@ pub(in crate::server) fn parameters(
                 .to_string(),
         ),
         ("REMOTE_ADDR", context.lease.peer.to_string()),
+        ("REMOTE_PORT", context.endpoints.peer.port().to_string()),
+        ("SERVER_ADDR", context.endpoints.local.ip().to_string()),
         ("CONTENT_LENGTH", length.to_string()),
     ] {
         params.insert(name.to_owned(), value.into_bytes());

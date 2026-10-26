@@ -1,4 +1,4 @@
-use std::{io, net::IpAddr, sync::Arc};
+use std::{io, sync::Arc};
 
 use bytes::Bytes;
 use futures_util::future::poll_fn;
@@ -10,12 +10,12 @@ use tokio::{
     task::JoinSet,
 };
 
-use super::{Generation, RequestContext, State, empty, failure, seconds};
+use super::{Generation, RequestContext, SocketIdentity, State, empty, failure, seconds};
 
 pub(super) async fn serve<T>(
     io: T,
     state: Arc<State>,
-    peer: IpAddr,
+    peer: SocketIdentity,
     sni: String,
     generation: Arc<Generation>,
 ) -> io::Result<()>

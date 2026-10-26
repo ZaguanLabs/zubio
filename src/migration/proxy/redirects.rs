@@ -119,6 +119,14 @@ pub(super) fn root_location(
         .filter(|r| r.parent == Some(scope) && r.block && name(source, r) == "location")
         .collect();
     let server_return = scalar(source, scope, ids, "return", &[Some(scope)])?;
+    if locations.len() > 161 {
+        return Err(issue(
+            scope,
+            Some(scope),
+            "E_ROUTE_BUDGET",
+            "a site may contain at most one root, 128 redirect and 32 PHP locations",
+        ));
+    }
     if server_return.is_some() {
         if !locations.is_empty() {
             return Err(issue(
@@ -137,6 +145,7 @@ pub(super) fn root_location(
     if roots.len() != 1
         || locations.iter().any(|r| {
             args(source, r.id) != ["/"]
+                && super::php::location(source, r).is_none()
                 && (location(source, r).is_none()
                     || !ids
                         .iter()
@@ -148,7 +157,7 @@ pub(super) fn root_location(
             scope,
             Some(scope),
             "E_PROXY_ROUTE",
-            "require one root prefix location; additional locations must be literal exact or slash-ending prefixes containing a qualified return",
+            "require one root prefix location; additional locations must be qualified literal redirects or approved exact PHP entries",
         ));
     }
     Ok(Some(roots[0].id))

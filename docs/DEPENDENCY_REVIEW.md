@@ -244,6 +244,16 @@ no source expression or regex engine is executed. The existing isolated Apache
 alias module is explicitly enabled only for the owned comparison fixture. See
 [ADR_REDIRECT_CONVERSION.md](ADR_REDIRECT_CONVERSION.md).
 
+Approved PHP conversion adds no graph entry or feature. It reuses the existing
+safe parser/URI/header/filesystem APIs and FastCGI adapter; known CGI symbols are
+matched structurally rather than executing source expressions or a regex engine.
+Actual socket metadata uses Tokio's existing safe local/peer address APIs. Explicit
+document roots reuse no-follow ReadRoot validation, and known-input buffering
+reuses the existing spool/admission ownership rather than another temp-file path.
+The isolated comparison enables already reviewed Apache proxy_fcgi/env modules;
+external binary provenance remains separate from Cargo advisory results. See
+[ADR_PHP_CONVERSION.md](ADR_PHP_CONVERSION.md).
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

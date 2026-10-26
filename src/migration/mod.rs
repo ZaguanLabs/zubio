@@ -37,6 +37,23 @@ struct Selection {
     fallback: Option<Fallback>,
     files: Option<StaticDeployment>,
     redirect_policy: Option<String>,
+    php: Option<PhpDeployment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PhpDeployment {
+    parameter_policy: String,
+    entries: Vec<PhpEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PhpEntry {
+    path: String,
+    source_script: PathBuf,
+    script: PathBuf,
+    authorization: bool,
 }
 
 #[derive(Deserialize)]
@@ -189,6 +206,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 "zubio_static_v1 applies the selected literal directory header policy to native filesystem errors too; Apache can fail a directory walk before installing those filters, so error-header differences require explicit qualification",
                 "zubio_static_v1 finalizes configured headers once on range errors; nginx may re-enter its filter and duplicate add_header fields on 416, and verification must retain that difference",
                 "explicit zubio_redirect_v1 preserves qualified redirect status/Location and scoped literal headers while choosing empty native bodies, no-store/nosniff metadata, strict namespace guards and bounded output; source generated pages remain observable differences",
+                "explicit zubio_fastcgi_v1 maps approved scripts with native canonical public Host/name/port and request paths, observed socket identity, HTTPS on/off, DOCUMENT_URI and sanitized bounded CGI parameters; source absent/software/connection metadata and generic backend errors can differ and require application verification",
             ],
         },
     };
@@ -258,7 +276,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         if !scopes.contains(&scope)
             || (selection.mode == Mode::Native) != selection.fallback.is_none()
             || (selection.mode == Mode::ApacheFallback
-                && (selection.files.is_some() || selection.redirect_policy.is_some()))
+                && (selection.files.is_some()
+                    || selection.redirect_policy.is_some()
+                    || selection.php.is_some()))
             || selected.insert(scope, selection).is_some()
         {
             result.problem("E_SITE_SELECTION", Some(scope), None, "select a unique scope; apache_fallback requires its complete fallback contract and native mode forbids it");
@@ -384,6 +404,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     let mut plans = Vec::new();
     let mut mime_entries = 0usize;
     let mut redirects = 0usize;
+    let mut php_entries = 0usize;
     for (scope, selection) in selected {
         let ids = result
             .report
@@ -400,6 +421,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 selection.public_origin,
                 selection.files,
                 selection.redirect_policy,
+                selection.php,
             ),
             Mode::ApacheFallback => match selection.fallback {
                 Some(fallback) => proxy::fallback_plan(
@@ -419,6 +441,16 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         };
         match plan {
             Ok(plan) => {
+                php_entries = php_entries.saturating_add(plan.php_count());
+                if php_entries > 256 {
+                    result.problem(
+                        "E_PHP_BUDGET",
+                        None,
+                        None,
+                        "combined candidate PHP entries exceed 256; reduce the selected site batch",
+                    );
+                    return result;
+                }
                 redirects = redirects.saturating_add(plan.redirect_count());
                 if redirects > 2048 {
                     result.problem(

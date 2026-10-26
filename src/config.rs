@@ -355,6 +355,9 @@ pub enum Handler {
         upstream: String,
         script: PathBuf,
         script_name: String,
+        document_root: Option<PathBuf>,
+        #[serde(default)]
+        request_buffering: bool,
         #[serde(default)]
         path_info: bool,
         #[serde(default)]
@@ -541,7 +544,16 @@ impl ValidatedConfig {
                 }
                 let ok = match &route.get_ref().handler {
                     Handler::Static { root, .. } => std::fs::read_dir(root).is_ok(),
-                    Handler::Fastcgi { script, .. } => crate::source::open_regular(script).is_ok(),
+                    Handler::Fastcgi {
+                        script,
+                        document_root,
+                        ..
+                    } => {
+                        crate::source::open_regular(script).is_ok()
+                            && document_root
+                                .as_ref()
+                                .is_none_or(|root| crate::source::ReadRoot::new(root).is_ok())
+                    }
                     _ => true,
                 };
                 if !ok {
@@ -1044,15 +1056,19 @@ impl ValidatedConfig {
                         if let Handler::Fastcgi {
                             script,
                             script_name,
+                            document_root,
                             ..
                         } = &route.handler
                             && (!normal_absolute(script)
                                 || script.extension().is_none_or(|x| x != "php")
-                                || !valid_route_path(script_name))
+                                || !valid_route_path(script_name)
+                                || document_root
+                                    .as_ref()
+                                    .is_some_and(|root| !normal_absolute(root)))
                         {
                             add(
                                 "E_SCRIPT",
-                                "FastCGI needs an absolute .php script and a validated script_name",
+                                "FastCGI needs an absolute .php script, validated script_name and optional normal absolute document_root",
                                 route_entry.span(),
                             );
                         }

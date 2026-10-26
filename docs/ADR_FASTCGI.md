@@ -120,3 +120,20 @@ not demonstrated that gate. `fidelity`'s observed PHP-FPM version is 8.2.35,
 not this isolated 8.4.26 build. Actual pool ownership/namespace, deployed scripts,
 sessions, upload requirements, resource budgets and an application corpus remain
 required M4 qualification. Do not replace that gate with this fixture's success.
+
+## Conversion and additional metadata
+
+The initial source converter now compiles explicitly approved PHP entries; its
+source scopes, known parameter symbols, body counting requirements and remaining
+application gates are in [ADR_PHP_CONVERSION.md](ADR_PHP_CONVERSION.md). Native
+CGI can use an explicit document root independently of the script parent, and
+includes normalized DOCUMENT_URI plus actual frontend REMOTE_PORT/SERVER_ADDR
+for HTTP1/2. These fields come from the accepted socket, never client headers.
+
+Per-handler request_buffering can send known-length input through the same
+bounded anonymous spool as unknown lengths. This preserves the nginx complete-
+input boundary before FPM contact; false keeps existing known-length streaming.
+Admission/cancellation tests require zero backend connections while a partial
+buffered upload holds spool admission, 503 for a competing reservation and full
+release after completion/cancellation. Reuse the same real-FPM process/response
+helpers in runtime and conversion tests to keep lifecycle behavior consistent.

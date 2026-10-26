@@ -8,6 +8,48 @@ use zubio::config;
 const EXAMPLE: &str = include_str!("../config/zubio.example.toml");
 
 #[test]
+fn fastcgi_document_roots_are_explicit_accessible_directories()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scratch = common::Scratch::new()?;
+    let script = scratch.write("app/nested/index.php", "<?php echo 'fixture';")?;
+    let root = scratch.path().join("public");
+    std::fs::create_dir(&root)?;
+    let text = format!(
+        "schema_version=1\n[runtime]\ndirectory={:?}\n[[listeners]]\nname='public'\naddress='127.0.0.1:19090'\nhttps=false\n[[upstreams]]\nname='fpm'\nprotocol='fastcgi'\n[upstreams.endpoint]\ntransport='tcp'\naddress='127.0.0.1:19001'\n[upstreams.pool]\nreuse=false\nidle_connections=0\n[[sites]]\nnames=['public.test']\npublic_origin='http://public.test'\n[[sites.routes]]\nexact='/index.php'\n[sites.routes.handler]\nkind='fastcgi'\nupstream='fpm'\nscript={script:?}\nscript_name='/index.php'\ndocument_root={root:?}\nrequest_buffering=true\n",
+        scratch.path()
+    );
+    config::parse(Path::new("fpm.toml"), &text)
+        .map_err(|e| format!("{e:?}"))?
+        .preflight()
+        .map_err(|e| format!("{e:?}"))?;
+    rejected(
+        &text.replace(root.to_str().ok_or("root must be UTF-8")?, "relative/root"),
+        "E_SCRIPT",
+    );
+    let alias = scratch.path().join("root-alias");
+    std::os::unix::fs::symlink(&root, &alias)?;
+    let invalid = text.replace(
+        root.to_str().ok_or("root must be UTF-8")?,
+        alias.to_str().ok_or("alias must be UTF-8")?,
+    );
+    let parsed = config::parse(Path::new("fpm.toml"), &invalid).map_err(|e| format!("{e:?}"))?;
+    assert!(
+        parsed
+            .preflight()
+            .err()
+            .is_some_and(|errors| errors.iter().any(|e| e.code == "E_RESOURCE"))
+    );
+    assert!(
+        config::parse(
+            Path::new("fpm.toml"),
+            &text.replace("request_buffering=true", "request_buffering='unbounded'")
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn redirects_require_bounded_safe_targets_and_explicit_suffix_policy() {
     let text = "schema_version=1\n[runtime]\ndirectory='/run/zubio'\n[[listeners]]\nname='public'\naddress='127.0.0.1:19090'\nhttps=false\n[[sites]]\nnames=['public.test']\npublic_origin='http://public.test'\nmerge_slashes=true\n[[sites.routes]]\nprefix='/old'\n[sites.routes.handler]\nkind='redirect'\nlocation='https://destination.test/new'\nappend_path=true\nquery='preserve_if_absent'\nstatus=308\n";
     assert!(config::parse(Path::new("redirect.toml"), text).is_ok());

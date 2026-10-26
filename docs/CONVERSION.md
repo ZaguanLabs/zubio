@@ -1,9 +1,9 @@
 # Native configuration conversion
 
-`migrate --dry-run` compiles the documented static, literal redirect and fixed-root
+`migrate --dry-run` compiles the documented static, literal redirect, approved PHP and fixed-root
 HTTP proxy subsets of both source formats, including literal address/response headers, or an
 explicitly selected whole-site Apache fallback, into staging configuration. It
-does not activate it or approve a production migration. PHP conversion,
+does not activate it or approve a production migration. Broader PHP/routing,
 broader access/header policy, active `.htaccess` analysis and the full real-site
 corpus remain required M5 work. Unknown behavior never becomes a fallback
 automatically.
@@ -88,6 +88,13 @@ nginx redirect locations may accompany the single root content handler; broader
 location selection remains blocked. Generated native sites enable slash merging
 before route selection to preserve the source's qualified On/default behavior.
 
+Approved PHP entries extend the explicit files contract with a
+`[sites.php]` parameter policy and `[[sites.php.entries]]` source/target script
+mappings. The initial Apache anchored-literal and nginx exact-location forms,
+backend/parameter inheritance, counted upload policy and native CGI differences
+are documented in [ADR_PHP_CONVERSION.md](ADR_PHP_CONVERSION.md). No extension or
+front-controller discovery is inferred, and every source entry needs approval.
+
 Both formats require literal nonoverlapping ASCII DNS names, one resolved source
 address/port/TLS cohort for emitted sites and an explicitly selected target
 listener. A source site with an indeterminate name can overlap another site;
@@ -141,7 +148,8 @@ limits/timeouts remain native profile values pending deployment budgets. Any
 other directive/context/argument gets a located blocking finding, including
 directory/file policy outside the static contract, unrepresented Location or
 override policy, other auth providers/modules, ProxyPassReverse, unmapped
-headers, URI exclusions, source retry options or FastCGI. A full-root proxy
+headers, URI exclusions, source retry options or FastCGI outside its explicit
+entry contract. A full-root proxy
 mapping introduces no native filesystem handler; this does not waive active
 `.htaccess` analysis for file/PHP migration.
 
@@ -200,7 +208,7 @@ HTTP/server/root-location levels. Unsupported contexts, dynamic values,
 protocol-owned fields and oversized output block generation. Provenance points
 to real `sites[i].routes[0].response_headers` arrays, including empty ones.
 See [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md) for exact semantics,
-bounds, normalization and comparison evidence. PHP and wider header/
+bounds, normalization and comparison evidence. Wider PHP/header/
 cache behavior remain separate work; the static subset is documented separately.
 
 ## Explicit whole-site Apache fallback

@@ -898,7 +898,8 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             SourceKind::Apache,
             "virtualhost" | "directory" | "directorymatch" | "location" | "locationmatch" | "files"
-            | "filesmatch" | "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro",
+            | "filesmatch" | "proxy" | "proxymatch" | "ifmodule" | "ifdefine" | "if" | "ifversion"
+            | "macro",
         ) if block => Context,
         (SourceKind::Nginx, "http" | "server" | "location" | "upstream" | "events" | "if")
             if block =>
@@ -930,6 +931,7 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             _,
             "sethandler"
+            | "proxyfcgibackendtype"
             | "addhandler"
             | "fastcgi_pass"
             | "fastcgi_param"
@@ -951,6 +953,7 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             _,
             "require"
+            | "cgipassauth"
             | "order"
             | "allow"
             | "deny"

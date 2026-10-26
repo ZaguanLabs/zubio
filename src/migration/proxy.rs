@@ -1,9 +1,10 @@
 mod access;
+mod php;
 mod redirects;
 mod response_headers;
 mod static_files;
 
-use super::{Fallback, Issue, StaticDeployment};
+use super::{Fallback, Issue, PhpDeployment, StaticDeployment};
 use crate::{
     config::{self, Endpoint},
     discovery::{Disposition, Report, Rule, SourceKind},
@@ -30,6 +31,7 @@ pub(super) struct Plan {
     pub file_rules: BTreeSet<usize>,
     redirects: Vec<redirects::Plan>,
     slash_rules: BTreeSet<usize>,
+    php: Vec<php::Plan>,
 }
 
 enum HandlerPlan {
@@ -74,6 +76,21 @@ impl Plan {
                 result.push(format!("{base}.response_headers"));
             }
         }
+        for (route, plan) in self.php.iter().enumerate() {
+            let base = format!(
+                "sites[{index}].routes[{}]",
+                route + self.redirects.len() + 1
+            );
+            if plan.rules.contains(&rule) {
+                result.push(format!("{base}.handler"));
+            }
+            if plan.header_rules.contains(&rule) {
+                result.push(format!("{base}.response_headers"));
+            }
+            if plan.access_rules.contains(&rule) {
+                result.push(format!("{base}.access"));
+            }
+        }
         if result.is_empty() {
             result.push(format!("sites[{index}]"));
         }
@@ -82,6 +99,9 @@ impl Plan {
 
     pub(super) fn redirect_count(&self) -> usize {
         self.redirects.len() + usize::from(matches!(self.handler, HandlerPlan::Redirect(_)))
+    }
+    pub(super) fn php_count(&self) -> usize {
+        self.php.len()
     }
     pub(super) fn mime_entries(&self) -> usize {
         match &self.handler {
@@ -120,6 +140,13 @@ fn parent_name(source: &Report, r: &Rule) -> Option<String> {
 }
 
 pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str, &'static str) {
+    if matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED" | "E_VARIABLE") && php::supports(source, r) {
+        return (
+            Disposition::Supported,
+            "S_PHP_SUBSET",
+            "explicit PHP entry or known CGI parameter symbol; exact mapping, inherited arrays, approved scripts, safe parameter policy and native preflight remain required",
+        );
+    }
     if !matches!(r.code, "R_BEHAVIOR" | "I_INCLUDE" | "E_UNSUPPORTED") {
         return (Disposition::Blocking, r.code, r.reason);
     }
@@ -345,8 +372,9 @@ pub(super) fn plan(
     origin: String,
     files: Option<StaticDeployment>,
     redirect_policy: Option<String>,
+    php: Option<PhpDeployment>,
 ) -> Result<Plan, Vec<Issue>> {
-    build_plan(source, scope, ids, origin, files, redirect_policy).map_err(|issue| vec![issue])
+    build_plan(source, scope, ids, origin, files, redirect_policy, php).map_err(|issue| vec![issue])
 }
 
 fn build_plan(
@@ -356,6 +384,7 @@ fn build_plan(
     origin: String,
     files: Option<StaticDeployment>,
     redirect_policy: Option<String>,
+    php_deployment: Option<PhpDeployment>,
 ) -> Result<Plan, Issue> {
     let site_names = names(source, scope)?;
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
@@ -529,12 +558,40 @@ fn build_plan(
         }
         _ => response_headers::plan(source, scope, ids, &levels)?,
     };
+    let php = php::plan(
+        source,
+        scope,
+        ids,
+        match &handler {
+            HandlerPlan::Static(files) => Some(files),
+            _ => None,
+        },
+        &origin,
+        php_deployment,
+    )?;
+    for (index, entry) in php.iter().enumerate() {
+        if redirects.iter().any(|r| {
+            source.source_kind == SourceKind::Apache
+                && !r.exact
+                && crate::routing::path_prefix(&entry.path, &r.path)
+                || r.path == entry.path
+        }) || php[index + 1..]
+            .iter()
+            .any(|other| other.path == entry.path)
+        {
+            return Err(fail(
+                "E_PHP_ORDER",
+                "PHP entries overlap a redirect or duplicate another entry; source handler phases and order cannot be replaced by native exact precedence",
+            ));
+        }
+    }
     if ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
         response_headers::supports(source, r)
             && !header_rules.contains(&r.id)
             && !redirects
                 .iter()
                 .any(|plan| plan.header_rules.contains(&r.id))
+            && !php.iter().any(|plan| plan.header_rules.contains(&r.id))
     }) {
         return Err(fail(
             "E_HEADER_SCOPE",
@@ -554,6 +611,7 @@ fn build_plan(
         header_rules,
         file_rules,
         redirects,
+        php,
         slash_rules: ids
             .iter()
             .copied()
@@ -872,6 +930,7 @@ fn fallback_inner(
         header_rules: BTreeSet::new(),
         file_rules: BTreeSet::new(),
         redirects: vec![],
+        php: vec![],
         slash_rules: BTreeSet::new(),
     })
 }
@@ -1050,6 +1109,13 @@ pub(super) fn emit(
         numeric_table(&mut text, "upstreams.pool", pool)?;
     }
     for plan in plans {
+        for (index, entry) in plan.php.iter().enumerate() {
+            text.push_str(&format!("\n[[upstreams]]\nname = \"php_{}_{index}\"\nprotocol = \"fastcgi\"\n[upstreams.endpoint]\n",plan.scope));
+            emit_endpoint(&mut text, &entry.endpoint)?;
+            numeric_table(&mut text, "upstreams.pool", &closed_pool())?;
+        }
+    }
+    for plan in plans {
         let names = plan
             .names
             .iter()
@@ -1125,8 +1191,61 @@ pub(super) fn emit(
             )?;
             text.push_str(&redirects::emit_handler(redirect)?);
         }
+        for (index, entry) in plan.php.iter().enumerate() {
+            text.push_str(&format!("[[sites.routes]]\nexact = {}\n", q(&entry.path)?));
+            emit_headers(
+                &mut text,
+                &entry.response_headers,
+                !entry.header_rules.is_empty(),
+            )?;
+            emit_access(&mut text, &entry.access, !entry.access_rules.is_empty())?;
+            text.push_str(&php::emit_handler(
+                entry,
+                &format!("php_{}_{index}", plan.scope),
+            )?);
+        }
     }
     Ok(text)
+}
+
+fn emit_endpoint(text: &mut String, endpoint: &Endpoint) -> io::Result<()> {
+    let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
+    match endpoint {
+        Endpoint::Tcp { address } => text.push_str(&format!(
+            "transport = \"tcp\"\naddress = {}\n",
+            q(&address.to_string())?
+        )),
+        Endpoint::Unix { path } => text.push_str(&format!(
+            "transport = \"unix\"\npath = {}\n",
+            q(path
+                .to_str()
+                .ok_or_else(|| io::Error::other("socket path must be UTF-8"))?)?
+        )),
+    }
+    Ok(())
+}
+
+fn emit_access(text: &mut String, access: &config::Access, declared: bool) -> io::Result<()> {
+    if !declared && access.allow.is_none() && access.deny.is_empty() {
+        return Ok(());
+    }
+    let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
+    text.push_str("[sites.routes.access]\n");
+    for (key, nets) in [
+        ("allow", access.allow.as_ref()),
+        ("deny", Some(&access.deny)),
+    ] {
+        if let Some(nets) = nets {
+            text.push_str(&format!(
+                "{key} = [{}]\n",
+                nets.iter()
+                    .map(|net| q(&net.to_string()))
+                    .collect::<io::Result<Vec<_>>>()?
+                    .join(", ")
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn emit_headers(

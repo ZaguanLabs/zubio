@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod php;
+
+use super::real_fpm::{RealFpm, json_response};
 use super::{
     Result, apache, common, deployment, file_deployment, inspect, nginx, nginx_locations,
-    redirect_source, scopes, static_source,
+    php_deployment, php_source, redirect_source, scopes, static_source,
 };
 use std::{
     fs,
@@ -449,6 +452,19 @@ fn source_command(
                 source_command.arg("-C").arg(format!(
                     "LoadModule {module} {}",
                     modules.join(file).display()
+                ));
+            }
+            if source_text
+                .lines()
+                .any(|line| line.starts_with("ProxyPassMatch ") && line.contains("fcgi://"))
+            {
+                source_command.arg("-C").arg(format!(
+                    "LoadModule proxy_fcgi_module {}",
+                    modules.join("mod_proxy_fcgi.so").display()
+                ));
+                source_command.arg("-C").arg(format!(
+                    "LoadModule env_module {}",
+                    modules.join("mod_env.so").display()
                 ));
             }
             if source_text

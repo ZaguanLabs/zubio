@@ -137,6 +137,8 @@ impl Generation {
                         upstream,
                         script,
                         script_name,
+                        document_root,
+                        request_buffering,
                         path_info,
                         authorization,
                     } => {
@@ -147,7 +149,14 @@ impl Generation {
                         pools.insert((site_index, route_index), proxy::Pool::new(upstream));
                         fpm.insert(
                             (site_index, route_index),
-                            fpm::Mapping::prepare(script, script_name, *path_info, *authorization)?,
+                            fpm::Mapping::prepare(
+                                script,
+                                script_name,
+                                document_root.as_deref(),
+                                *path_info,
+                                *authorization,
+                                *request_buffering,
+                            )?,
                         );
                         if spool_root.is_none() {
                             let root = crate::source::ReadRoot::new(&config.runtime().directory)?;
@@ -417,7 +426,14 @@ impl Drop for RequestLease {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SocketIdentity {
+    peer: std::net::SocketAddr,
+    local: std::net::SocketAddr,
+}
+
 struct RequestContext {
+    endpoints: SocketIdentity,
     response_headers_applied: bool,
     generation: Arc<Generation>,
     site: usize,
@@ -441,14 +457,15 @@ impl RequestContext {
     }
     fn begin(
         state: &Arc<State>,
-        identity: (IpAddr, Option<&str>),
+        identity: (SocketIdentity, Option<&str>),
         method: Method,
         uri: Uri,
         version: Version,
         headers: HeaderMap,
         response_policy: &mut Option<response_headers::Selection>,
     ) -> Result<Self, StatusCode> {
-        let (peer, sni) = identity;
+        let (endpoints, sni) = identity;
+        let peer = endpoints.peer.ip();
         let limits = &state.limits;
         if state.stop.is_cancelled() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -597,6 +614,7 @@ impl RequestContext {
             started: std::time::Instant::now(),
         };
         let mut context = Self {
+            endpoints,
             response_headers_applied: false,
             fallback_authority,
             generation,
@@ -949,6 +967,8 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
                     }
                 };
                 let peer = match remote.ip() { IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4), ip => ip };
+                let local = match socket.local_addr() { Ok(local) => local, Err(_) => {state.stats.rejected.fetch_add(1, Ordering::Relaxed); continue;} };
+                let endpoints = SocketIdentity {peer: std::net::SocketAddr::new(peer,remote.port()),local};
                 let permit = state.connections.clone().try_acquire_owned();
                 let buffer = state.buffer(state.limits.header_bytes.saturating_mul(2).saturating_add(state.limits.stream_buffer_bytes.saturating_mul(2)));
                 let lease = match (permit, buffer) {
@@ -971,11 +991,11 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
                         tls.get_mut().1.set_buffer_limit(Some(state.limits.stream_buffer_bytes as usize));
                         let Some(sni) = tls.get_ref().1.server_name().map(str::to_owned) else { return; };
                         if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
-                            supervise(h2::serve(tls, state.clone(), peer, sni, generation.clone()), &state, &generation).await;
-                        } else { supervise(h1::serve(tls, state.clone(), peer, Some(sni), generation.clone(), h1_config), &state, &generation).await; }
+                            supervise(h2::serve(tls, state.clone(), endpoints, sni, generation.clone()), &state, &generation).await;
+                        } else { supervise(h1::serve(tls, state.clone(), endpoints, Some(sni), generation.clone(), h1_config), &state, &generation).await; }
                     } else {
                         let generation = state.generation();
-                        supervise(h1::serve(socket, state.clone(), peer, None, generation.clone(), h1_config), &state, &generation).await;
+                        supervise(h1::serve(socket, state.clone(), endpoints, None, generation.clone(), h1_config), &state, &generation).await;
                     }
                 });
             }

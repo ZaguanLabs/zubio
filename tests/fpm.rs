@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 mod common;
+#[path = "common/real_fpm.rs"]
+mod real_fpm;
+use real_fpm::{RealFpm, json_response};
 
 use std::{
     collections::BTreeMap,
@@ -410,186 +413,6 @@ impl Drop for Server {
     }
 }
 
-struct RealFpm {
-    child: Child,
-    endpoint: String,
-    stopped: bool,
-}
-impl RealFpm {
-    fn start(scratch: &common::Scratch, unix: bool) -> Result<Self> {
-        use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
-        if rustix::process::geteuid().is_root() {
-            return Err("real FPM qualification must run unprivileged".into());
-        }
-        let binary = std::env::var_os("ZUBIO_TEST_FPM")
-            .ok_or("set ZUBIO_TEST_FPM to an inspected PHP-FPM executable")?;
-        let binary = PathBuf::from(binary).canonicalize()?;
-        let launch = common::process_lock();
-        let mut reserved = None;
-        let (listen, endpoint) = if unix {
-            let path = scratch.path().join("real-fpm.sock");
-            (
-                path.to_string_lossy().into_owned(),
-                format!("transport = \"unix\"\npath = {path:?}"),
-            )
-        } else {
-            let listener = common::reserve_listener("127.0.0.1:0", &launch)?;
-            let address = listener.local_addr()?.to_string();
-            reserved = Some(listener);
-            (
-                address.clone(),
-                format!("transport = \"tcp\"\naddress = {address:?}"),
-            )
-        };
-        for name in ["sessions", "uploads"] {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(scratch.path().join(name))?;
-        }
-        let config = scratch.write(
-            "fpm.conf",
-            &format!(
-                r#"[global]
-daemonize = no
-error_log = {log}
-pid = {pid}
-process_control_timeout = 1s
-[fixture]
-listen = {listen}
-listen.mode = 0600
-listen.allowed_clients = 127.0.0.1
-pm = static
-pm.max_children = 1
-pm.max_requests = 30
-request_terminate_timeout = 5s
-clear_env = yes
-catch_workers_output = yes
-security.limit_extensions = .php
-php_admin_flag[display_errors] = off
-php_admin_flag[log_errors] = on
-php_admin_value[error_log] = {php_log}
-php_admin_value[cgi.fix_path_info] = 0
-php_admin_value[session.save_path] = {sessions}
-php_admin_value[upload_tmp_dir] = {uploads}
-php_admin_value[upload_max_filesize] = 2M
-php_admin_value[post_max_size] = 2M
-"#,
-                log = scratch.path().join("fpm.log").display(),
-                pid = scratch.path().join("fpm.pid").display(),
-                php_log = scratch.path().join("php.log").display(),
-                sessions = scratch.path().join("sessions").display(),
-                uploads = scratch.path().join("uploads").display()
-            ),
-        )?;
-        let mut command = Command::new(binary);
-        command.arg("-n");
-        if let Some(extension) = std::env::var_os("ZUBIO_TEST_PHP_SESSION") {
-            let extension = PathBuf::from(extension).canonicalize()?;
-            command
-                .arg("-d")
-                .arg(format!("extension={}", extension.display()));
-        }
-        command
-            .arg("-F")
-            .arg("-y")
-            .arg(config)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
-        drop(reserved);
-        let mut process = Self {
-            child: command.spawn()?,
-            endpoint,
-            stopped: false,
-        };
-        drop(launch);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(status) = process.child.try_wait()? {
-                process.stopped = true;
-                return Err(format!("isolated FPM startup failed {status}; private fixture log retained until cleanup").into());
-            }
-            let ready = if unix {
-                std::os::unix::net::UnixStream::connect(scratch.path().join("real-fpm.sock"))
-                    .is_ok()
-            } else {
-                std::net::TcpStream::connect_timeout(&listen.parse()?, Duration::from_millis(50))
-                    .is_ok()
-            };
-            if ready {
-                break;
-            }
-            if Instant::now() > deadline {
-                return Err("isolated FPM startup timed out".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        Ok(process)
-    }
-    fn stop(&mut self) -> Result {
-        if self.stopped {
-            return Ok(());
-        }
-        if self.child.try_wait()?.is_some() {
-            self.stopped = true;
-            return Ok(());
-        }
-        let pid = rustix::process::Pid::from_child(&self.child);
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if self.child.try_wait()?.is_some() {
-                self.stopped = true;
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                self.child.wait()?;
-                self.stopped = true;
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-}
-impl Drop for RealFpm {
-    fn drop(&mut self) {
-        let _ = self.stop();
-    }
-}
-
-fn json_response(response: &str) -> Result<serde_json::Value> {
-    let (head, mut body) = response
-        .split_once("\r\n\r\n")
-        .ok_or("missing response headers")?;
-    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
-    if !head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked\r\n")
-        && !head
-            .to_ascii_lowercase()
-            .ends_with("transfer-encoding: chunked")
-    {
-        return Ok(serde_json::from_str(body)?);
-    }
-    let mut decoded = Vec::new();
-    loop {
-        let (size, remaining) = body.split_once("\r\n").ok_or("missing chunk length")?;
-        let size = usize::from_str_radix(size, 16)?;
-        if size == 0 {
-            assert_eq!(remaining, "\r\n");
-            break;
-        }
-        let bytes = remaining.as_bytes().get(..size).ok_or("short chunk")?;
-        decoded.extend_from_slice(bytes);
-        body = remaining
-            .get(size..)
-            .and_then(|s| s.strip_prefix("\r\n"))
-            .ok_or("missing chunk terminator")?;
-    }
-    Ok(serde_json::from_slice(&decoded)?)
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires inspected unprivileged PHP-FPM and session support; see docs/ADR_FASTCGI.md"]
 async fn real_php_fpm_forms_uploads_sessions_redirects_and_failures() -> Result {
@@ -695,7 +518,16 @@ async fn tcp_and_unix_dispatch_only_approved_scripts_with_trusted_parameters() -
     for unix in [false, true] {
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch, Mode::Echo)?;
-        let server = Server::start(&scratch, &backend, "", "path_info = true", false)?;
+        let server = Server::start(
+            &scratch,
+            &backend,
+            "",
+            &format!(
+                "path_info = true\ndocument_root = {:?}",
+                scratch.path().join("public")
+            ),
+            false,
+        )?;
         let text = std::fs::read_to_string(&server.config)?.replacen("names = [\"php.test\"]", "names = [\"php.test\"]\nresponse_headers = [{name='X-FPM-Policy',operation='set',value='fixed'}]", 1);
         std::fs::write(&server.config, text)?;
         assert_eq!(
@@ -731,6 +563,16 @@ async fn tcp_and_unix_dispatch_only_approved_scripts_with_trusted_parameters() -
                         .as_bytes()
                 );
                 assert_eq!(record.params["SCRIPT_NAME"], b"/index.php");
+                assert_eq!(
+                    record.params["DOCUMENT_ROOT"],
+                    scratch.path().join("public").to_string_lossy().as_bytes()
+                );
+                assert_eq!(record.params["DOCUMENT_URI"], b"/index.php/more");
+                assert_eq!(
+                    record.params["SERVER_ADDR"],
+                    server.address.ip().to_string().as_bytes()
+                );
+                assert!(std::str::from_utf8(&record.params["REMOTE_PORT"])?.parse::<u16>()? > 0);
                 assert_eq!(record.params["PATH_INFO"], b"/more");
                 assert_eq!(
                     record.params["REQUEST_URI"],
@@ -761,6 +603,66 @@ async fn tcp_and_unix_dispatch_only_approved_scripts_with_trusted_parameters() -
         }
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 2);
         server.released().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_known_uploads_share_spool_admission_before_contacting_fpm() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch, Mode::Echo)?;
+        let server = Server::start(
+            &scratch,
+            &backend,
+            "spool_uploads = 1",
+            "request_buffering = true",
+            false,
+        )?;
+        let mut client = tokio::net::TcpStream::connect(server.address).await?;
+        client.write_all(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nConnection: close\r\n\r\na").await?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let status = zubio::server::control(&server.config, false)?;
+            if status["spool_uploads_active"] == 1 {
+                assert_eq!(status["upstream_connections"], 0);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "known upload did not enter the bounded spool"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
+        let full=server.raw(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc").await?;
+        assert!(full.starts_with("HTTP/1.1 503 "), "{full}");
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
+        client.write_all(b"bc").await?;
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(3), client.read_to_string(&mut response))
+            .await??;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        assert!(response.contains("abc"));
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            backend.records.lock().unwrap_or_else(|p| p.into_inner())[0].body,
+            b"abc"
+        );
+        server.released().await?;
+        let mut cancelled = tokio::net::TcpStream::connect(server.address).await?;
+        cancelled.write_all(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nConnection: close\r\n\r\na").await?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["spool_uploads_active"] != 1 {
+            assert!(
+                Instant::now() < deadline,
+                "cancelled upload did not reserve spool admission"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(cancelled);
+        server.released().await?;
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
     }
     Ok(())
 }
@@ -1009,11 +911,10 @@ async fn tls_http2_unknown_upload_uses_the_same_fpm_and_spool_policy() -> Result
         .with_root_certificates(roots)
         .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];
+        let tcp = tokio::net::TcpStream::connect(server.address).await?;
+        let client_port = tcp.local_addr()?.port();
         let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
-            .connect(
-                ServerName::try_from("php.test")?,
-                tokio::net::TcpStream::connect(server.address).await?,
-            )
+            .connect(ServerName::try_from("php.test")?, tcp)
             .await?;
         let (mut client, connection) = h2::client::handshake(socket).await?;
         let task = tokio::spawn(connection);
@@ -1042,6 +943,15 @@ async fn tls_http2_unknown_upload_uses_the_same_fpm_and_spool_policy() -> Result
             assert_eq!(records[0].params["HTTPS"], b"on");
             assert_eq!(records[0].params["HTTP_X_FORWARDED_PROTO"], b"https");
             assert_eq!(records[0].params["SERVER_PORT"], b"443");
+            assert_eq!(
+                records[0].params["REMOTE_PORT"],
+                client_port.to_string().as_bytes()
+            );
+            assert_eq!(
+                records[0].params["SERVER_ADDR"],
+                server.address.ip().to_string().as_bytes()
+            );
+            assert_eq!(records[0].params["DOCUMENT_URI"], b"/index.php");
             assert_eq!(records[0].params["CONTENT_LENGTH"], b"10");
             assert_eq!(records[0].params["HTTP_AUTHORIZATION"], b"Bearer explicit");
         }

@@ -6,8 +6,8 @@ WebSockets. `run`, private
 `status`, `reload` and local `doctor` diagnostics are available. Fixed-script FastCGI/PHP-FPM over both
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
-initial snapshot-bound conversion of static files, literal redirects and fixed-root
-HTTP proxies is available for both
+initial snapshot-bound conversion of static files, literal redirects, approved PHP
+entries and fixed-root HTTP proxies is available for both
 source formats, including the literal address/response-header subsets, plus
 explicit whole-site Apache fallback. The remaining conversion/application corpus
 stays open.
@@ -182,6 +182,10 @@ global limit errors can point to the document start.
   matches; with `path_info = true`, a slash-delimited suffix can become PATH_INFO.
   An unrelated URL never selects another script. The ordinary path/source and
   site/route guards still apply. No extension discovery or script-source fallback.
+  Optional `document_root` selects a normal absolute no-follow directory for CGI
+  metadata; it defaults to the script parent and does not choose the script.
+  `request_buffering` defaults false. True counts/spools even known lengths before
+  contacting FPM, using the same finite storage/lifetime/concurrency limits.
 
 Site and route tables can each contain an `access` table with optional `allow`
 and default-empty `deny` CIDR arrays (at most 256 entries each). Deny matches
@@ -233,9 +237,9 @@ a separate M0/M6 gate.
 | body_bytes | 16777216 | bytes, u64 |
 | stream_buffer_bytes | 65536 | bytes |
 | buffered_bytes | 67108864 | aggregate bytes, u64 |
-| spool_file_bytes | 16777216 | per unknown-length upload, further capped by body_bytes |
+| spool_file_bytes | 16777216 | per spooled upload, further capped by body_bytes |
 | spool_bytes | 536870912 | aggregate reserved disk bytes, u64 |
-| spool_uploads | 32 | concurrent unknown-length spool files |
+| spool_uploads | 32 | concurrent spool files, including explicitly buffered known lengths |
 | spool_timeout_seconds | 60 | absolute spool lifetime through collection/replay |
 | handshake_timeout_seconds | 10 | seconds |
 | header_timeout_seconds | 10 | seconds |
@@ -525,7 +529,9 @@ deadlocks. Meaningful physical I/O keeps the first-header wait alive while input
 is being sent; an absolute header deadline starts after input finishes. After
 headers, response reads must progress independently of upload traffic.
 
-Known-length input streams with exact byte counting. Unknown-length HTTP1/H2
+Known-length input streams with exact byte counting by default. With handler
+`request_buffering = true`, it uses the same spool before contacting FPM.
+Unknown-length HTTP1/H2
 input is collected first into an anonymous 0600 O_TMPFILE beneath a pinned private
 runtime-directory descriptor; only then is its measured CONTENT_LENGTH sent.
 The filesystem must support O_TMPFILE: `run` probes it when preparing an FPM
@@ -540,7 +546,11 @@ status exposes spool_reserved_bytes and spool_uploads_active.
 
 CGI parameters use the fixed script, explicit SCRIPT_NAME/PATH_INFO, canonical
 request path plus original query, actual method/protocol/TLS, configured public
-host/port and observed REMOTE_ADDR. Header identity sanitization is shared with
+host/port and observed REMOTE_ADDR. DOCUMENT_ROOT uses the explicit handler value
+or script parent;
+DOCUMENT_URI is the normalized route path, and REMOTE_PORT/SERVER_ADDR come from
+the accepted frontend socket for both protocols. Client headers cannot supply
+these fields. Header identity sanitization is shared with
 HTTP proxying. HTTP_PROXY is never emitted. Distinct header names collapsing into
 the same uppercase/underscore environment name fail before 100-continue; repeated
 Cookie fields join with `; `, other eligible repeats with `, `. Ambiguous singular

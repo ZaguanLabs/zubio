@@ -34,8 +34,10 @@ use crate::{
 pub(super) struct Mapping {
     script: PathBuf,
     script_name: String,
+    document_root: PathBuf,
     path_info: bool,
     authorization: bool,
+    request_buffering: bool,
     root: Arc<ReadRoot>,
     filename: PathBuf,
 }
@@ -43,8 +45,10 @@ impl Mapping {
     pub fn prepare(
         script: &Path,
         script_name: &str,
+        document_root: Option<&Path>,
         path_info: bool,
         authorization: bool,
+        request_buffering: bool,
     ) -> io::Result<Self> {
         let parent = script
             .parent()
@@ -54,14 +58,18 @@ impl Mapping {
             .ok_or_else(|| super::failure("script has no filename"))?
             .into();
         let root = Arc::new(ReadRoot::new(parent)?);
+        let document_root = document_root.unwrap_or(parent);
+        let _ = ReadRoot::new(document_root)?;
         if !root.open(&filename)?.metadata()?.is_file() {
             return Err(super::failure("script is not a regular file"));
         }
         Ok(Self {
             script: script.into(),
             script_name: script_name.into(),
+            document_root: document_root.into(),
             path_info,
             authorization,
+            request_buffering,
             root,
             filename,
         })
@@ -270,7 +278,11 @@ pub(super) async fn respond(
     .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::NOT_FOUND)?;
-    let (length, input) = if let Some(length) = upload.size_hint().exact() {
+    let (length, input) = if let Some(length) = upload
+        .size_hint()
+        .exact()
+        .filter(|_| !mapping.request_buffering)
+    {
         (length, Input::Live(upload))
     } else {
         let spool = spool::Spool::collect(context, upload).await?;

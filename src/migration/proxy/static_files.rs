@@ -13,6 +13,7 @@ use std::{
 pub(super) struct Plan {
     pub policy_levels: Vec<Option<usize>>,
     pub root: PathBuf,
+    pub source_root: PathBuf,
     pub index: Vec<String>,
     pub mime_types: BTreeMap<String, String>,
     pub representation: StaticRepresentation,
@@ -490,6 +491,7 @@ pub(super) fn plan(
         Plan {
             policy_levels,
             root: deployment.root,
+            source_root: source_root.into(),
             index,
             mime_types,
             representation,

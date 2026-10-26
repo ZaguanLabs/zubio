@@ -7,6 +7,17 @@ setcookie('fixture_one', '1', ['path' => '/', 'httponly' => true]);
 setcookie('fixture_two', '2', ['path' => '/', 'secure' => true]);
 
 $case = $_GET['case'] ?? 'inspect';
+if ($case === 'metadata') {
+    $metadata = [];
+    foreach (['DOCUMENT_ROOT', 'DOCUMENT_URI', 'SCRIPT_FILENAME', 'SCRIPT_NAME',
+              'REQUEST_URI', 'REMOTE_ADDR', 'REMOTE_PORT', 'SERVER_ADDR',
+              'SERVER_PORT', 'SERVER_NAME', 'SERVER_PROTOCOL', 'HTTPS',
+              'HTTP_HOST', 'HTTP_PROXY', 'HTTP_AUTHORIZATION'] as $name) {
+        $metadata[$name] = $_SERVER[$name] ?? null;
+    }
+    echo json_encode($metadata, JSON_THROW_ON_ERROR);
+    exit;
+}
 if ($case === 'redirect') {
     header('Location: /index.php?case=inspect', true, 303);
     exit;
@@ -21,6 +32,8 @@ if ($case === 'upload') {
     $file = $_FILES['document'] ?? null;
     echo json_encode([
         'error' => $file['error'] ?? null,
+        'content_length' => $_SERVER['CONTENT_LENGTH'] ?? null,
+        'content_type' => $_SERVER['CONTENT_TYPE'] ?? null,
         'size' => $file['size'] ?? null,
         'uploaded' => $file !== null && is_uploaded_file($file['tmp_name']),
         'sha256' => $file !== null && $file['error'] === UPLOAD_ERR_OK
