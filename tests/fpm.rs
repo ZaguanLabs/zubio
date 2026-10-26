@@ -354,7 +354,11 @@ root = {root:?}
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = server.child.try_wait()? {
-                return Err(format!("FPM fixture startup failed {status}").into());
+                return Err(format!(
+                    "FPM fixture startup failed {status}: {}",
+                    std::fs::read_to_string(&server.log)?
+                )
+                .into());
             }
             if zubio::server::control(&server.config, false).is_ok() {
                 break;

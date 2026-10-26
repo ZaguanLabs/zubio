@@ -12,11 +12,15 @@ The initial subset is in [CONVERSION.md](CONVERSION.md). It deliberately require
 explicit source HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
 policies. Adding a second route, unknown auth/module/header/filesystem behavior,
 URI replacement or ambiguous context cannot retain a previously successful
-native export. Static/PHP/access/header conversion, `.htaccess` and fallback
-generation remain unimplemented, rather than being approximated by this model.
+native export. Static/PHP/access/header conversion and native `.htaccess` analysis
+remain unimplemented. Explicit whole-site Apache fallback retains source
+application policy without calling it translated; its contract and trust boundary
+are in [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback).
 
 Target `zubio_strict_v1` retains Zubio's documented frontend guards, limits,
-forwarded identity and generic responses. Those are visible policy differences,
+forwarded identity and generic responses. Explicit Apache fallback delegates
+application namespace policy while preserving validated authority; ordinary native
+routes retain their guards. Those are visible policy differences,
 not evidence that source security restrictions are equivalent or disposable.
 The explicit deployment contract chooses this policy and staging exposure. All
 reports still say `deployable: false`; compatibility of a candidate never clears
@@ -103,3 +107,30 @@ may not need it. No network/package fetching occurs in Cargo tests. The default
 suite explicitly ignores this external-runtime gate; remote CI evidence is still
 required. Real site/failure/load/TLS/renewal/module and application comparisons
 remain separate from this finite proxy subset corpus.
+
+## Explicit fallback evidence
+
+Also review Apache 2.4.69 `modules/metadata/mod_remoteip.c` for the distinction
+between trusted/internal proxy boundaries, header-derived identity and PROXY
+protocol. Zubio does not implement or copy that code. It supplies a single fresh
+X-Forwarded-For from the observed socket peer and requires separate backend trust
+qualification; custom source identity headers/PROXY protocol are not guessed.
+
+The additional `real_apache_fallback` test runs the reviewed Apache 2.4.68 binary
+with explicit authn/authz/basic/file/host, headers and remoteip modules from the
+same verified package extraction. All state, generated test credentials and
+application files are disposable/private. Source policy bytes remain unchanged.
+A client bound to 127.0.0.2 compares direct Apache against Zubio→Apache while
+supplying a spoofed 127.0.0.3 identity. Apache's loopback proxy trust restores the
+actual client for allow/deny rules. Basic challenges and valid fixture credentials,
+protected config.php denial, allowed dot/config/key/backup filenames, retained
+headers, missing-path status and response bytes match across ten cases. This is a
+TCP Apache listener test; independent synthetic upstream tests cover TCP/Unix,
+plain HTTP and verified TLS/HTTP2 authority/metadata parity. It does not establish
+Apache Unix-listener support, real application policy or Nextcloud qualification.
+
+Run it with the reviewed Apache executable/module variables above:
+
+```console
+cargo test --test migration real_apache_fallback --locked --offline -- --ignored
+```

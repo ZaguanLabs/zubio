@@ -452,3 +452,60 @@ Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready
 MVP.
+
+## Checkpoint 13 — explicit whole-site Apache fallback
+
+- Add native `apache_fallback` as an exclusive whole-site `/` handler, using the
+  existing bounded TCP/Unix HTTP proxy pools and streaming path. Require backend
+  authority to match public_origin and all listeners to match its scheme.
+  Keep direct endpoint/control loop rejection and Unix preflight. Preserve only
+  validated, site-owned request authority/aliases and matching effective public
+  ports; HTTP2 SNI ownership still applies. Trusted forwarding metadata comes
+  from the real socket peer and actual TLS state, after spoof/underscore scrubbing.
+- Delegate dotfile/config/key/backup namespace decisions only for explicit
+  fallback. General path/framing/admission/access guards remain; ordinary native
+  routes retain their protected-path guard. Apache continues to enforce its
+  original application policy. This is never a native-404/error fallback and
+  introduces no native application file access.
+- Extend the snapshot-bound deployment contract with explicit fallback endpoint,
+  authority/HTTPS/client-IP/application policies, optional native limits and
+  typed pool policy. Default fallback reuse is off; an explicit pool table uses
+  native defaults and needs deliberate review. All output still passes native
+  validation/preflight. Unknown nginx policy cannot be called retained by Apache.
+- Keep original unsupported/conditional application findings visible and record
+  `retained_scopes`/per-site `retained_rule_ids` separately from generated site
+  pointers. Shared unknown policy still blocks affected native scopes. Missing
+  includes, ambiguous identities, critical frontend conditions/macros, unhandled
+  SSL and unsupported RemoteIP/PROXY protocol policy remain blockers. Contract
+  declarations do not prove backend trust, isolation or source validity.
+- Cover schema/contract rejection, scope isolation, typed limits/pools/Unix
+  preflight, raw target/alias/default-port preservation, spoof rejection and
+  pre-admission failures. TLS/HTTP2 PUT fixtures use both backend transports and
+  verify actual HTTPS/client identity. The isolated reviewed Apache test compares
+  ten direct/candidate file, Basic-auth, IP-allow/deny, protected-file, header and
+  404 cases with disposable data and unchanged source bytes. No actual Nextcloud
+  or production application is qualified by these fixtures.
+- Reserve the stopped TCP fixture port during refusal/restart testing and expose
+  child startup/connection diagnostics. Earlier parallel runs had intermittent
+  child startup/connect failures; their exact cause remains unconfirmed. Two
+  final full runs pass all **135 tests**, with no ignored tests when all reviewed
+  runtime variables are supplied. Twenty additional fallback-only and ten paired
+  real-source runs pass. Keep startup reliability as an open release qualification
+  item; no retry or ignored-test workaround was added to the product or suite.
+
+Default discovery includes **132 tests plus three explicitly ignored external
+runtime tests**. Formatting, ownership safety/negative control (ten roots), strict
+Clippy, offline release build and dependency/advisory/source/license checks pass
+locally. The graph/features remain unchanged at 170 packages; RustSec revision is
+`21d909e4c8bd4e14c7aea58bf980c881a0053ab1` with 1352 advisories. Remote CI remains
+unverified. Contract and qualification details are in [CONVERSION.md](CONVERSION.md),
+[ADR_CONVERSION.md](ADR_CONVERSION.md) and [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md).
+
+This implements generic fallback, not M3/M5 completion. Real Nextcloud backend/
+trust/runtime mapping and disposable dynamic/DAV/mutation comparisons, CoreX
+persistence and three-way measurements, remaining native conversion and M0/M6
+inventory/budget/renewal/release/cutover gates remain open. Listener accept-error
+resilience also needs dedicated qualification: the current accept task ends on
+any accept error, so transient/reset/resource errors need a separately tested
+handling policy before release. No production workload/configuration/service was
+changed; no upstream implementation, comment, sample or test was copied.

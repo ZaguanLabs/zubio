@@ -73,6 +73,224 @@ fn compile(
     Ok(migration::compile(source, profile.as_bytes()))
 }
 
+fn fallback_deployment(report: &Report, runtime: &Path, scope: usize, endpoint: &str) -> String {
+    let profile = deployment(report, runtime, &[(scope, "http://public.test")])
+        .replace("mode = 'native'", "mode = 'apache_fallback'");
+    format!(
+        "{profile}[sites.fallback]\nauthority_policy = 'validated_request'\nhttps_policy = 'trusted_forwarded'\nclient_ip_policy = 'trusted_forwarded'\napplication_policy = 'retained_apache'\n[sites.fallback.endpoint]\n{endpoint}\n"
+    )
+}
+
+#[test]
+fn explicit_fallback_retains_application_rules_without_claiming_translation() -> Result {
+    let scratch = common::Scratch::new()?;
+    let text = apache(
+        "DocumentRoot /retained/application\n<Directory /retained/application>\nAllowOverride All\nRequire valid-user\n</Directory>\nRewriteRule ^ /index.php [L]\nHeader always set X-Fixture retained\nRemoteIPHeader X-Forwarded-For\nRemoteIPInternalProxy 127.0.0.1",
+    );
+    assert!(
+        !compile(&scratch, SourceKind::Apache, &text)?
+            .report
+            .candidate_ready
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let scope = scopes(&source)[0];
+    let profile = fallback_deployment(
+        &source,
+        scratch.path(),
+        scope,
+        "transport='tcp'\naddress='127.0.0.1:28080'",
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(
+        compiled.report.compatible && compiled.report.candidate_ready,
+        "{compiled:?}"
+    );
+    assert!(!compiled.report.deployable);
+    let candidate = compiled.candidate().ok_or("missing fallback")?;
+    assert!(candidate.contains("kind = \"apache_fallback\""));
+    assert!(candidate.contains("authority = \"public.test\""));
+    assert!(!candidate.contains("request_target"));
+    assert!(!candidate.contains("/retained/application"));
+    let source_rule = compiled
+        .report
+        .source
+        .rules
+        .iter()
+        .find(|r| r.directive == "Require")
+        .ok_or("missing auth")?;
+    let evaluated = compiled
+        .report
+        .rules
+        .iter()
+        .find(|r| r.rule == source_rule.id)
+        .ok_or("missing mapping")?;
+    assert_eq!(evaluated.disposition, discovery::Disposition::Blocking);
+    assert_eq!(evaluated.retained_scopes, [scope]);
+    assert!(evaluated.generated.is_empty());
+    assert!(
+        compiled.report.sites[0]
+            .retained_rule_ids
+            .contains(&source_rule.id)
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_application_policy_is_retained_only_for_selected_fallback_scopes() -> Result {
+    let scratch = common::Scratch::new()?;
+    let text = format!(
+        "Require valid-user\n{}<VirtualHost 127.0.0.1:18080>\nServerName other.test\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+        apache("")
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let ids = scopes(&source);
+    let profile = fallback_deployment(
+        &source,
+        scratch.path(),
+        ids[0],
+        "transport='tcp'\naddress='127.0.0.1:28080'",
+    ) + &format!(
+        "[[sites]]\nscope={}\nmode='native'\npublic_origin='http://other.test'\n",
+        ids[1]
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(
+        compiled.report.candidate_ready && !compiled.report.compatible,
+        "{compiled:?}"
+    );
+    assert_eq!(
+        compiled
+            .report
+            .sites
+            .iter()
+            .map(|s| s.candidate)
+            .collect::<Vec<_>>(),
+        [true, false]
+    );
+    let retained = compiled
+        .report
+        .rules
+        .iter()
+        .find(|r| r.rule == 1)
+        .ok_or("missing global auth")?;
+    assert_eq!(retained.affected_scopes, ids);
+    assert_eq!(retained.retained_scopes, [ids[0]]);
+    assert!(retained.generated.is_empty());
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.rule == Some(1) && i.scope == Some(ids[1]))
+    );
+    assert!(
+        !compiled
+            .candidate()
+            .ok_or("missing fallback")?
+            .contains("other.test")
+    );
+    Ok(())
+}
+
+#[test]
+fn fallback_cannot_waive_frontend_identity_tls_incomplete_source_or_contract() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, text) in [
+        (SourceKind::Apache, apache("RemoteIPHeader X-Custom-Client")),
+        (SourceKind::Apache, apache("RemoteIPProxyProtocol On")),
+        (SourceKind::Apache, apache("SSLVerifyClient require")),
+        (SourceKind::Apache, apache("Include missing.conf")),
+        (
+            SourceKind::Apache,
+            apache("<IfModule ssl_module>\nSSLEngine On\n</IfModule>"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("").replace("ServerName public.test", "ServerName ${PUBLIC_NAME}"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("").replace(
+                "Listen 127.0.0.1:18080",
+                "Listen 127.0.0.1:18080\nListen 18080",
+            ),
+        ),
+        (SourceKind::Nginx, nginx("")),
+    ] {
+        let source = inspect(&scratch, kind, &text)?;
+        let profile = fallback_deployment(
+            &source,
+            scratch.path(),
+            scopes(&source)[0],
+            "transport='tcp'\naddress='127.0.0.1:28080'",
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(
+            !compiled.report.candidate_ready && compiled.candidate().is_none(),
+            "unexpected accepted {text}: {compiled:?}"
+        );
+    }
+    let source = inspect(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
+    let profile = fallback_deployment(
+        &source,
+        scratch.path(),
+        scopes(&source)[0],
+        "transport='tcp'\naddress='127.0.0.1:28080'",
+    );
+    for bad in [
+        profile.replace("validated_request", "fixed"),
+        profile.replace("client_ip_policy = 'trusted_forwarded'\n", ""),
+        profile.replace("retained_apache", "ignore"),
+        profile.replace("127.0.0.1:28080", "8.8.8.8:80"),
+        profile.replace("127.0.0.1:28080", "127.0.0.1:19090"),
+        profile.replace("mode = 'apache_fallback'", "mode = 'native'"),
+    ] {
+        let source = inspect(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
+        let compiled = migration::compile(source, bad.as_bytes());
+        assert!(
+            !compiled.report.candidate_ready && compiled.candidate().is_none(),
+            "{compiled:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn fallback_limits_pool_and_unix_endpoint_remain_typed_and_preflighted() -> Result {
+    let scratch = common::Scratch::new()?;
+    let path = scratch.path().join("retained.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&path)?;
+    let source = inspect(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
+    let profile = fallback_deployment(
+        &source,
+        scratch.path(),
+        scopes(&source)[0],
+        &format!("transport='unix'\npath={path:?}"),
+    );
+    let profile = profile.replace("[[sites]]", "[limits]\nbody_bytes=33554432\n[[sites]]")
+        + "[sites.fallback.pool]\nreuse=true\nidle_connections=2\n";
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.report.compatible, "{compiled:?}");
+    let candidate = zubio::config::parse(
+        Path::new("candidate.toml"),
+        compiled.candidate().ok_or("missing candidate")?,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(candidate.limits().body_bytes, 33554432);
+    let upstream = candidate.upstreams().next().ok_or("no backend")?;
+    assert!(upstream.pool.reuse);
+    assert_eq!(upstream.pool.idle_connections, 2);
+    drop(_listener);
+    fs::remove_file(path)?;
+    let source = inspect(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
+    assert!(
+        !migration::compile(source, profile.as_bytes())
+            .report
+            .candidate_ready
+    );
+    Ok(())
+}
+
 #[test]
 fn both_proxy_subsets_emit_deterministic_preflighted_candidates_and_provenance() -> Result {
     for (kind, text, target) in [

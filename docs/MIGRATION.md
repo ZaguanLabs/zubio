@@ -2,8 +2,9 @@
 
 Discovery and an initial fixed-root HTTP proxy converter are implemented for
 Apache and nginx. A bounded read-only [manifest-based verifier](VERIFICATION.md)
-compares deterministic cases. Static/PHP/access/header conversion, fallback
-generation and the full application corpus remain required M5 work.
+compares deterministic cases. Explicit whole-site Apache fallback generation is
+available with a complete operator contract. Static/PHP/access/header conversion
+and the full application corpus remain required M5 work.
 Current `migrate --inspect` commands always exit 1 with `deployable: false`;
 a readable report with zero syntax diagnostics is not a migration approval.
 There is no `--ignore-unsupported` option. `--dry-run` requires an explicit

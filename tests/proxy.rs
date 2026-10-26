@@ -411,7 +411,7 @@ impl Server {
                     "-subj",
                     "/CN=public.test",
                     "-addext",
-                    "subjectAltName=DNS:public.test",
+                    "subjectAltName=DNS:public.test,DNS:alias.test",
                     "-addext",
                     "basicConstraints=critical,CA:FALSE",
                     "-keyout",
@@ -469,12 +469,13 @@ websocket = true
             ),
         )?;
         drop(reservation);
+        let startup_log = scratch.path().join("startup.stderr");
         let child = Command::new(env!("CARGO_BIN_EXE_zubio"))
             .arg("run")
             .arg("--config")
             .arg(&config)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(&startup_log)?)
             .spawn()?;
         let mut server = Self {
             child,
@@ -484,7 +485,11 @@ websocket = true
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some(status) = server.child.try_wait()? {
-                return Err(format!("proxy startup exited: {status}").into());
+                return Err(format!(
+                    "proxy startup exited: {status}: {}",
+                    std::fs::read_to_string(&startup_log)?
+                )
+                .into());
             }
             if zubio::server::control(&server.config, false).is_ok() {
                 return Ok(server);
@@ -506,6 +511,88 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn configure_fallback(server: &Server) -> Result {
+    let text = std::fs::read_to_string(&server.config)?
+        .replace("kind = \"proxy\"", "kind = \"apache_fallback\"")
+        .replace("application.internal", "public.test")
+        .replace(
+            "names = [\"public.test\"]",
+            "names = [\"public.test\", \"alias.test\"]",
+        )
+        .replace("websocket = true", "websocket = false");
+    std::fs::write(&server.config, text)?;
+    assert_eq!(
+        zubio::server::control(&server.config, true)?["reloaded"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn apache_fallback_preserves_authority_and_application_namespace_with_trusted_identity()
+-> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        configure_fallback(&server)?;
+        for target in [
+            "/dav/files/.gitignore",
+            "/dav/files/settings.conf",
+            "/dav/files/secrets.key",
+            "/dav/files/archive.bak",
+            "/reserved%5Bkey%5D//file?raw=%2F",
+        ] {
+            let request = format!(
+                "GET {target} HTTP/1.1\r\nHost: ALIAS.test:80\r\nX-Forwarded-For: 203.0.113.9\r\nX_Forwarded_For: 203.0.113.10\r\nX-Forwarded-Host: hostile.test\r\nX-Forwarded-Proto: https\r\nForwarded: for=203.0.113.11;host=hostile.test\r\nX-Remote-User: administrator\r\nConnection: close\r\n\r\n"
+            );
+            assert!(
+                server
+                    .raw(request.as_bytes())
+                    .await?
+                    .starts_with("HTTP/1.1 200")
+            );
+        }
+        let before = backend.accepted.load(Ordering::Relaxed);
+        for (target, host, status) in [
+            ("/ordinary", "public.test:81", 400),
+            ("/ordinary", "unowned.test", 404),
+            ("/%2e%2e/escape", "public.test", 400),
+            ("/bad%2Fstructural", "public.test", 400),
+        ] {
+            let response = server
+                .raw(
+                    format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await?;
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{response}"
+            );
+        }
+        let response = server.raw(b"GET /ws HTTP/1.1\r\nHost: public.test\r\nConnection: upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").await?;
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), before);
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 5);
+        assert_eq!(records[4].uri, "/reserved%5Bkey%5D//file?raw=%2F");
+        for record in records.iter() {
+            assert_eq!(record.headers["host"], "ALIAS.test:80");
+            assert_eq!(record.headers["x-forwarded-host"], "ALIAS.test:80");
+            assert_eq!(record.headers["x-forwarded-for"], "127.0.0.1");
+            assert_eq!(record.headers["x-forwarded-proto"], "http");
+            assert_eq!(
+                record.headers["forwarded"],
+                "for=127.0.0.1;proto=http;host=\"ALIAS.test:80\""
+            );
+            assert!(!record.headers.contains_key("x_forwarded_for"));
+            assert!(!record.headers.contains_key("x-remote-user"));
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -644,6 +731,19 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
         backend.halt().await;
+        // Keep the stopped TCP endpoint reserved without listening. Concurrent
+        // fixtures must not receive this port from the ephemeral allocator
+        // while this test expects refusal and then binds it for the restart.
+        let reservation = match toml::from_str::<zubio::config::Endpoint>(&backend.endpoint)? {
+            zubio::config::Endpoint::Tcp { address } => {
+                let socket =
+                    socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+                socket.set_reuse_address(true)?;
+                socket.bind(&address.into())?;
+                Some(socket)
+            }
+            zubio::config::Endpoint::Unix { .. } => None,
+        };
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             let status = zubio::server::control(&server.config, false)?;
@@ -672,6 +772,7 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
             status["pools"][0]["connect_attempts"], 2,
             "unix={unix}: {status}"
         );
+        drop(reservation);
         let replacement = Backend::restart(&backend.endpoint)?;
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         assert_eq!(replacement.accepted.load(Ordering::Relaxed), 1);
@@ -969,6 +1070,66 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].headers["x-forwarded-proto"], "https");
         assert_eq!(records[0].body, b"HTTP2 upload".as_slice());
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tls_http2_fallback_uses_validated_alias_and_observed_https() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
+        configure_fallback(&server)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+            scratch.path().join("tls.pem"),
+        )?)?)?;
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                ServerName::try_from("public.test")?,
+                tokio::net::TcpStream::connect(server.address).await?,
+            )
+            .await?;
+        let (mut client, connection) = h2::client::handshake(socket).await?;
+        let task = tokio::spawn(connection);
+        for (authority, expected) in [("ALIAS.test:443", 200), ("alias.test:80", 400)] {
+            let request = http::Request::builder()
+                .method("PUT")
+                .uri(format!(
+                    "https://{authority}/dav/files/.gitignore?fixture=1"
+                ))
+                .header("x-forwarded-proto", "http")
+                .header("x_forwarded_for", "203.0.113.9")
+                .body(())?;
+            let (response, mut upload) = client.send_request(request, false)?;
+            upload.send_data(Bytes::from_static(b"disposable fixture"), true)?;
+            let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+            assert_eq!(response.status(), expected);
+            let mut body = response.into_body();
+            while let Some(data) = body.data().await {
+                let data = data?;
+                body.flow_control().release_capacity(data.len())?;
+            }
+        }
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].uri, "/dav/files/.gitignore?fixture=1");
+        assert_eq!(records[0].headers["host"], "ALIAS.test:443");
+        assert_eq!(records[0].headers["x-forwarded-host"], "ALIAS.test:443");
+        assert_eq!(records[0].headers["x-forwarded-proto"], "https");
+        assert_eq!(records[0].headers["x-forwarded-for"], "127.0.0.1");
+        assert!(!records[0].headers.contains_key("x_forwarded_for"));
+        assert_eq!(records[0].body.as_ref(), b"disposable fixture");
         task.abort();
     }
     Ok(())

@@ -1,6 +1,7 @@
 # Nextcloud fallback qualification
 
-Status: environment evidence gathering; no qualified Nextcloud fallback yet.
+Status: explicit generic Apache fallback implemented; no qualified Nextcloud
+fallback yet.
 Keep Apache responsible for the whole application. Native Nextcloud PHP hosting
 remains outside this release's initial migration path.
 
@@ -79,15 +80,18 @@ credentials or user data. Keep the baseline and candidate environments equivalen
 - Disposable create/upload/download/move/delete and chunked/resumable flows,
   hash-verified bytes, cancellation, timeout, restart and reconnect cases.
 - DAV filenames containing leading dots or configuration/key/backup extensions.
-  The current generic frontend guard rejects such paths before Apache. Establish
-  the application's actual allowed namespace and security owner before changing
-  a guard; a successful ordinary GET cannot qualify file semantics.
+  The explicit whole-site fallback now delegates that namespace to Apache;
+  native routes retain their guards. Verify actual allowed/denied names and
+  application policy ownership; an ordinary GET cannot qualify file semantics.
 - Dynamic session/CSRF/CSP values require narrow, documented assertions that
   preserve authentication and security-header meaning. No blanket body/header
   ignore mode or replay of authenticated writes against production.
 
 The current verifier supports deterministic read-only GET/HEAD/OPTIONS cases;
 disposable mutations and dynamic application assertions are still required work.
-The current converter supports fixed HTTP root proxies and rejects fallback mode.
-Neither tool presently qualifies Nextcloud. Record failures and keep the site on
-Apache until all applicable [M3/M5/release gates](MVP_IMPLEMENTATION_PLAN.md) pass.
+The converter now supports the explicit Apache fallback contract in
+[CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback), including retained
+source-rule provenance. TCP/Unix/TLS metadata fixtures and an isolated real Apache
+file/auth/client-IP comparison pass; no actual Nextcloud instance has run through
+this path. Neither tool presently qualifies Nextcloud. Record failures and keep
+the site on Apache until all applicable [M3/M5/release gates](MVP_IMPLEMENTATION_PLAN.md) pass.

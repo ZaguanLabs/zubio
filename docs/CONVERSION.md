@@ -1,10 +1,11 @@
 # Initial native conversion
 
 `migrate --dry-run` compiles the documented fixed-root HTTP proxy subset of both
-source formats into staging configuration. It does not activate it or approve a
+source formats, or an explicitly selected whole-site Apache fallback, into staging
+configuration. It does not activate it or approve a
 production migration. Static/PHP/CIDR/header/redirect conversion, `.htaccess`
-analysis, explicit Apache fallback generation and the full real-site corpus are
-still required M5 work. Unknown behavior never becomes a fallback automatically.
+analysis and the full real-site corpus are still required M5 work. Unknown
+behavior never becomes a fallback automatically.
 
 ## Bind explicit deployment choices to the snapshot
 
@@ -42,13 +43,16 @@ and repeated selections fail; there is no unresolved-rule override.
 
 `zubio_strict_v1` explicitly chooses the documented Zubio frontend policy:
 unknown/default hosts, generic error responses and malformed/ambiguous request
-admission can differ from the source server. Normalized secret/dotfile guards,
-fixed trusted forwarding metadata/public origin, no request replay, finite
-runtime budgets and reviewed TLS policy stay mandatory. The contract explicitly
+admission can differ from the source server. Native routes retain normalized
+secret/dotfile guards and fixed trusted forwarding authority. Explicit Apache
+fallback delegates the application namespace and preserves validated request
+authority. Both retain target validation, trusted peer/scheme metadata, no request
+replay, finite runtime budgets and reviewed TLS policy. The contract explicitly
 selects target exposure/origin; it does not claim to reproduce every source bind
 or default-host behavior. Reports retain these intentional differences for
 application/security qualification. They cannot be used to ignore an unknown
-source auth, rewrite, include, path, TLS or header rule.
+source auth, rewrite, include, path, TLS or header rule. Explicit fallback records
+application rules as retained by Apache instead of claiming native equivalence.
 
 ```console
 zubio migrate apache --dry-run \
@@ -132,6 +136,78 @@ neither converts a socket path into an HTTP authority. Outgoing targets must fit
 the configured request-target limit after rendering. The ordinary manual-config
 default remains `normalized`.
 
+## Explicit whole-site Apache fallback
+
+Only Apache input currently supports `mode = "apache_fallback"`. Unknown nginx
+policy cannot be described as retained by Apache without a separate qualified
+mapping. Select the source site and supply the complete contract explicitly:
+
+```toml
+[[sites]]
+scope = 4
+mode = "apache_fallback"
+public_origin = "http://public.example.test"
+[sites.fallback]
+authority_policy = "validated_request"
+https_policy = "trusted_forwarded"
+client_ip_policy = "trusted_forwarded"
+application_policy = "retained_apache"
+[sites.fallback.endpoint]
+transport = "tcp"
+address = "127.0.0.1:28080"
+```
+
+These are schema examples, never actual deployment endpoints or trust evidence.
+The endpoint can instead be a typed private Unix endpoint. TCP must be numeric
+and private; existing direct-listener/control-socket loop checks and Unix file
+preflight apply. Aliases, interface addresses, intermediary proxies and external
+routing can create indirect loops; qualification must exclude those too.
+
+An unconditional top-level literal VirtualHost, its literal public names, one
+resolved Listen cohort and effective frontend TLS identity remain mandatory.
+Missing includes/diagnostics, ambiguous names, definitions/macros affecting
+identity, conditional frontend metadata and unhandled SSL directives still
+block. Fallback cannot bypass those checks. Custom RemoteIP headers or PROXY
+protocol also block: this profile supplies freshly generated X-Forwarded-For.
+
+Application rules, including Directory/Files/Location, auth, rewrites, PHP,
+headers and `.htaccess` policy, remain at Apache. Their original inspection and
+conversion dispositions remain visible. `retained_scopes` and per-site
+`retained_rule_ids` distinguish them from generated site pointers; an unsupported
+rule is never relabeled translated. Retention applies only to explicitly selected
+fallback scopes; unknown shared policy still blocks affected native scopes.
+The converter does not run Apache, walk application trees or establish effective
+module/configuration validity. Keep the original application policy intact and
+qualify the private backend separately.
+
+The emitted `apache_fallback` handler must be the site's only `/` prefix route.
+There is no fallback after a native 404 or error. Upstream authority must match
+public_origin; listeners must match its HTTP/HTTPS scheme. Each request's owned
+Host/HTTP2 authority, including alias spelling and explicit default port, is
+preserved as Host and trusted forwarded host. Its effective port must match the
+configured public origin. Site ownership and TLS SNI checks still apply. Real
+socket peer and actual TLS state generate client IP and HTTPS metadata; supplied
+forwarding fields and underscore aliases are removed first.
+
+Only this explicit handler delegates the normalized secret/dotfile/config/backup
+namespace guard to Apache. It never opens those files locally. General target,
+framing, site/route access, admission, body/timeout and no-replay rules remain.
+The backend must enforce its original access and protected-path policy, correctly
+trust this proxy and preserve application HTTPS/client identity. Contract strings
+are declarations, not evidence that Apache or an application has been configured.
+
+With no `[sites.fallback.pool]`, reuse is disabled with zero idle capacity. An
+explicit pool table uses the native Pool schema/defaults; declare reuse/idle
+policy deliberately and qualify persistence/restarts. Generated upgrades remain
+disabled. An optional top-level `[limits]` uses the native strict Limits schema;
+it and selected pools are emitted explicitly and validated/preflighted. Omitted
+limits retain development defaults. Actual upload/load/resource budgets remain
+operator inputs and release gates, not inferred production values.
+
+See [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md) for the outstanding real-site
+trust, application and deployment evidence. A successful synthetic fallback
+comparison does not qualify Nextcloud.
+
 ## Effective findings, output and qualification
 
 The analyzer derives owning site occurrences from parent IDs and expanded
@@ -142,8 +218,8 @@ budgets. Directory/match/module/define semantics are never inferred from names.
 Source module/build/environment facts still require inventory and qualification.
 
 Report version 1 contains the original redacted discovery report, per-rule
-evaluations with affected scopes/generated site pointers, per-site rule/issue
-IDs, structured blockers, native diagnostics, policy differences and hashes of
+evaluations with affected scopes/generated site pointers and retained scopes,
+per-site mode/retained-rule/rule/issue IDs, structured blockers, native diagnostics, policy differences and hashes of
 deployment/candidate inputs. Nested discovery dispositions remain inspection
 results; the outer evaluations describe conversion. No argument values or raw
 native configuration are embedded in reports or Debug output. Resolve each

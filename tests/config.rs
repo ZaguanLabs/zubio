@@ -7,6 +7,60 @@ use zubio::config;
 
 const EXAMPLE: &str = include_str!("../config/zubio.example.toml");
 
+#[test]
+fn apache_fallback_requires_an_exclusive_site_and_matching_public_transport() {
+    let text = r#"schema_version=1
+[runtime]
+directory='/run/zubio'
+[[listeners]]
+name='public'
+address='127.0.0.1:19090'
+https=false
+[[upstreams]]
+name='apache'
+protocol='http'
+authority='public.test'
+[upstreams.endpoint]
+transport='tcp'
+address='127.0.0.1:28080'
+[[sites]]
+names=['public.test']
+public_origin='http://public.test'
+[[sites.routes]]
+prefix='/'
+[sites.routes.handler]
+kind='apache_fallback'
+upstream='apache'
+"#;
+    assert!(config::parse(Path::new("fallback.toml"), text).is_ok());
+    for invalid in [
+        text.replace("prefix='/'", "prefix='/app'"),
+        text.replace("prefix='/'", "exact='/'"),
+        text.replace("authority='public.test'", "authority='backend.test'"),
+        text.replace(
+            "public_origin='http://public.test'",
+            "public_origin='https://public.test'",
+        ),
+        format!(
+            "{text}\n[[sites.routes]]\nprefix='/native'\n[sites.routes.handler]\nkind='deny'\n"
+        ),
+        text.replace(
+            "[[upstreams]]",
+            "[[listeners]]\nname='tls'\naddress='127.0.0.1:19443'\nhttps=true\n[[upstreams]]",
+        ),
+    ] {
+        rejected(&invalid, "E_APACHE_FALLBACK");
+    }
+    rejected(
+        &text.replace("127.0.0.1:28080", "127.0.0.1:19090"),
+        "E_UPSTREAM_LOOP",
+    );
+    rejected(
+        &text.replace("protocol='http'", "protocol='fastcgi'"),
+        "E_UPSTREAM_REF",
+    );
+}
+
 fn rejected(text: &str, code: &str) {
     let errors = match config::parse(Path::new("config.toml"), text) {
         Ok(_) => panic!("invalid configuration passed validation"),

@@ -24,6 +24,7 @@ struct Deployment {
     frontend_policy: String,
     runtime_directory: PathBuf,
     listener: SocketAddr,
+    limits: Option<config::Limits>,
     sites: Vec<Selection>,
 }
 
@@ -31,8 +32,28 @@ struct Deployment {
 #[serde(deny_unknown_fields)]
 struct Selection {
     scope: usize,
-    mode: String,
+    mode: Mode,
     public_origin: String,
+    fallback: Option<Fallback>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Native,
+    ApacheFallback,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Fallback {
+    endpoint: config::Endpoint,
+    authority_policy: String,
+    https_policy: String,
+    client_ip_policy: String,
+    application_policy: String,
+    #[serde(default = "proxy::closed_pool")]
+    pool: config::Pool,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,6 +86,8 @@ pub struct Site {
     pub scope: usize,
     pub selected: bool,
     pub candidate: bool,
+    pub mode: Option<Mode>,
+    pub retained_rule_ids: Vec<usize>,
     pub rule_ids: Vec<usize>,
     pub issue_ids: Vec<usize>,
 }
@@ -77,6 +100,7 @@ pub struct Evaluation {
     pub reason: &'static str,
     pub affected_scopes: Vec<usize>,
     pub generated: Vec<String>,
+    pub retained_scopes: Vec<usize>,
 }
 
 /// Native bytes remain separate from redacted reports and Debug output.
@@ -147,10 +171,11 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             native_diagnostics: vec![],
             policy_differences: vec![
                 "zubio_strict_v1 deliberately replaces source unknown/default-host behavior, generic error responses and malformed/ambiguous request admission",
-                "normalized secret/dotfile checks, fixed trusted forwarding metadata, finite budgets and no request replay remain mandatory",
+                "normalized target validation, trusted forwarding metadata, finite budgets and no request replay remain mandatory; native routes retain secret/dotfile guards while explicit Apache fallback delegates namespace policy",
                 "the explicit staging listener/public origin replace source exposure; TLS uses Zubio's reviewed policy and requires qualified renewal",
                 "generated ordinary-HTTP mappings disable WebSocket upgrades; explicit source upgrade policy and its comparison suite are required before enabling them",
                 "source-server/application comparisons, deployment inventory and release approval remain separate gates",
+                "Apache fallback delegates the complete application namespace/policy to the explicitly declared backend; trust, access identity and source equivalence still require live qualification",
             ],
         },
     };
@@ -216,13 +241,12 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     }
     let mut selected = BTreeMap::new();
     for selection in deployment.sites {
-        if selection.mode != "native"
-            || !scopes.contains(&selection.scope)
-            || selected
-                .insert(selection.scope, selection.public_origin)
-                .is_some()
+        let scope = selection.scope;
+        if !scopes.contains(&scope)
+            || (selection.mode == Mode::Native) != selection.fallback.is_none()
+            || selected.insert(scope, selection).is_some()
         {
-            result.problem("E_SITE_SELECTION", Some(selection.scope), None, "select a unique discovered scope with mode native; fallback is not implemented yet");
+            result.problem("E_SITE_SELECTION", Some(scope), None, "select a unique scope; apache_fallback requires its complete fallback contract and native mode forbids it");
             return result;
         }
     }
@@ -257,6 +281,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             reason,
             affected_scopes: affected,
             generated: vec![],
+            retained_scopes: vec![],
         });
     }
     for scope in scopes {
@@ -271,6 +296,8 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             scope,
             selected: selected.contains_key(&scope),
             candidate: false,
+            mode: selected.get(&scope).map(|selection| selection.mode),
+            retained_rule_ids: vec![],
             rule_ids,
             issue_ids: vec![],
         });
@@ -298,12 +325,41 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             "source discovery has blocking diagnostics; no native output can be emitted",
         );
     }
+    // Retention is explicit and separate from translation. Unreadable/ambiguous
+    // identity, include and frontend TLS policy cannot be waived by fallback.
+    let retained = proxy::retained_rules(&result.report.source);
+    for evaluation in &mut result.report.rules {
+        if retained.contains(&evaluation.rule) {
+            for scope in &evaluation.affected_scopes {
+                if selected
+                    .get(scope)
+                    .is_some_and(|s| s.mode == Mode::ApacheFallback)
+                {
+                    evaluation.retained_scopes.push(*scope);
+                    if let Some(site) = result.report.sites.iter_mut().find(|s| s.scope == *scope) {
+                        site.retained_rule_ids.push(evaluation.rule);
+                    }
+                }
+            }
+        }
+    }
     let evaluations: Vec<_> = result
         .report
         .rules
         .iter()
         .filter(|r| r.disposition != Disposition::Supported)
-        .map(|r| (r.rule, r.code, r.reason, r.affected_scopes.clone()))
+        .map(|r| {
+            (
+                r.rule,
+                r.code,
+                r.reason,
+                r.affected_scopes
+                    .iter()
+                    .copied()
+                    .filter(|scope| !r.retained_scopes.contains(scope))
+                    .collect::<Vec<_>>(),
+            )
+        })
         .collect();
     for (rule, code, reason, scopes) in evaluations {
         for scope in scopes {
@@ -311,7 +367,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         }
     }
     let mut plans = Vec::new();
-    for (scope, origin) in selected {
+    for (scope, selection) in selected {
         let ids = result
             .report
             .sites
@@ -319,7 +375,27 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             .find(|s| s.scope == scope)
             .map(|s| s.rule_ids.clone())
             .unwrap_or_default();
-        match proxy::plan(&result.report.source, scope, &ids, origin) {
+        let plan = match selection.mode {
+            Mode::Native => {
+                proxy::plan(&result.report.source, scope, &ids, selection.public_origin)
+            }
+            Mode::ApacheFallback => match selection.fallback {
+                Some(fallback) => proxy::fallback_plan(
+                    &result.report.source,
+                    scope,
+                    &ids,
+                    selection.public_origin,
+                    fallback,
+                ),
+                None => Err(vec![Issue {
+                    code: "E_FALLBACK_CONTRACT",
+                    scope: Some(scope),
+                    rule: None,
+                    reason: "missing explicit fallback contract",
+                }]),
+            },
+        };
+        match plan {
             Ok(plan) => {
                 if !result
                     .report
@@ -352,7 +428,12 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 "all emitted sites must share one resolved source address/port/TLS cohort",
             );
         } else {
-            match proxy::emit(&deployment.runtime_directory, deployment.listener, &plans) {
+            match proxy::emit(
+                &deployment.runtime_directory,
+                deployment.listener,
+                deployment.limits.as_ref(),
+                &plans,
+            ) {
                 Ok(candidate) => match config::parse(Path::new("zubio.toml"), &candidate)
                     .and_then(|native| native.preflight())
                 {
@@ -370,7 +451,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                                 site.candidate = true;
                             }
                             for evaluation in &mut result.report.rules {
-                                if evaluation.affected_scopes.contains(&plan.scope) {
+                                if evaluation.affected_scopes.contains(&plan.scope)
+                                    && !evaluation.retained_scopes.contains(&plan.scope)
+                                {
                                     evaluation.generated.push(format!("sites[{index}]"));
                                 }
                             }

@@ -7,7 +7,8 @@ WebSockets. `run`, private
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
 an initial snapshot-bound fixed-root HTTP proxy converter is available for both
-source formats. The remaining conversion/application corpus stays open.
+source formats, plus explicit whole-site Apache fallback. The remaining
+conversion/application corpus stays open.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
 
 Build and try the repository example:
@@ -110,13 +111,21 @@ global limit errors can point to the document start.
   `fastcgi` plus FPM `upstream`, absolute `.php` `script`, URL `script_name` and
   optional `path_info` (false); `deny`; `redirect` plus `location` and allowed
   status (301/302/303/307/308, default 308). No handler fallback on error is implied.
+  `apache_fallback` plus HTTP `upstream` is an explicit whole-site delegate: one
+  `/` prefix route, backend authority matching public_origin and all listeners
+  matching its scheme. It preserves validated request authority/aliases and the
+  original accepted target. Only this handler delegates secret/dotfile/config/
+  backup namespace policy to Apache; it opens no application files itself.
+  Ordinary target/framing/access/admission checks remain. Backend trust and
+  original application security must be independently qualified; see
+  [fallback contract](CONVERSION.md#explicit-whole-site-apache-fallback).
   Proxy `request_target` is `normalized` by default, or explicitly `original`
   (accepted raw path) / `canonical` (quote the once-decoded path using RFC path
   characters, uppercase escapes and merged slashes). All modes use normalized
   safety/routing checks first and preserve query bytes. Rendered targets must fit
   the configured target limit. Source conversion selects the qualified form;
   manual changes require backend/path qualification.
-  Proxy WebSockets require `websocket = true` on the route; the default is false.
+  Proxy and Apache fallback WebSockets require `websocket = true` on the route; the default is false.
   A disabled route rejects a WebSocket upgrade before upstream admission.
   Generated ordinary-HTTP proxy mappings explicitly keep upgrades disabled until
   their source policy and application behavior are qualified.

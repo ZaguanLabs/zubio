@@ -1,4 +1,4 @@
-use super::Issue;
+use super::{Fallback, Issue};
 use crate::{
     config::{self, Endpoint},
     discovery::{Disposition, Report, Rule, SourceKind},
@@ -20,6 +20,8 @@ pub(super) struct Plan {
     endpoint: Endpoint,
     authority: String,
     original: bool,
+    fallback: bool,
+    pool: config::Pool,
 }
 
 fn args(source: &Report, id: usize) -> &[String] {
@@ -465,6 +467,192 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
         endpoint: target,
         authority,
         original,
+        fallback: false,
+        pool: closed_pool(),
+    })
+}
+
+pub(super) fn closed_pool() -> config::Pool {
+    config::Pool {
+        reuse: false,
+        idle_connections: 0,
+        ..config::Pool::default()
+    }
+}
+
+pub(super) fn retained_rules(source: &Report) -> BTreeSet<usize> {
+    use crate::discovery::Intent;
+    if source.source_kind != SourceKind::Apache {
+        return BTreeSet::new();
+    }
+    let mut blocked = BTreeSet::new();
+    for r in &source.rules {
+        let n = name(source, r);
+        let critical = matches!(r.intent, Intent::Names | Intent::Tls | Intent::Include)
+            || matches!(
+                n.as_str(),
+                "virtualhost" | "serverroot" | "define" | "undefine" | "use" | "macro"
+            )
+            || n.starts_with("ssl");
+        let incompatible_identity = n.starts_with("remoteip")
+            && (!matches!(
+                n.as_str(),
+                "remoteipheader"
+                    | "remoteipinternalproxy"
+                    | "remoteiptrustedproxy"
+                    | "remoteipinternalproxylist"
+                    | "remoteiptrustedproxylist"
+            ) || n == "remoteipheader"
+                && (args(source, r.id).len() != 1
+                    || !args(source, r.id)[0].eq_ignore_ascii_case("X-Forwarded-For")));
+        if critical || incompatible_identity {
+            blocked.insert(r.id);
+            let mut parent = r.parent;
+            for _ in 0..32 {
+                let Some(id) = parent else {
+                    break;
+                };
+                blocked.insert(id);
+                parent = rule(source, id).and_then(|r| r.parent);
+            }
+        }
+    }
+    source
+        .rules
+        .iter()
+        .filter(|r| !blocked.contains(&r.id))
+        .map(|r| r.id)
+        .collect()
+}
+
+pub(super) fn fallback_plan(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    origin: String,
+    contract: Fallback,
+) -> Result<Plan, Vec<Issue>> {
+    fallback_inner(source, scope, ids, origin, contract).map_err(|error| vec![error])
+}
+
+fn fallback_inner(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    origin: String,
+    contract: Fallback,
+) -> Result<Plan, Issue> {
+    let fail = |code, reason| issue(scope, Some(scope), code, reason);
+    if source.source_kind != SourceKind::Apache {
+        return Err(fail(
+            "E_FALLBACK_SOURCE",
+            "nginx policy cannot be called retained by Apache without a separate qualified mapping",
+        ));
+    }
+    if contract.authority_policy != "validated_request"
+        || contract.https_policy != "trusted_forwarded"
+        || contract.client_ip_policy != "trusted_forwarded"
+        || contract.application_policy != "retained_apache"
+    {
+        return Err(fail(
+            "E_FALLBACK_CONTRACT",
+            "declare validated request authority, trusted forwarded HTTPS/client IP and complete retained Apache application policy",
+        ));
+    }
+    let site = rule(source, scope).ok_or_else(|| fail("E_SITE_SCOPE", "missing source site"))?;
+    if site.parent.is_some() || site.code != "R_BEHAVIOR" {
+        return Err(fail(
+            "E_FALLBACK_IDENTITY",
+            "fallback requires an unconditional top-level literal source virtual host",
+        ));
+    }
+    let header = args(source, scope);
+    let address = header
+        .first()
+        .filter(|_| header.len() == 1)
+        .and_then(|s| listen_key(s))
+        .ok_or_else(|| {
+            fail(
+                "E_SOURCE_LISTENER",
+                "require one literal source VirtualHost address/port",
+            )
+        })?;
+    let listens: Vec<_> = ids
+        .iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|r| r.parent.is_none() && name(source, r) == "listen")
+        .filter_map(|r| value(source, Some(r)).and_then(listen_key))
+        .collect();
+    let matching: Vec<_> = listens
+        .iter()
+        .filter(|listen| {
+            listen.rsplit(':').next() == address.rsplit(':').next()
+                && (listen.starts_with("*:") || address.starts_with("*:") || **listen == address)
+        })
+        .collect();
+    if matching.len() != 1 {
+        return Err(fail(
+            "E_SOURCE_LISTENER",
+            "source virtual host must resolve to exactly one literal Listen cohort",
+        ));
+    }
+    let levels = [None, Some(scope)];
+    let tls_rule = scalar(source, scope, ids, "sslengine", &levels)?;
+    let tls = match value(source, tls_rule)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("off") => false,
+        Some("on") => true,
+        _ => return Err(fail("E_TLS_MAPPING", "unresolved effective TLS activation")),
+    };
+    let cert = value(
+        source,
+        scalar(source, scope, ids, "sslcertificatefile", &levels)?,
+    );
+    let key = value(
+        source,
+        scalar(source, scope, ids, "sslcertificatekeyfile", &levels)?,
+    );
+    let certificate = match (tls, cert, key) {
+        (true, Some(cert), Some(key))
+            if Path::new(cert).is_absolute() && Path::new(key).is_absolute() =>
+        {
+            Some((cert.into(), key.into()))
+        }
+        (false, None, None) => None,
+        _ => {
+            return Err(fail(
+                "E_TLS_MAPPING",
+                "require complete source TLS references matching the selected frontend",
+            ));
+        }
+    };
+    let parsed = origin
+        .parse::<Uri>()
+        .map_err(|_| fail("E_PUBLIC_ORIGIN", "invalid fallback public origin"))?;
+    if parsed.scheme_str() != Some(if tls { "https" } else { "http" }) {
+        return Err(fail(
+            "E_PUBLIC_ORIGIN",
+            "fallback public scheme must match resolved source TLS activation",
+        ));
+    }
+    let authority = parsed
+        .authority()
+        .ok_or_else(|| fail("E_PUBLIC_ORIGIN", "fallback public authority is required"))?
+        .as_str()
+        .to_owned();
+    Ok(Plan {
+        scope,
+        cohort: format!("{}|{address}", matching[0]),
+        certificate,
+        names: names(source, scope)?,
+        origin,
+        endpoint: contract.endpoint,
+        authority,
+        original: true,
+        fallback: true,
+        pool: contract.pool,
     })
 }
 
@@ -597,7 +785,12 @@ fn nginx_target(value: &str) -> Option<Endpoint> {
     }
 }
 
-pub(super) fn emit(runtime: &Path, listener: SocketAddr, plans: &[Plan]) -> io::Result<String> {
+pub(super) fn emit(
+    runtime: &Path,
+    listener: SocketAddr,
+    limits: Option<&config::Limits>,
+    plans: &[Plan],
+) -> io::Result<String> {
     let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
     let runtime = runtime
         .to_str()
@@ -608,6 +801,9 @@ pub(super) fn emit(runtime: &Path, listener: SocketAddr, plans: &[Plan]) -> io::
         q(&listener.to_string())?,
         plans.first().is_some_and(|p| p.certificate.is_some())
     );
+    if let Some(limits) = limits {
+        numeric_table(&mut text, "limits", limits)?;
+    }
     for plan in plans {
         text.push_str(&format!("\n[[upstreams]]\nname = \"source_{}\"\nprotocol = \"http\"\nauthority = {}\n[upstreams.endpoint]\n", plan.scope, q(&plan.authority)?));
         match &plan.endpoint {
@@ -622,7 +818,7 @@ pub(super) fn emit(runtime: &Path, listener: SocketAddr, plans: &[Plan]) -> io::
                     .ok_or_else(|| io::Error::other("Unix path must be UTF-8"))?)?
             )),
         }
-        text.push_str("[upstreams.pool]\nreuse = false\nidle_connections = 0\n");
+        numeric_table(&mut text, "upstreams.pool", &plan.pool)?;
     }
     for plan in plans {
         let names = plan
@@ -646,7 +842,38 @@ pub(super) fn emit(runtime: &Path, listener: SocketAddr, plans: &[Plan]) -> io::
                     .ok_or_else(|| io::Error::other("key path must be UTF-8"))?)?
             ));
         }
-        text.push_str(&format!("[[sites.routes]]\nprefix = \"/\"\n[sites.routes.handler]\nkind = \"proxy\"\nupstream = \"source_{}\"\nwebsocket = false\nrequest_target = \"{}\"\n", plan.scope, if plan.original {"original"} else {"canonical"}));
+        text.push_str(&format!("[[sites.routes]]\nprefix = \"/\"\n[sites.routes.handler]\nkind = \"{}\"\nupstream = \"source_{}\"\nwebsocket = false\n", if plan.fallback {"apache_fallback"} else {"proxy"}, plan.scope));
+        if !plan.fallback {
+            text.push_str(&format!(
+                "request_target = \"{}\"\n",
+                if plan.original {
+                    "original"
+                } else {
+                    "canonical"
+                }
+            ));
+        }
     }
     Ok(text)
+}
+
+fn numeric_table<T: serde::Serialize>(text: &mut String, table: &str, data: &T) -> io::Result<()> {
+    let value = serde_json::to_value(data).map_err(io::Error::other)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| io::Error::other("expected numeric configuration table"))?;
+    text.push_str(&format!("[{table}]\n"));
+    for (key, value) in object {
+        if !matches!(
+            value,
+            serde_json::Value::Number(_) | serde_json::Value::Bool(_)
+        ) || !key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(io::Error::other("invalid numeric configuration field"));
+        }
+        text.push_str(&format!("{key} = {value}\n"));
+    }
+    Ok(())
 }

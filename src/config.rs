@@ -8,7 +8,7 @@ use std::{
 };
 
 use http::Uri;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::{diagnostic::Diagnostic, source::read_bounded};
@@ -38,7 +38,7 @@ pub struct Listener {
     pub https: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
     pub connections: u32,
@@ -131,7 +131,7 @@ pub enum Endpoint {
     Unix { path: PathBuf },
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Pool {
     pub connections: u32,
@@ -244,6 +244,12 @@ pub enum Handler {
         websocket: bool,
         #[serde(default)]
         request_target: ProxyTarget,
+    },
+    /// Complete application policy and namespace remain at a private Apache backend.
+    ApacheFallback {
+        upstream: String,
+        #[serde(default)]
+        websocket: bool,
     },
     Fastcgi {
         upstream: String,
@@ -803,11 +809,13 @@ impl ValidatedConfig {
                             );
                         }
                     }
-                    Handler::Proxy { upstream, .. } | Handler::Fastcgi { upstream, .. } => {
-                        let expected = if matches!(route.handler, Handler::Proxy { .. }) {
-                            UpstreamProtocol::Http
-                        } else {
+                    Handler::Proxy { upstream, .. }
+                    | Handler::ApacheFallback { upstream, .. }
+                    | Handler::Fastcgi { upstream, .. } => {
+                        let expected = if matches!(route.handler, Handler::Fastcgi { .. }) {
                             UpstreamProtocol::Fastcgi
+                        } else {
+                            UpstreamProtocol::Http
                         };
                         if upstreams
                             .get(upstream.as_str())
@@ -833,6 +841,35 @@ impl ValidatedConfig {
                                 "FastCGI needs an absolute .php script and a validated script_name",
                                 route_entry.span(),
                             );
+                        }
+                        if matches!(route.handler, Handler::ApacheFallback { .. }) {
+                            let origin = site.public_origin.parse::<Uri>().ok();
+                            let authority = origin.as_ref().and_then(Uri::authority);
+                            let backend = d
+                                .upstreams
+                                .iter()
+                                .map(Spanned::get_ref)
+                                .find(|u| u.name == *upstream);
+                            if site.routes.len() != 1
+                                || route.prefix.as_deref() != Some("/")
+                                || route.exact.is_some()
+                                || authority.is_none_or(|a| {
+                                    backend.and_then(|u| u.authority.as_ref()).is_none_or(
+                                        |configured| !configured.eq_ignore_ascii_case(a.as_str()),
+                                    )
+                                })
+                                || origin.as_ref().is_none_or(|origin| {
+                                    d.listeners.iter().any(|l| {
+                                        l.get_ref().https != (origin.scheme_str() == Some("https"))
+                                    })
+                                })
+                            {
+                                add(
+                                    "E_APACHE_FALLBACK",
+                                    "Apache fallback requires one whole-site root route, a backend authority matching public_origin and listeners matching its public scheme",
+                                    route_entry.span(),
+                                );
+                            }
                         }
                     }
                     Handler::Redirect { location, status } => {

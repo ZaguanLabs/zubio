@@ -197,6 +197,189 @@ fn required(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| format!("set {name} to a reviewed isolated source-server fixture").into())
 }
 
+fn source_request(address: SocketAddr, path: &str, authenticated: bool) -> Result<String> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+    socket.bind(&"127.0.0.2:0".parse::<SocketAddr>()?.into())?;
+    socket.connect_timeout(&address.into(), Duration::from_secs(2))?;
+    let mut socket: std::net::TcpStream = socket.into();
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let credentials = if authenticated {
+        "Authorization: Basic Zml4dHVyZTpmaXh0dXJlLXBhc3N3b3Jk\r\n"
+    } else {
+        ""
+    };
+    socket.write_all(format!("GET {path} HTTP/1.1\r\nHost: ALIAS.test:80\r\nX-Forwarded-For: 127.0.0.3\r\nX_Forwarded_For: 127.0.0.3\r\nX-Forwarded-Host: hostile.test\r\nConnection: close\r\n{credentials}\r\n").as_bytes())?;
+    let mut response = String::new();
+    socket.read_to_string(&mut response)?;
+    Ok(response)
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache executable and module directory"]
+fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Result {
+    use zubio::{discovery::SourceKind, migration};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison fixture must run unprivileged".into());
+    }
+    let httpd = required("ZUBIO_TEST_HTTPD")?;
+    let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
+    let scratch = common::Scratch::new()?;
+    let document = scratch.path().join("documents");
+    for path in [
+        "dav/.gitignore",
+        "dav/settings.conf",
+        "dav/secret.key",
+        "dav/archive.bak",
+        "config.php",
+        "only-client",
+        "denied-client",
+        "authenticated/file.txt",
+    ] {
+        scratch.write(
+            &format!("documents/{path}"),
+            &format!("fixture contents: {path}\n"),
+        )?;
+    }
+    let hash = Command::new("openssl")
+        .args(["passwd", "-apr1", "-salt", "zubio13", "fixture-password"])
+        .output()?;
+    if !hash.status.success() {
+        return Err("fixture password hash generation failed".into());
+    }
+    let password_file = scratch.write(
+        "fixture-passwords",
+        &format!("fixture:{}\n", String::from_utf8(hash.stdout)?.trim()),
+    )?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&password_file, fs::Permissions::from_mode(0o600))?;
+    let baseline_reservation = TcpListener::bind("127.0.0.1:0")?;
+    let baseline = baseline_reservation.local_addr()?;
+    let candidate_reservation = TcpListener::bind("127.0.0.1:0")?;
+    let candidate = candidate_reservation.local_addr()?;
+    let text = format!(
+        "Listen {baseline}\n<VirtualHost {baseline}>\nServerName public.test\nServerAlias alias.test\nDocumentRoot {document:?}\nRemoteIPHeader X-Forwarded-For\nRemoteIPInternalProxy 127.0.0.1\nHeader always set X-Fixture-Policy retained\n<Directory {document:?}>\nAllowOverride None\nRequire all granted\n</Directory>\n<Files config.php>\nRequire all denied\n</Files>\n<Location /only-client>\nRequire ip 127.0.0.2\n</Location>\n<Location /denied-client>\nRequire ip 127.0.0.3\n</Location>\n<Location /authenticated>\nAuthType Basic\nAuthName fixture\nAuthBasicProvider file\nAuthUserFile {password_file:?}\nRequire valid-user\n</Location>\n</VirtualHost>\n"
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let contract = super::fallback_deployment(
+        &source,
+        scratch.path(),
+        scopes(&source)[0],
+        &format!("transport='tcp'\naddress='{baseline}'"),
+    )
+    .replace("127.0.0.1:19090", &candidate.to_string());
+    let compiled = migration::compile(source, contract.as_bytes());
+    assert!(compiled.report.compatible, "{compiled:?}");
+    let output = scratch.path().join("export");
+    compiled.write_output(&output)?;
+    let mut command = Command::new(httpd);
+    command
+        .arg("-X")
+        .arg("-d")
+        .arg(scratch.path())
+        .arg("-f")
+        .arg(scratch.path().join("source/server.conf"));
+    for (module, file) in [
+        ("mpm_event_module", "mod_mpm_event.so"),
+        ("unixd_module", "mod_unixd.so"),
+        ("authz_core_module", "mod_authz_core.so"),
+        ("authz_host_module", "mod_authz_host.so"),
+        ("auth_basic_module", "mod_auth_basic.so"),
+        ("authn_core_module", "mod_authn_core.so"),
+        ("authn_file_module", "mod_authn_file.so"),
+        ("authz_user_module", "mod_authz_user.so"),
+        ("headers_module", "mod_headers.so"),
+        ("remoteip_module", "mod_remoteip.so"),
+    ] {
+        command.arg("-C").arg(format!(
+            "LoadModule {module} {}",
+            modules.join(file).display()
+        ));
+    }
+    for directive in [
+        "ServerName public.test".to_owned(),
+        format!("PidFile {}/apache.pid", scratch.path().display()),
+        format!("ErrorLog {}/apache.error", scratch.path().display()),
+        format!("DefaultRuntimeDir {}", scratch.path().display()),
+    ] {
+        command.arg("-C").arg(directive);
+    }
+    drop(baseline_reservation);
+    let mut apache = Process::start(command, &scratch, "apache-fallback")?;
+    apache.ready(baseline)?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+    command
+        .arg("run")
+        .arg("--config")
+        .arg(output.join("zubio.toml"));
+    drop(candidate_reservation);
+    let mut zubio = Process::start(command, &scratch, "zubio-fallback")?;
+    zubio.ready(candidate)?;
+    for (path, authenticated, status) in [
+        ("/dav/.gitignore", false, 200),
+        ("/dav/settings.conf", false, 200),
+        ("/dav/secret.key", false, 200),
+        ("/dav/archive.bak", false, 200),
+        ("/config.php", false, 403),
+        ("/only-client", false, 200),
+        ("/denied-client", false, 403),
+        ("/authenticated/file.txt", false, 401),
+        ("/authenticated/file.txt", true, 200),
+        ("/missing", false, 404),
+    ] {
+        let baseline_response = source_request(baseline, path, authenticated).map_err(|error| {
+            format!(
+                "baseline {path}: {error}; apache={:?}; {}",
+                apache.child.try_wait(),
+                fs::read_to_string(scratch.path().join("apache.error")).unwrap_or_default()
+            )
+        })?;
+        let candidate_response =
+            source_request(candidate, path, authenticated).map_err(|error| {
+                format!(
+                    "candidate {path}: {error}; zubio={:?}; {}",
+                    zubio.child.try_wait(),
+                    fs::read_to_string(&zubio.log).unwrap_or_default()
+                )
+            })?;
+        for response in [&baseline_response, &candidate_response] {
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {response}"
+            );
+            let field = |name: &str, value: &str| {
+                response
+                    .split("\r\n\r\n")
+                    .next()
+                    .unwrap_or_default()
+                    .lines()
+                    .any(|line| {
+                        line.split_once(':').is_some_and(|(key, actual)| {
+                            key.eq_ignore_ascii_case(name) && actual.trim() == value
+                        })
+                    })
+            };
+            assert!(
+                field("x-fixture-policy", "retained"),
+                "{path}: retained header missing"
+            );
+            if status == 401 {
+                assert!(field("www-authenticate", "Basic realm=\"fixture\""));
+            }
+        }
+        assert_eq!(
+            baseline_response.split_once("\r\n\r\n").map(|(_, b)| b),
+            candidate_response.split_once("\r\n\r\n").map(|(_, b)| b),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(scratch.path().join("source/server.conf"))?,
+        text
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {

@@ -115,7 +115,7 @@ impl Generation {
                             StaticFiles::new(&root, index, mime_types, cache_control, *utf8_text)?,
                         );
                     }
-                    Handler::Proxy { upstream, .. } => {
+                    Handler::Proxy { upstream, .. } | Handler::ApacheFallback { upstream, .. } => {
                         let upstream = config
                             .upstreams()
                             .find(|candidate| candidate.name == *upstream)
@@ -400,6 +400,7 @@ struct RequestContext {
     version: Version,
     uri: Uri,
     headers: HeaderMap,
+    fallback_authority: Option<String>,
     secure: bool,
     lease: RequestLease,
 }
@@ -472,11 +473,13 @@ impl RequestContext {
             });
         }
         let target = routing::target(uri.path())?;
-        if routing::protected(&target.file_path, &site.well_known) {
+        let selected = routing::select(site, &target.route_path);
+        let delegated = selected
+            .is_some_and(|(_, route)| matches!(route.handler, Handler::ApacheFallback { .. }));
+        if !delegated && routing::protected(&target.file_path, &site.well_known) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let (route_index, route) =
-            routing::select(site, &target.route_path).ok_or(StatusCode::NOT_FOUND)?;
+        let (route_index, route) = selected.ok_or(StatusCode::NOT_FOUND)?;
         if !route.access.permits(peer) {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -484,12 +487,25 @@ impl RequestContext {
             Handler::Deny => return Err(StatusCode::FORBIDDEN),
             Handler::Proxy {
                 websocket: false, ..
+            }
+            | Handler::ApacheFallback {
+                websocket: false, ..
             } if proxy::websocket::requested(&headers) => return Err(StatusCode::BAD_REQUEST),
             Handler::Static { .. } if !matches!(method, Method::GET | Method::HEAD) => {
                 return Err(StatusCode::METHOD_NOT_ALLOWED);
             }
             _ => {}
         }
+        let fallback_authority = if delegated {
+            Some(routing::fallback_authority(
+                &headers,
+                &uri,
+                version,
+                &site.public_origin,
+            )?)
+        } else {
+            None
+        };
         if headers.get_all(header::CONTENT_LENGTH).iter().count() > 1 {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -542,6 +558,7 @@ impl RequestContext {
             started: std::time::Instant::now(),
         };
         let mut context = Self {
+            fallback_authority,
             generation,
             site: site_index,
             route: route_index,
@@ -609,7 +626,7 @@ impl RequestContext {
                 );
                 Ok(response)
             }
-            Handler::Proxy { .. } => {
+            Handler::Proxy { .. } | Handler::ApacheFallback { .. } => {
                 proxy::respond(self, upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).await
             }
             Handler::Fastcgi { .. } => {

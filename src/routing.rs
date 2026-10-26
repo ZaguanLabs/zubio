@@ -146,11 +146,11 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
-pub(crate) fn hostname(
-    headers: &HeaderMap,
-    uri: &Uri,
+pub(crate) fn request_authority<'a>(
+    headers: &'a HeaderMap,
+    uri: &'a Uri,
     version: Version,
-) -> Result<String, StatusCode> {
+) -> Result<&'a str, StatusCode> {
     let mut hosts = headers.get_all(header::HOST).iter();
     let host = hosts.next();
     if hosts.next().is_some() {
@@ -176,10 +176,45 @@ pub(crate) fn hostname(
     if !crate::config::valid_authority(authority) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    Ok(authority)
+}
+
+pub(crate) fn hostname(
+    headers: &HeaderMap,
+    uri: &Uri,
+    version: Version,
+) -> Result<String, StatusCode> {
+    let authority = request_authority(headers, uri, version)?;
     let authority = authority
         .parse::<http::uri::Authority>()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok(authority.host().trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Names were already matched to the owning site. Preserve spelling/aliases,
+/// while refusing a client-selected public port outside the declared origin.
+pub(crate) fn fallback_authority(
+    headers: &HeaderMap,
+    uri: &Uri,
+    version: Version,
+    origin: &str,
+) -> Result<String, StatusCode> {
+    let raw = request_authority(headers, uri, version)?;
+    let authority = raw
+        .parse::<http::uri::Authority>()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let origin = origin
+        .parse::<Uri>()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let default_port = if origin.scheme_str() == Some("https") {
+        443
+    } else {
+        80
+    };
+    if authority.port_u16().unwrap_or(default_port) != origin.port_u16().unwrap_or(default_port) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(raw.to_owned())
 }
 
 pub(crate) fn select<'a>(site: &'a Site, path: &str) -> Option<(usize, &'a Route)> {

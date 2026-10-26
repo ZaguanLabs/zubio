@@ -63,15 +63,20 @@ async fn respond_with(
         .public_origin
         .parse()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let public_authority = origin
-        .authority()
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-        .as_str();
+    let public_authority = if let Some(authority) = &context.fallback_authority {
+        authority.as_str()
+    } else {
+        origin
+            .authority()
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+            .as_str()
+    };
     let route = site
         .routes
         .get(context.route)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut target = match &route.get_ref().handler {
+        crate::config::Handler::ApacheFallback { .. } => context.uri.path().to_owned(),
         crate::config::Handler::Proxy {
             request_target: crate::config::ProxyTarget::Original,
             ..
@@ -96,7 +101,11 @@ async fn respond_with(
     *request.uri_mut() = target;
     *request.headers_mut() = headers::request(
         context.headers.clone(),
-        &pool.authority,
+        if context.fallback_authority.is_some() {
+            public_authority
+        } else {
+            &pool.authority
+        },
         public_authority,
         context.lease.peer,
         context.secure,
