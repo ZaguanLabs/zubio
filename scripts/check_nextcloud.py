@@ -5,6 +5,7 @@ import argparse
 import base64
 from contextlib import ExitStack, closing
 import hashlib
+from html.parser import HTMLParser
 import http.client
 from http.cookies import SimpleCookie
 import json
@@ -18,6 +19,67 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 
 from nextcloud_fixture import Fixture, VERSION, plain_path, write
+
+
+RESPONSE_LIMIT = 8_388_608
+
+
+class Page(HTMLParser):
+    """Read only the documented page token; never persist page/session values."""
+    def __init__(self, body):
+        super().__init__(convert_charrefs=True)
+        self.token = None
+        self.user = None
+        self.feed(body.decode("utf-8"))
+        if not self.token:
+            raise ValueError("page lacks a request token")
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "head":
+            for name, value in attrs:
+                if name == "data-user":
+                    self.user = value
+                if name == "data-requesttoken":
+                    if self.token is not None or not value or len(value) > 4096:
+                        raise ValueError("invalid page request token")
+                    self.token = value
+
+
+def public_location(value):
+    parsed = urllib.parse.urlsplit(urllib.parse.urljoin("https://public.test", value))
+    if (parsed.scheme != "https" or parsed.hostname != "public.test"
+            or parsed.port not in (None, 443) or parsed.username is not None
+            or parsed.password is not None or parsed.fragment):
+        raise ValueError("redirect/destination escaped public origin")
+    return parsed
+
+
+def dav_response(body, path, length=None):
+    tree = ET.fromstring(body)
+    assert tree.tag == "{DAV:}multistatus"
+    responses = tree.findall("{DAV:}response")
+    assert len(responses) == 1
+    href = public_location(responses[0].find("{DAV:}href").text)
+    assert urllib.parse.unquote(href.path).rstrip("/") == path.rstrip("/")
+    if length is not None:
+        properties = [p.find("{DAV:}prop") for p in responses[0].findall("{DAV:}propstat")
+                      if p.find("{DAV:}status").text == "HTTP/1.1 200 OK"]
+        assert len(properties) == 1
+        assert properties[0].find("{DAV:}getcontentlength").text == str(length)
+        assert properties[0].find("{DAV:}getetag").text
+
+
+def session_cookie_flags(fields):
+    count = 0
+    for field in fields.get_all("Set-Cookie", []):
+        parsed = SimpleCookie()
+        parsed.load(field)
+        for name, item in parsed.items():
+            if name.startswith("oc"):
+                assert item["secure"] and item["httponly"] and item["path"] == "/"
+                assert item["samesite"].lower() in ("lax", "strict")
+                count += 1
+    assert count >= 2
 
 
 class Client(http.client.HTTPConnection):
@@ -39,6 +101,9 @@ class Client(http.client.HTTPConnection):
             if self.sock.selected_alpn_protocol() != "http/1.1":
                 raise ValueError("frontend ALPN mismatch")
         except BaseException:
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
             raw.close()
             raise
 
@@ -53,8 +118,8 @@ def send(client, method, path, body=None, headers=None, cookies=None, chunked=Fa
     lengths = response.headers.get_all("Content-Length", [])
     if len(lengths) > 1 or lengths and response.headers.get_all("Transfer-Encoding"):
         raise ValueError("ambiguous frontend framing")
-    data = response.read(4_194_305)
-    if len(data) > 4_194_304:
+    data = response.read(RESPONSE_LIMIT + 1)
+    if len(data) > RESPONSE_LIMIT:
         raise ValueError("application response limit")
     if cookies is not None:
         for value in response.headers.get_all("Set-Cookie", []):
@@ -120,9 +185,7 @@ class Checks:
                 prop = b'<d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:getetag/></d:prop></d:propfind>'
                 _fields, xml = self.case(role + "-propfind-" + name, client, "PROPFIND", path, 207, prop,
                                          dict(authentication, Depth="0", **{"Content-Type": "application/xml"}))
-                tree = ET.fromstring(xml)
-                assert tree.tag == "{DAV:}multistatus"
-                assert tree.find(".//{DAV:}getcontentlength").text == str(len(content))
+                dav_response(xml, path, len(content))
                 destination = path + ".moved"
                 self.case(role + "-move-" + name, client, "MOVE", path, 201,
                           headers=dict(authentication, Destination="https://public.test" + destination, Overwrite="F"))
@@ -142,7 +205,104 @@ class Checks:
             _fields, data = self.case(role + "-conditional", client, "GET", path, 304,
                                       headers=dict(authentication, **{"If-None-Match": etag}))
             assert not data
+            self.chunks(role, client, port, folder, authentication)
             self.case(role + "-delete-folder", client, "DELETE", folder, 204, headers=authentication)
+
+    def chunks(self, role, client, port, folder, authentication):
+        first = bytes(range(256)) * 20_480  # A full 5 MiB, not a sub-minimum test chunk.
+        last = b"last-chunk-\x00\xff" * 4097
+        total = len(first) + len(last)
+        destination = folder + "/assembled.bin"
+        upload = "/remote.php/dav/uploads/fixture/zubio-" + role
+        fields = dict(authentication, Destination="https://public.test" + destination,
+                      **{"OC-Total-Length": str(total)})
+        self.case(role + "-chunks-start", client, "MKCOL", upload, 201, headers=fields)
+        self.case(role + "-chunks-last-first", client, "PUT", upload + "/00002", 201, last, fields)
+        # Resume from a new frontend connection. The upload state belongs to the
+        # application, rather than the HTTP connection or Zubio's pool.
+        with closing(Client(port, self.fixture.certificate)) as resumed:
+            self.case(role + "-chunks-resume-first", resumed, "PUT", upload + "/00001", 201, first, fields)
+            self.case(role + "-chunks-intermediate-denied", resumed, "GET", upload + "/00001", 405,
+                      headers=authentication)
+            self.case(role + "-chunks-assemble", resumed, "MOVE", upload + "/.file", 201, headers=fields)
+            _fields, data = self.case(role + "-chunks-exact-get", resumed, "GET", destination, 200,
+                                      headers=authentication)
+            assert data == first + last
+            self.case(role + "-chunks-upload-removed", resumed, "PROPFIND", upload, 404,
+                      headers=dict(authentication, Depth="0"))
+            self.case(role + "-chunks-abort-start", resumed, "MKCOL", upload, 201, headers=fields)
+            self.case(role + "-chunks-abort-put", resumed, "PUT", upload + "/00001", 201, first, fields)
+            self.case(role + "-chunks-abort", resumed, "DELETE", upload, 204, headers=authentication)
+            self.case(role + "-chunks-abort-removed", resumed, "PROPFIND", upload, 404,
+                      headers=dict(authentication, Depth="0"))
+            # Aborting another upload to the same destination must not corrupt
+            # the already completed file.
+            _fields, data = self.case(role + "-chunks-abort-preserves-file", resumed, "GET", destination, 200,
+                                      headers=authentication)
+            assert data == first + last
+        self.report.setdefault("chunked_upload", {})[role] = {
+            "first_bytes": len(first), "last_bytes": len(last), "total_bytes": total,
+            "sha256": hashlib.sha256(first + last).hexdigest(), "resumed_new_connection": True}
+
+    def login(self, role, port):
+        cookies = {}
+        form_headers = {"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://public.test"}
+        login_path = "/index.php/login"
+        user_path = "/ocs/v2.php/cloud/user?format=json"
+        ocs = {"OCS-APIRequest": "true"}
+        with closing(Client(port, self.fixture.certificate)) as client:
+            fields, body = self.case(role + "-session-login-page", client, "GET", login_path, 200, cookies=cookies)
+            session_cookie_flags(fields)
+            Page(body)
+            bad = urllib.parse.urlencode({"user": "fixture", "password": self.fixture.password,
+                                         "requesttoken": "zubio-invalid-token"}).encode()
+            fields, _body = self.case(role + "-session-bad-csrf", client, "POST", login_path, 303,
+                                      bad, form_headers, cookies)
+            assert public_location(fields["Location"]).path.rstrip("/").endswith("/login")
+            self.case(role + "-session-bad-csrf-unauthenticated", client, "GET", user_path, 401,
+                      headers=ocs, cookies=cookies)
+            fields, body = self.case(role + "-session-fresh-login-page", client, "GET", login_path, 200, cookies=cookies)
+            token = Page(body).token
+            good = urllib.parse.urlencode({"user": "fixture", "password": self.fixture.password,
+                                          "requesttoken": token}).encode()
+            fields, _body = self.case(role + "-session-authenticate", client, "POST", login_path, 303,
+                                      good, form_headers, cookies)
+            location = public_location(fields["Location"])
+            assert not location.path.rstrip("/").endswith("/login")
+            # Authentication rotates the session token. Obtain the token from
+            # the resulting authenticated page, as the browser does.
+            for step in range(4):
+                path = urllib.parse.urlunsplit(("", "", location.path, location.query, ""))
+                fields, body = self.case(role + "-session-app-" + str(step), client, "GET", path,
+                                          (200, 301, 302, 303, 307, 308), cookies=cookies)
+                if fields.get("Location"):
+                    location = public_location(fields["Location"])
+                else:
+                    page = Page(body)
+                    assert page.user == "fixture"
+                    token = page.token
+                    break
+            else:
+                raise ValueError("authenticated application redirect limit")
+            _fields, body = self.case(role + "-session-cookie-identity", client, "GET", user_path, 200,
+                                      headers=ocs, cookies=cookies)
+            value = json.loads(body)["ocs"]
+            assert value["meta"]["status"] == "ok" and value["data"]["id"] == "fixture"
+            path = "/remote.php/dav/files/fixture/"
+            self.case(role + "-session-dav-missing-csrf", client, "PROPFIND", path, 401,
+                      headers={"Depth": "0"}, cookies=cookies)
+            _fields, body = self.case(role + "-session-dav-valid-csrf", client, "PROPFIND", path, 207,
+                                      headers={"Depth": "0", "requesttoken": token}, cookies=cookies)
+            dav_response(body, path)
+            old_cookies = dict(cookies)
+            fields, _body = self.case(role + "-session-logout", client, "GET", "/index.php/logout", 303,
+                                      headers={"requesttoken": token}, cookies=cookies)
+            assert public_location(fields["Location"]).path.rstrip("/").endswith("/login")
+            self.case(role + "-session-logout-revokes-old-cookie", client, "GET", user_path, 401,
+                      headers=ocs, cookies=old_cookies)
+        self.report.setdefault("login_session", {})[role] = {
+            "cookie_identity": True, "invalid_csrf_rejected": True, "dav_csrf_checked": True,
+            "logout_revoked_old_cookie": True, "secure_httponly_samesite_session_cookies": True}
 
     def php(self, role, port):
         with closing(Client(port, self.fixture.certificate, "php.test")) as client:
@@ -223,6 +383,8 @@ def main():
                 checks.php(role, port)
                 print(json.dumps({"stage": role + "-nextcloud"}), flush=True)
                 checks.app(role, port)
+                print(json.dumps({"stage": role + "-login-session"}), flush=True)
+                checks.login(role, port)
             report["native_status"] = fixture.status()
             assert report["native_status"]["active_requests"] == 0
         report["complete"] = True

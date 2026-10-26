@@ -2,14 +2,17 @@
 
 import hashlib
 import io
+from email.message import Message
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nextcloud_fixture import unpack  # noqa: E402
+from nextcloud_fixture import Fixture, unpack  # noqa: E402
+from check_nextcloud import Page, dav_response, public_location, session_cookie_flags  # noqa: E402
 
 
 def bundle(path, extra):
@@ -84,6 +87,68 @@ class ArchiveTests(unittest.TestCase):
             self.assertFalse((root / "nextcloud").exists())
             with self.assertRaises(ValueError):
                 unpack(archive, digest, root)
+
+
+class ApplicationOracleTests(unittest.TestCase):
+    def test_public_origin_and_dav_href_cannot_be_hidden_by_status_or_size(self):
+        for location in ("http://public.test/login", "https://public.test:23456/login",
+                         "https://private.test/login", "https://user@public.test/login", "//private.test/"):
+            with self.subTest(location=location), self.assertRaises(ValueError):
+                public_location(location)
+        self.assertEqual(public_location("/index.php/login?clear=true").path, "/index.php/login")
+        def xml(href, length):
+            return ('<d:multistatus xmlns:d="DAV:"><d:response><d:href>' + href + '</d:href>'
+                    '<d:propstat><d:prop><d:getcontentlength>' + str(length) + '</d:getcontentlength>'
+                    '<d:getetag>owned</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status>'
+                    '</d:propstat></d:response></d:multistatus>').encode()
+        dav_response(xml("/remote.php/dav/files/fixture/test%20file", 37), "/remote.php/dav/files/fixture/test file", 37)
+        with self.assertRaises(AssertionError):
+            dav_response(xml("/remote.php/dav/files/other/test%20file", 37), "/remote.php/dav/files/fixture/test file", 37)
+        with self.assertRaises(AssertionError):
+            dav_response(xml("/remote.php/dav/files/fixture/test%20file", 38), "/remote.php/dav/files/fixture/test file", 37)
+
+    def test_token_and_cookie_flags_are_checked_without_comparing_secrets(self):
+        self.assertEqual(Page(b'<head data-requesttoken="test&amp;token">').token, "test&token")
+        for page in (b'<head>', b'<body data-requesttoken="wrong-element">',
+                     b'<head data-requesttoken="a" data-requesttoken="b">'):
+            with self.assertRaises(ValueError):
+                Page(page)
+        for missing in (None, "Secure", "HttpOnly", "SameSite=Lax"):
+            fields = Message()
+            flags = ["Path=/", "Secure", "HttpOnly", "SameSite=Lax"]
+            for name in ("ocinstance", "oc_sessionPassphrase"):
+                fields.add_header("Set-Cookie", name + "=arbitrary; " + "; ".join(f for f in flags if f != missing))
+            if missing is None:
+                session_cookie_flags(fields)
+            else:
+                with self.assertRaises(AssertionError):
+                    session_cookie_flags(fields)
+
+    def test_console_whole_deadline_reaps_its_child(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "ini.d").mkdir()
+            fake_php = root / "php"
+            fake_php.write_text("#!" + sys.executable + "\nimport time\ntime.sleep(30)\n")
+            fake_php.chmod(0o700)
+            fixture = Fixture.__new__(Fixture)
+            fixture.root = fixture.app = fixture.output = root
+            fixture.php, fixture.ini, fixture.driver = fake_php, root / "php.ini", root / "driver.php"
+            children = []
+            real_popen = subprocess.Popen
+            def start(*args, **kwargs):
+                child = real_popen(*args, **kwargs)
+                children.append(child)
+                child.communicate = lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError("whole deadline"))
+                return child
+            with patch("nextcloud_fixture.subprocess.Popen", side_effect=start):
+                with self.assertRaisesRegex(TimeoutError, "whole deadline"):
+                    fixture.console("deadline", {"args": []})
+            self.assertEqual(len(children), 1)
+            self.assertIsNotNone(children[0].poll())
+            self.assertTrue(children[0].stdin.closed)
+            self.assertTrue((root / "console-deadline.log").is_file())
 
 
 if __name__ == "__main__":

@@ -1343,3 +1343,60 @@ uploads/sync clients, alias/identity and broader DAV assertions, lifecycle/
 backpressure, actual deployed apps/configuration and the real custom PHP site
 remain open, together with budgets, static/Next.js migration, renewal, systemd,
 rollback, notices, independent review and separately authorized cutover.
+
+## Checkpoint 29 — Nextcloud sessions, CSRF and resumed chunk uploads
+
+Extend the original disposable checker against the same vendor Nextcloud 34.0.2,
+target PHP-FPM 8.3.36, installed Apache 2.4.62 and optimized Zubio identities.
+The successful target run passes **134 cases**, 67 per side: the previous 88
+plus twelve chunk-upload and eleven session cases per side. No production
+application configuration, credentials or user files are loaded or changed.
+
+Browser-style HTTP flows require secure/HttpOnly/SameSite session cookies,
+invalid-CSRF login rejection with a subsequent unauthenticated cookie-only API
+check, successful form login and authenticated page/user identity. Obtain the
+authenticated page's fresh token rather than reuse the pre-login token. DAV
+rejects the missing token and succeeds with the authenticated token. Logout
+revokes the saved pre-logout cookie set. Public-origin redirect checks are bounded
+and preserve Nextcloud's actual 303 semantics; these are not JavaScript UI tests.
+
+The version-matched v2 upload corpus sends the final 53,261-byte chunk first,
+then the 5 MiB first chunk on a new verified TLS connection. Intermediate GET
+is denied; MOVE assembles 5,296,141 exact bytes with matching SHA-256. The upload
+collection disappears. A second upload to the same destination is explicitly
+cancelled after its first chunk; its collection disappears and the completed
+file remains byte-identical. All disposable application folders are removed.
+Only fixture HTTP/response/per-file spool limits increase to 8 MiB (aggregate
+spool 16 MiB/two uploads); production defaults are unchanged. Local SQLite/
+filesystem behavior does not qualify external storage or real sync clients.
+
+Strengthen DAV assertions to require the exact public href and successful
+length/ETag properties. Add three local oracle/process tests: reject wrong
+origins/hrefs/lengths, missing/duplicate tokens and weakened cookie flags, and
+prove that whole-deadline exceptions terminate/reap the owned console child and
+close stdin. Close the TLS wrapper if ALPN validation fails. All **16 Python
+tests** pass, including the existing stream/provider/archive suites.
+
+Preserve all three controlled attempts in a private archive: initial fixture
+expectations required correcting the redirect status and post-login token
+lifecycle. The final exact checker/fixture/probe/helper sources, all 61 payload
+files/252,213 bytes, recorded hashes/sizes and private modes verify locally.
+See [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md#sessions-and-resumable-uploads--checkpoint-29)
+for report/content identities and the separate
+[134-case export](NEXTCLOUD_SESSION_UPLOAD_RESULTS.csv). Native counters show
+67 completed requests, 62 complete Apache responses on one connection/61 reuses,
+five native FPM responses, zero partial/active requests/spool reservations/queue
+waits/connect failures. After graceful cleanup a fresh SSH check confirms zero
+owned children/empty runtime and removes the complete temporary namespace.
+
+Rust source/tests, features, Cargo graph and the optimized executable are
+unchanged from checkpoint 28; its 175 fully enabled Rust tests, ten owned roots/
+compiler negative control, strict Clippy, optimized build and dependency checks
+remain applicable. No upstream implementation is copied and all owned Rust
+continues to forbid unsafe code. Remote CI remains unverified.
+
+This advances M3's actual-application evidence. HTTP2 with this application,
+actual sync clients/production-size upload policy, aliases/spoofed identity,
+restart/cancellation/backpressure and actual deployed apps/profile still need
+qualification. Static/Next.js/custom-PHP migration, accepted budgets, renewal,
+systemd, rollback, notices, independent review and authorized cutover remain open.

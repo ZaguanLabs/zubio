@@ -1,7 +1,8 @@
 # Nextcloud fallback qualification
 
 Status: explicit Apache fallback passes an isolated Nextcloud 34.0.2 HTTP/1.1
-corpus on fidelity. The deployed application's complete fallback is not yet qualified.
+corpus of **134 cases** on fidelity, including browser-style session/CSRF and
+chunked-upload assembly. The deployed application's complete fallback is not yet qualified.
 Keep Apache responsible for the whole application. Native Nextcloud PHP hosting
 remains outside this release's initial migration path.
 
@@ -49,7 +50,7 @@ establishes the deployed application's handler. [Pinned system requirements](htt
 
 ## Disposable target qualification — checkpoint 28
 
-The original [checker](../scripts/check_nextcloud.py) and
+At checkpoint 28, the original [checker](../scripts/check_nextcloud.py) and
 [fixture](../scripts/nextcloud_fixture.py) pass **88 wire cases** on fidelity:
 44 against an isolated Apache baseline and 44 against Zubio. The
 [case export](NEXTCLOUD_FIXTURE_RESULTS.csv) records methods, statuses, response
@@ -113,6 +114,75 @@ HTTP/2 with this application, form login/logout and CSRF/cookie semantics,
 resumable/chunk assembly and sync clients, aliases/spoofed identity, broader DAV
 href assertions, cancellation/restart/backpressure, enabled apps and actual
 deployment configuration remain required. The real PHP site is also unqualified.
+Checkpoint 29 below advances the session and resumable-upload gates.
+
+## Sessions and resumable uploads — checkpoint 29
+
+The expanded checker passes **134 cases**, 67 baseline/67 candidate, on the same
+target/runtime/application/executable identities. This includes all original
+cases plus twelve chunk-upload and eleven session cases per side. The
+[new case export](NEXTCLOUD_SESSION_UPLOAD_RESULTS.csv) keeps the original
+88-case cohort separate. Both sides have identical paired methods/statuses;
+dynamic session/token bodies use semantic assertions rather than equality.
+The private successful report SHA-256 is
+`09d82c264aa893924b4dcd21a0c335624ea884089654fced96bb3f02b80466e7`.
+
+Session checks send the generated user's credentials only to the disposable
+instance. Initial session cookies must carry Secure, HttpOnly, path `/` and
+SameSite Lax/Strict attributes. A login with an invalid CSRF token redirects
+without authenticating: the cookie-only user API still returns 401. A valid
+login returns **303 See Other** and the resulting authenticated page identifies
+the generated user. Follow only validated public-origin redirects, at most four.
+Read the post-login CSRF token from that page; the pre-login token is not reused.
+The cookie-only user API must identify the user, DAV without a token must fail
+401, and DAV with the authenticated token must return 207 with the correct href.
+Logout then invalidates the saved pre-logout cookie set, verified by another 401.
+Tokens, passwords and cookie values are never persisted in the numeric export.
+These are HTTP-level browser-style flows, not a browser/JavaScript UI test.
+
+The resumable sequence follows the version-matched
+[v2 chunking contract](https://github.com/nextcloud/documentation/blob/0a4dcc31fc296a1cfa3060448c8d37a52c6ff462/developer_manual/client_apis/WebDAV/chunking.rst).
+Start a private upload collection with explicit public Destination and total
+length. Upload the final **53,261-byte** chunk first, then send the full
+**5,242,880-byte** first chunk from a new checked TLS connection. Intermediate
+chunk GET is denied (405). MOVE assembles the numbered chunks; GET verifies all
+**5,296,141 bytes**, SHA-256
+`b42fe73002b08567dc23cdaa265f1b488fd842ae36269ff6e2d089950f803927`.
+The upload collection is gone afterward. Start another upload to the completed
+destination, send its first chunk, DELETE the upload collection without a
+Destination header, and verify collection removal plus unchanged completed
+file bytes. Finally remove the owned application folder.
+
+To accommodate a valid full-size chunk, only the disposable fixture's HTTP
+request/response and per-file spool bounds increase to 8 MiB, with a 16 MiB
+aggregate spool/two-upload cap. Production defaults and PHP multipart limits
+are unchanged. This proves the bundled local-filesystem/SQLite implementation;
+it does not qualify S3/external storage, production upload sizes, expired-upload
+cleanup, abrupt process restart, mid-chunk cancellation, or actual sync clients.
+
+DAV property checks now require the exact decoded public href, a successful
+property status, length and ETag. Three additional local tests cover wrong
+origins/hrefs/lengths, missing or duplicate page tokens, weakened session cookie
+flags and an owned sleeping child. The latter verifies whole-deadline console
+cleanup reaps its process and closes stdin. The TLS client also closes the wrapped socket
+if its ALPN check fails. All **16 Python tests** pass.
+
+The verified private archive contains **61 payload files/252,213 bytes**, including
+all three attempts and the shared helper snapshot. Fixture development corrected
+the expected redirect status and obtained the authenticated session's fresh
+token instead of weakening CSRF checks. Final native counters show 67 completed
+requests, 62 Apache responses using one connection/61 reuses, five native FPM
+responses, and zero partial/active requests, spool reservations, queue waits or
+connect failures. Graceful shutdown leaves no fixture children/runtime data;
+a separate check removes the entire owned temporary namespace after evidence
+hash/mode verification. Production services/configuration/data remain untouched.
+
+Form login/logout, the tested CSRF/cookie contract and a controlled resumable
+upload sequence now have target evidence. HTTP/2 with the application, actual
+sync clients, aliases/spoofed identity, lifecycle/pressure, enabled apps and the
+real deployment profile remain open. Native Nextcloud hosting stays out of scope.
+
+## Repeat the controlled corpus
 
 To repeat, authenticate the exact vendor archive independently first. Supply
 inspected existing executables/modules explicitly; the checker never downloads
@@ -178,8 +248,9 @@ credentials or user data. Keep the baseline and candidate environments equivalen
 
 The verifier defaults to deterministic read-only GET/HEAD/OPTIONS cases. Its
 [explicit disposable mode](VERIFICATION.md#disposable-uploads-and-webdav-sequences)
-can send bounded upload/WebDAV sequences; actual Nextcloud authentication,
-dynamic assertions, large/resumable uploads and sync-client qualification remain open.
+can send bounded upload/WebDAV sequences. The dedicated Nextcloud checker above
+adds authentication/dynamic assertions and a controlled resumable sequence;
+production-size uploads and sync-client qualification remain open.
 The converter now supports the explicit Apache fallback contract in
 [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback), including retained
 source-rule provenance. TCP/Unix/TLS metadata fixtures and an isolated real Apache

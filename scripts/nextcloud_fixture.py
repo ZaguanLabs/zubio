@@ -314,7 +314,7 @@ Timeout 30
 KeepAlive On
 MaxKeepAliveRequests 0
 KeepAliveTimeout 10
-LimitRequestBody 4194304
+LimitRequestBody 8388608
 TypesConfig "{root / 'mime.types'}"
 SSLSessionCache none
 ProxyRequests Off
@@ -369,11 +369,11 @@ AcceptPathInfo On
 [runtime]
 directory = {json.dumps(str(root / 'native'))}
 [limits]
-body_bytes = 4194304
+body_bytes = 8388608
 progress_timeout_seconds = 30
 shutdown_timeout_seconds = 3
-spool_file_bytes = 4194304
-spool_bytes = 8388608
+spool_file_bytes = 8388608
+spool_bytes = 16777216
 spool_uploads = 2
 [[listeners]]
 name = 'fixture'
@@ -464,13 +464,17 @@ request_buffering = true
                                      stdout=output, stderr=output, start_new_session=True)
             try:
                 child.communicate(json.dumps(value).encode(), timeout=90)
-            except subprocess.TimeoutExpired:
+            except BaseException:
+                if child.stdin is not None:
+                    child.stdin.close()
+                if child.poll() is not None:
+                    raise
                 os.killpg(child.pid, signal.SIGTERM)
                 try:
                     child.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=3)
-                raise ValueError("application console deadline")
+                raise
             if child.returncode != 0:
                 raise ValueError("application console failed at " + label + "; inspect private log")
