@@ -92,6 +92,15 @@ removed, rebound or connected to during this inspection. Source checkout and
 persistence/connection-state review are still pending. PHP-FPM reports version
 8.2.35; this alone does not establish which site/pool is qualified.
 
+Subsequent authorized functional checks identify the deployed CoreX 0.53.10
+artifact and locate its Go checkout. The matching executable passes an isolated
+TCP/Unix fixture; live TCP/Unix persistence and temporary loopback Zubio TLS
+comparisons pass. The build records `vcs.modified = true`, so its revision alone
+is not complete source identity. Public API/backend association, two other socket
+paths, the full application corpus and three-way benchmark remain open. See
+[COREX_QUALIFICATION.md](COREX_QUALIFICATION.md) for evidence, exact scope and
+completed temporary-process cleanup.
+
 CoreX: verify deployed source/build, actual TCP/socket endpoints (the example
 `/run/corex/corex.sock` is not evidence), persistence and connection-state behavior,
 idle/request limits, socket/directory ownership, service isolation and restart/

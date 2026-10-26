@@ -4,6 +4,13 @@ No workload throughput/latency or Zubio capacity/overhead claim has been made.
 The actual Apache/CoreX workloads and acceptance budgets remain to be measured.
 Keep private data and authentication fixtures outside git.
 
+Authorized [CoreX functional qualification](COREX_QUALIFICATION.md) now proves
+live TCP/Unix persistence and one connect/three reuses through temporary Zubio
+TLS listeners on fidelity. It does not supply load percentiles or a comparable
+three-way benchmark. Public-API routing versus the verified Unix instance still
+needs association; do not compare different instances and attribute the result
+to transport. All measurement/budget requirements below remain open.
+
 Read-only host observation at **2026-10-26 06:58:25 UTC**:
 
 | Observation | Value / scope |

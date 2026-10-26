@@ -1011,3 +1011,64 @@ conversion and active .htaccess analysis, CoreX persistence/three-way benchmarks
 M0 inventory/budgets, certificate renewal, service/rollback rehearsals, release
 notice packaging and authorized cutover remain open. Nothing was installed,
 started or changed in production. All Zubio-owned Rust still forbids unsafe code.
+
+## Checkpoint 23 — actual CoreX identity, persistence and proxy qualification
+
+Locate the clean CoreX Go checkout and its existing 0.53.10 release artifact.
+A bounded read-only capture verifies that the deployed executable matches that
+artifact byte-for-byte (88,826,018 bytes). Retain executable/source hashes and
+Go build metadata privately; `vcs.modified = true` explicitly prevents treating
+the recorded revision alone as complete source identity. No CoreX source or
+configuration was modified, compiled or pushed.
+
+Use the user's explicit API/SSH testing authorization for bounded functional
+checks. Public HTTPS health succeeds, missing authentication returns 401 and the
+supplied environment key returns 859 models without exposing credentials or
+response values. Actual TCP/Unix listener ownership and three sequential requests
+on each connection prove persistence and matching response hashes. Public-vhost
+association to the verified Unix instance remains unresolved; two other observed
+socket paths remain unavailable and are not used as replacement endpoints.
+
+The checkpoint-22 reproducible Zubio artifact runs on fidelity. Two temporary
+non-root loopback TLS processes proxy the same actual CoreX instance over TCP
+and Unix, preserving four paired health/version/models/auth cases per transport.
+Both private pools show one successful connection and three reuses. Fixture
+certificate verification stays enabled. Both processes stop gracefully and all
+temporary binary/runtime/config/key files are removed. A fresh SSH observation
+confirms cleanup and all three original CoreX processes still running. No live
+service, listener, socket lifecycle or application configuration was changed.
+
+Add an explicitly ignored, original safe-Rust application fixture using that
+exact executable, fresh owned configuration/socket/log paths and a cleared child
+environment. Providers, database, Redis, polling, credits and Realtime are disabled;
+only a disposable key is supplied. Parameterize direct/proxied behavior over TCP
+and Unix, with checked TLS HTTP/1.1 and HTTP/2 sharing each HTTP upstream pool.
+Seven proxied requests use one connection/six reuses. Verify authentication,
+health/version/models, response completion, 502 while the owned backend is stopped,
+separate TCP refusal/Unix-not-found counters and recovery after its restart/rebind.
+Graceful shutdown is checked, with bounded process-group cleanup on failure.
+
+Source and runtime evidence correct two fixture assumptions: CoreX simple auth
+deliberately makes model listing public, so chat completions exercises missing/
+valid credentials; an authenticated empty POST reaches a plain-text 400 parser
+response rather than a JSON error. Preserve exact response bytes/JSON semantics,
+not an invented common error schema. The first startup attempt hit the existing
+fixture deadline; startup diagnostics now include owned stderr, without extending
+the deadline. The targeted final test and full parallel suite both pass.
+
+The complete applicable run passes **173 tests**, including all **nine** external
+cases; default execution is **164 plus nine ignores**. Ownership safety/negative
+control passes for ten crate roots; strict all-target Clippy, offline release build, formatting,
+documentation-link/diff checks and audit/deny pass. The Cargo graph/features are
+unchanged: 170 packages, 1378 RustSec advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, no findings/informational warnings.
+Remote CI remains unverified. The CoreX checkout stays clean and all 137 protected
+Apache snapshot files retain their hashes.
+
+Contracts, private evidence indices and repeatable test command are in
+[COREX_QUALIFICATION.md](COREX_QUALIFICATION.md). This advances M0/M3/CoreX target
+qualification, not full MVP completion. Actual AI streaming/Realtime/disconnect
+workloads, the fair three-way benchmark, source/backend/permission association,
+production budgets and intended-instance restart qualification remain open, as
+do Nextcloud/custom PHP/static application qualification, remaining conversion,
+renewal, service/rollback, notice packaging and authorized cutover gates.

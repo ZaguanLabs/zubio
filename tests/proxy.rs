@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod common;
+#[path = "proxy_runtime/corex.rs"]
+mod corex;
 
 use std::{
     io,
@@ -497,7 +499,11 @@ websocket = true
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        Err("proxy startup timed out".into())
+        Err(format!(
+            "proxy startup timed out: {}",
+            std::fs::read_to_string(&startup_log)?
+        )
+        .into())
     }
     async fn raw(&self, bytes: &[u8]) -> Result<String> {
         let mut socket = tokio::net::TcpStream::connect(self.address).await?;

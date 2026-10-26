@@ -273,6 +273,19 @@ remain in create-new protected output. This is same-host clean-build evidence,
 not independent toolchain validation or full hermeticity. The exact trust and
 recipe limits are in [REPRODUCIBLE_BUILD.md](REPRODUCIBLE_BUILD.md).
 
+Checkpoint 23 adds no Cargo dependency, feature or runtime native boundary.
+The explicitly enabled CoreX fixture uses a hash-identified existing Go release
+artifact matching the deployed executable. Its source/build caveat and observed
+transport/authentication behavior are in
+[COREX_QUALIFICATION.md](COREX_QUALIFICATION.md). It runs unprivileged with a
+cleared environment, owned configuration/log/socket paths, disabled external
+integrations and a disposable key. Safe std/rustix APIs own subprocess groups,
+TLS and HTTP clients; no application implementation or production configuration
+is incorporated into owned code. This external fixture is ignored unless
+deliberately enabled and supplies
+no production credentials to the child. Live comparisons are separately
+authorized evidence, not default test or CI behavior.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),
