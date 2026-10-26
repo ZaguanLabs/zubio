@@ -25,6 +25,14 @@ where the launch sequence permits; server request workloads remain concurrent.
 The backend-refusal test also waits for outstanding launch handshakes before
 rebinding its stopped socket. No startup retry hides a failed bind.
 
+Restartable in-process HTTP backends also choose their initial TCP endpoint
+outside the automatic client-port range. Reserving only after shutdown leaves a
+gap in which a concurrent outgoing connection can take the former listening
+port. Initial endpoint selection now uses the same guarded bounded allocator;
+the non-listening refusal reservation and restart handoff retain their lock.
+Bind errors identify whether refusal reservation or restart failed, rather than
+discarding that phase information. Concurrent request workloads remain enabled.
+
 The real FPM fixture now requires a successful Unix socket connection, matching
 its TCP readiness level, instead of treating socket-file existence as proof of
 a listening backend. EOF probes do not execute application PHP. Stale or

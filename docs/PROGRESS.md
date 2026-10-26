@@ -1126,3 +1126,48 @@ permission association remain open, together with production budgets,
 Nextcloud/custom PHP/static qualification, remaining conversion, renewal,
 service/rollback, notice packaging and authorized cutover gates. All owned Rust
 continues to forbid unsafe code.
+
+## Checkpoint 25 — HTTP/1 disconnect cancellation and measured pool waits
+
+Observe fatal client read errors while HTTP/1 upstream work is pending, for
+ordinary HTTP/FastCGI exchanges and WebSocket handshakes. A completed request
+body previously stopped read polling, so a reset client could retain a waiting
+slot until the queue deadline. Reset observation now drops that pending work.
+Clean write-half closure still permits its response. Bounded read-ahead preserves
+pipelined bytes without dispatching speculative requests; once its header-byte
+budget fills, existing queue/progress deadlines bound further waiting.
+
+Private pool status adds successful, timed-out, cancelled and rejected queue
+outcomes, total wait nanoseconds and lifetime maximum wait. Fast paths do not
+start a clock. Waiting ends before dialing, dropped acquisitions account for
+cancellation, and aggregate duration saturates. The same accounting covers HTTP
+and raw/FastCGI acquisitions without changing their admission/retry policies.
+[CONFIGURATION.md](CONFIGURATION.md) defines snapshot and duration semantics.
+
+Original TCP/Unix wire tests verify queue completion/rejection, distinct timeout
+and reset cancellation for ordinary requests and upgrades, valid half-closed
+clients, and a pipelined 32 KiB body exceeding the read-ahead budget with exact
+bytes preserved. The full run also exposed an existing restart-fixture bind
+failure. That fixture chose an automatic client-range TCP port before reserving
+it after shutdown, leaving an allocation gap. Initial backend endpoints now use
+the guarded allocator outside that range; refusal/restart errors identify their
+phase. The test retains concurrent workloads and does not retry failed binds.
+See [ADR_PROCESS_FIXTURES.md](ADR_PROCESS_FIXTURES.md).
+
+The applicable full run passes **175 Rust tests**, including all **nine** external
+cases; default execution is **166 plus nine ignores**. The focused proxy run
+passes all 25 cases with real CoreX enabled. Ownership safety/negative control
+passes for ten crate roots, strict all-target Clippy and formatting/diff/document
+link checks pass. The offline optimized release build passes. Advisory/license/source checks pass with the unchanged graph:
+170 packages, 1378 RustSec advisories at
+`a78282a1414d6c28cc228c4eae3570451affb0dc`, no findings or informational warnings.
+Remote CI remains unverified. The build uses one job after parallel linkers
+stalled under observed development-host filesystem pressure; no system setting
+or unrelated process is changed.
+
+This advances M2/M3 cancellation/resource evidence and supplies queue measurements
+for the forthcoming CoreX comparison. The fair target benchmark, production
+budgets, actual application/site qualifications, remaining conversion, renewal,
+service/rollback, notice packaging and authorized cutover gates remain open.
+No production configuration/service changes or upstream source copying occurs.
+All owned Rust continues to forbid unsafe code.

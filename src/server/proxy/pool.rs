@@ -34,6 +34,7 @@ pub(in crate::server) struct Pool {
     ready: Notify,
     connect_attempts: AtomicU64,
     connect_failures: ConnectFailures,
+    queue: Queue,
     pub(super) connects: AtomicU64,
     pub(super) exchanges: AtomicU64,
     pub(super) reuses: AtomicU64,
@@ -49,6 +50,88 @@ pub(in crate::server) struct Snapshot {
     connect_failures: FailureSnapshot,
     reuses: u64,
     responses_complete: u64,
+    queue: QueueSnapshot,
+}
+
+#[derive(Default)]
+struct Queue {
+    waits: AtomicU64,
+    completed: AtomicU64,
+    timed_out: AtomicU64,
+    cancelled: AtomicU64,
+    rejected: AtomicU64,
+    total_wait_ns: AtomicU64,
+    max_wait_ns: AtomicU64,
+}
+
+#[derive(serde::Serialize)]
+struct QueueSnapshot {
+    waits: u64,
+    completed: u64,
+    timed_out: u64,
+    cancelled: u64,
+    rejected: u64,
+    total_wait_ns: u64,
+    max_wait_ns: u64,
+}
+
+enum QueueOutcome {
+    Completed,
+    TimedOut,
+    Cancelled,
+}
+
+struct Queued<'a> {
+    queue: &'a Queue,
+    started: Instant,
+    outcome: QueueOutcome,
+}
+
+impl Queue {
+    fn snapshot(&self) -> QueueSnapshot {
+        QueueSnapshot {
+            waits: self.waits.load(Ordering::Relaxed),
+            completed: self.completed.load(Ordering::Relaxed),
+            timed_out: self.timed_out.load(Ordering::Relaxed),
+            cancelled: self.cancelled.load(Ordering::Relaxed),
+            rejected: self.rejected.load(Ordering::Relaxed),
+            total_wait_ns: self.total_wait_ns.load(Ordering::Relaxed),
+            max_wait_ns: self.max_wait_ns.load(Ordering::Relaxed),
+        }
+    }
+    fn entered(&self) -> Queued<'_> {
+        let started = Instant::now();
+        self.waits.fetch_add(1, Ordering::Relaxed);
+        Queued {
+            queue: self,
+            started,
+            outcome: QueueOutcome::Cancelled,
+        }
+    }
+}
+
+impl Queued<'_> {
+    fn finish(mut self, outcome: QueueOutcome) {
+        self.outcome = outcome;
+    }
+}
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        let elapsed = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let _ =
+            self.queue
+                .total_wait_ns
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                    Some(total.saturating_add(elapsed))
+                });
+        self.queue.max_wait_ns.fetch_max(elapsed, Ordering::Relaxed);
+        match self.outcome {
+            QueueOutcome::Completed => &self.queue.completed,
+            QueueOutcome::TimedOut => &self.queue.timed_out,
+            QueueOutcome::Cancelled => &self.queue.cancelled,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
@@ -158,6 +241,7 @@ impl Pool {
             connect_failures: self.connect_failures.snapshot(),
             reuses: self.reuses.load(Ordering::Relaxed),
             responses_complete: self.exchanges.load(Ordering::Relaxed),
+            queue: self.queue.snapshot(),
         }
     }
     pub(in crate::server) fn new(upstream: &Upstream) -> Arc<Self> {
@@ -171,6 +255,7 @@ impl Pool {
             ready: Notify::new(),
             connect_attempts: AtomicU64::new(0),
             connect_failures: ConnectFailures::default(),
+            queue: Queue::default(),
             connects: AtomicU64::new(0),
             exchanges: AtomicU64::new(0),
             reuses: AtomicU64::new(0),
@@ -188,17 +273,18 @@ impl Pool {
         if let Ok(permit) = self.capacity.clone().try_acquire_owned() {
             return self.connect(state, permit).await;
         }
-        let _waiter = self
-            .waiters
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let _waiter = self.waiters.clone().try_acquire_owned().map_err(|_| {
+            self.queue.rejected.fetch_add(1, Ordering::Relaxed);
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
+        let queued = self.queue.entered();
         let deadline = Instant::now() + seconds(self.options.wait_timeout_seconds);
         loop {
             let notified = self.ready.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             if let Some(connection) = self.take_idle() {
+                queued.finish(QueueOutcome::Completed);
                 self.reuses.fetch_add(1, Ordering::Relaxed);
                 return Ok(Lease {
                     connection: Some(connection),
@@ -206,11 +292,13 @@ impl Pool {
                 });
             }
             if let Ok(permit) = self.capacity.clone().try_acquire_owned() {
+                queued.finish(QueueOutcome::Completed);
                 return self.connect(state, permit).await;
             }
-            tokio::time::timeout_at(deadline, notified)
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                queued.finish(QueueOutcome::TimedOut);
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
         }
     }
 
@@ -238,18 +326,25 @@ impl Pool {
         let permit = match self.capacity.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
-                let _waiter = self
-                    .waiters
-                    .clone()
-                    .try_acquire_owned()
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                tokio::time::timeout(
+                let _waiter = self.waiters.clone().try_acquire_owned().map_err(|_| {
+                    self.queue.rejected.fetch_add(1, Ordering::Relaxed);
+                    StatusCode::SERVICE_UNAVAILABLE
+                })?;
+                let queued = self.queue.entered();
+                let permit = match tokio::time::timeout(
                     seconds(self.options.wait_timeout_seconds),
                     self.capacity.clone().acquire_owned(),
                 )
                 .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                {
+                    Ok(result) => result.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+                    Err(_) => {
+                        queued.finish(QueueOutcome::TimedOut);
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                };
+                queued.finish(QueueOutcome::Completed);
+                permit
             }
         };
         let io = self.dial(state, permit).await?;

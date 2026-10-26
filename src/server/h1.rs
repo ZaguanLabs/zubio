@@ -108,7 +108,18 @@ where
         };
         let message_type = codec.borrow().message_type();
         if context.is_proxy() && super::proxy::websocket::requested(&context.headers) {
-            let mut representation = match super::proxy::upgrade(&context).await {
+            let response = {
+                let work = super::proxy::upgrade(&context);
+                tokio::pin!(work);
+                tokio::select! {
+                    result = &mut work => result,
+                    result = read_ahead(&mut reader, &mut input, limits.header_bytes as usize) => {
+                        result?;
+                        work.await
+                    }
+                }
+            };
+            let mut representation = match response {
                 Ok(response) => response,
                 Err(status) => {
                     let mut response = empty(status);
@@ -338,6 +349,32 @@ struct ExchangeBehavior {
 enum ExchangeOutcome {
     Sent(io::Result<bool>, bool),
     BadBody(StatusCode),
+    Reset(io::Error),
+}
+
+enum InputFailure {
+    Body(StatusCode),
+    Reset(io::Error),
+}
+
+// Observe fatal transport reads without discarding a pipelined request. A clean
+// read EOF is a valid write-half close, so the pending response still completes.
+// When bounded read-ahead fills, ordinary response/queue deadlines remain active.
+async fn read_ahead<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    input: &mut BytesMut,
+    limit: usize,
+) -> io::Result<()> {
+    let mut buffer = [0; 8192];
+    while input.len() < limit {
+        let count = buffer.len().min(limit - input.len());
+        let count = reader.read(&mut buffer[..count]).await?;
+        if count == 0 {
+            break;
+        }
+        input.extend_from_slice(&buffer[..count]);
+    }
+    Ok(())
 }
 
 async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
@@ -380,20 +417,25 @@ async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             };
             if matches!(result, Ok(true)) {
                 body_done.store(true, Ordering::Release);
+                read_ahead(reader, input, state.limits.header_bytes as usize)
+                    .await
+                    .map_err(InputFailure::Reset)?;
             }
-            result
+            result.map_err(InputFailure::Body)
         };
         tokio::pin!(output);
         tokio::pin!(input);
         tokio::select! {
             result = &mut input => match result {
                 Ok(complete) => ExchangeOutcome::Sent(output.await, complete),
-                Err(status) => ExchangeOutcome::BadBody(status),
+                Err(InputFailure::Body(status)) => ExchangeOutcome::BadBody(status),
+                Err(InputFailure::Reset(error)) => ExchangeOutcome::Reset(error),
             },
-            result = &mut output => ExchangeOutcome::Sent(result, false),
+            result = &mut output => ExchangeOutcome::Sent(result, body_done.load(Ordering::Acquire)),
         }
     };
     match outcome {
+        ExchangeOutcome::Reset(error) => Err(error),
         ExchangeOutcome::Sent(result, input_complete) => {
             let close = result?;
             context.lease.complete = true;

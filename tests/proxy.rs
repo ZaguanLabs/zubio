@@ -121,7 +121,13 @@ impl Backend {
                 format!("transport = \"unix\"\npath = {path:?}"),
             )
         } else {
-            Self::bind_tcp("127.0.0.1:0".parse()?)?
+            // Restart fixtures must keep their endpoint outside the automatic
+            // client-port allocator, including the gap before refusal reservation.
+            let launch = common::process_lock();
+            let reserved = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let address = reserved.local_addr()?;
+            drop(reserved);
+            Self::bind_tcp(address)?
         };
         Ok(pair)
     }
@@ -761,7 +767,9 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
                     let socket =
                         socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
                     socket.set_reuse_address(true)?;
-                    socket.bind(&address.into())?;
+                    socket
+                        .bind(&address.into())
+                        .map_err(|error| format!("reserve stopped TCP backend: {error}"))?;
                     Some(socket)
                 }
                 zubio::config::Endpoint::Unix { .. } => None,
@@ -798,7 +806,8 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
         let replacement = {
             let _launch = common::process_lock();
             drop(reservation);
-            Backend::restart(&backend.endpoint)?
+            Backend::restart(&backend.endpoint)
+                .map_err(|error| format!("restart backend unix={unix}: {error}"))?
         };
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         assert_eq!(replacement.accepted.load(Ordering::Relaxed), 1);
@@ -1421,7 +1430,10 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
             .write_all(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
             .await?;
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["active_requests"] != 2 {
+        while {
+            let status = zubio::server::control(&server.config, false)?;
+            status["pools"][0]["waiting"] != 1 || status["pools"][0]["queue"]["waits"] != 1
+        } {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -1429,6 +1441,9 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
             .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
             .await?;
         assert!(rejected.starts_with("HTTP/1.1 503 "));
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools"][0]["queue"]["rejected"], 1);
+        assert_eq!(status["pools"][0]["queue"]["completed"], 0);
         backend.release_stream.cancel();
         let mut first_tail = String::new();
         tokio::time::timeout(
@@ -1444,6 +1459,156 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
         .await??;
         assert!(response.starts_with("HTTP/1.1 200 "));
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+        let status = zubio::server::control(&server.config, false)?;
+        let queue = &status["pools"][0]["queue"];
+        assert_eq!(queue["waits"], 1);
+        assert_eq!(queue["completed"], 1);
+        assert_eq!(queue["timed_out"], 0);
+        assert_eq!(queue["cancelled"], 0);
+        assert!(
+            queue["total_wait_ns"]
+                .as_u64()
+                .ok_or("missing queue duration")?
+                > 0
+        );
+        assert_eq!(queue["max_wait_ns"], queue["total_wait_ns"]);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pool_queue_timeout_and_disconnect_record_distinct_wait_outcomes() -> Result {
+    for (unix, websocket) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        // Keep the first gated stream alive while the shorter queue deadline expires.
+        let server = Server::start_timeouts(
+            &scratch,
+            &backend.endpoint,
+            "connections = 1\nidle_connections = 1\nwaiting_requests = 1\nwait_timeout_seconds = 1",
+            false,
+            5,
+            2,
+        )?;
+        let mut first = tokio::net::TcpStream::connect(server.address).await?;
+        first
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut buffer = [0; 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(1), first.read(&mut buffer)).await??;
+        assert!(
+            server
+                .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                .await?
+                .starts_with("HTTP/1.1 503 ")
+        );
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools"][0]["queue"]["timed_out"], 1);
+        assert_eq!(status["pools"][0]["queue"]["waits"], 1);
+        let mut cancelled = tokio::net::TcpStream::connect(server.address).await?;
+        let opening = if websocket {
+            websocket_opening("/ws", "")?
+        } else {
+            b"GET / HTTP/1.1\r\nHost: public.test\r\n\r\n".to_vec()
+        };
+        cancelled.write_all(&opening).await?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["pools"][0]["queue"]["waits"] != 2 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        socket2::SockRef::from(&cancelled).set_linger(Some(Duration::ZERO))?;
+        drop(cancelled);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let status = zubio::server::control(&server.config, false)?;
+            if status["pools"][0]["queue"]["cancelled"] == 1 {
+                assert_eq!(status["pools"][0]["queue"]["timed_out"], 1);
+                assert_eq!(status["pools"][0]["queue"]["completed"], 0);
+                assert_eq!(status["pools"][0]["queue"]["rejected"], 0);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cancelled queue acquisition remained live"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        backend.release_stream.cancel();
+        let mut tail = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), first.read_to_end(&mut tail)).await??;
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_half_closed_clients_preserve_bounded_pipelines_and_request_bodies() -> Result {
+    for (unix, pipeline) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(
+            &scratch,
+            &backend.endpoint,
+            "connections = 1\nidle_connections = 1\nwaiting_requests = 1",
+        )?;
+        let mut first = tokio::net::TcpStream::connect(server.address).await?;
+        first
+            .write_all(b"GET /stream HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut buffer = [0; 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(1), first.read(&mut buffer)).await??;
+        let mut waiting = tokio::net::TcpStream::connect(server.address).await?;
+        waiting
+            .write_all(b"GET / HTTP/1.1\r\nHost: public.test\r\n\r\n")
+            .await?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["pools"][0]["queue"]["waits"] != 1 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // More than the default header budget: read-ahead must pause, preserve
+        // these bytes and resume decoding after the first response completes.
+        let body = vec![b'H'; 32_768];
+        if pipeline {
+            waiting.write_all(format!("POST /echo HTTP/1.1\r\nHost: public.test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await?;
+            waiting.write_all(&body).await?;
+        }
+        waiting.shutdown().await?;
+        backend.release_stream.cancel();
+        let mut original_tail = Vec::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            first.read_to_end(&mut original_tail),
+        )
+        .await??;
+        let mut responses = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), waiting.read_to_end(&mut responses)).await??;
+        assert_eq!(
+            responses
+                .windows(13)
+                .filter(|v| *v == b"HTTP/1.1 200 ")
+                .count(),
+            if pipeline { 2 } else { 1 }
+        );
+        if pipeline {
+            assert!(responses.ends_with(&body));
+        } else {
+            assert!(responses.ends_with(b"backend response"));
+        }
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools"][0]["queue"]["completed"], 1);
+        assert_eq!(status["pools"][0]["queue"]["cancelled"], 0);
+        assert_eq!(status["pools"][0]["queue"]["timed_out"], 0);
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            backend
+                .requests
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            if pipeline { 3 } else { 2 }
+        );
     }
     Ok(())
 }

@@ -461,6 +461,23 @@ request values appear in these counters. Failed attempts release reservations;
 a saturated Unix listen queue returns 502 without retry/spin. Deadline expiry
 returns 504. Subsequent requests can recover after a backend rebind.
 
+The private `queue` object records `waits`, `completed`, `timed_out`, `cancelled`
+and `rejected` acquisitions, plus `total_wait_ns` and `max_wait_ns`. Only requests
+that enter a waiting slot contribute duration; immediate idle/capacity hits and
+rejected admission do not. Completion ends the wait before connection setup, so
+these durations exclude dialing and response latency. Dropping a pending
+acquisition records cancellation. Total duration saturates at the u64 limit.
+Counters are per pool/generation and snapshots are approximate during concurrent
+updates; settled outcomes account for settled waits. The maximum is a lifetime
+maximum, not a value to subtract across two snapshots.
+
+HTTP/1 observes fatal read errors while awaiting upstream work, including an
+upgrade handshake. Read-ahead preserves pipelined bytes up to the configured
+header-byte budget. A clean write-half close still permits its response. Once
+read-ahead fills, reset observation pauses and existing queue/progress deadlines
+bound the pending work; this is deliberately finite buffering, not unlimited
+speculative request ingestion.
+
 Framing is inspected before headers are removed. CL+TE, duplicate lengths,
 unsupported codings and malformed backend fields return 502 before frontend
 commitment. Pool/global-capacity exhaustion returns 503; configured backend
