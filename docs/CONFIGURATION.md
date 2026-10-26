@@ -3,7 +3,7 @@
 **Current implementation:** configuration/discovery, HTTP/TLS static serving
 and fixed TCP/Unix HTTP proxying with pooling, streaming, SSE and HTTP/1.1
 WebSockets. `run`, private
-`status` and `reload` are available. Fixed-script FastCGI/PHP-FPM over both
+`status`, `reload` and local `doctor` diagnostics are available. Fixed-script FastCGI/PHP-FPM over both
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
 an initial snapshot-bound fixed-root HTTP proxy converter is available for both
@@ -19,20 +19,21 @@ cargo build --locked
 cargo run --locked -- check --config config/zubio.example.toml --schema-only
 cargo run --locked -- check --config /absolute/path/zubio.toml
 cargo run --locked -- check --config /absolute/path/zubio.toml --json
+cargo run --locked -- doctor --config /absolute/path/zubio.toml --json
 cargo run --locked -- migrate apache --source /snapshot/httpd/conf/httpd.conf --root /snapshot/httpd --server-root /snapshot/httpd --inspect
 cargo run --locked -- migrate nginx --source /snapshot/nginx/nginx.conf --root /snapshot/nginx --inspect --json --report /protected/new-report.json
 ```
 
-The check and inspect commands do not bind listeners, connect to upstreams, execute server
+The check, doctor and inspect commands do not bind listeners, connect to upstreams, execute server
 commands, load modules, modify source files or activate configurations. Report
 writing requires an explicit path and never overwrites an existing file. New
 reports are private (0600 before umask). A filesystem/write failure can leave an
 incomplete new report; treat a nonzero I/O result as failure and discard it.
 
-Exit codes: 0 valid native configuration; 1 invalid configuration or incomplete/
+Exit codes: 0 valid local checks/native configuration; 1 invalid configuration or incomplete/
 blocking compatibility inspection; 2 invalid invocation; 3 operational/read/
-write failure. Every current migration inspection returns 1 because conversion,
-effective access-policy analysis and deployment equivalence are not implemented.
+write failure. Every migration inspection returns 1 because inspection alone
+cannot establish a runnable candidate or deployment equivalence.
 JSON includes `deployable: false` and explicit limitations. An emitted report is
 not an activation approval. One of `--inspect` or `--dry-run` is required;
 unsupported flags fail. Explicit `--dry-run --deployment
@@ -52,11 +53,24 @@ The [example](../config/zubio.example.toml) has two HTTP upstreams, one using a
 Unix socket and one using TCP, plus explicit proxy routes. Its `.test` names,
 ports and `/run/corex/corex.sock` path are placeholders. Schema-only checking
 needs no deployment resources. Ordinary preflight checks Unix endpoint file
-types, static-root access, PHP-script regular-file access and TLS material. It
-does not dial upstreams, prove socket identity/ACLs, bind a port or validate
-CA trust. TLS preflight
+types and effective-user write access, private writable runtime access,
+static-root access, PHP-script regular-file access and TLS material. Canonical
+runtime/TLS paths inside static roots fail preflight, including through configured
+root aliases. These are diagnostic snapshots; actual runtime operations still
+decide access and enforce confinement. Preflight does not dial upstreams, prove
+socket identity, bind a port or validate CA trust. TLS preflight
 now rejects expired/not-yet-valid chain certificates. Request-time file
 confinement belongs to the runtime, not the check command.
+
+`doctor --config PATH [--json]` adds effective UID/GID, certificate expiry warnings
+(30 days), configured admission/spool budgets, NOFILE planning headroom, runtime
+filesystem capacity and Unix-socket metadata. It uses the same preflight as
+`check` and startup. Report version 1 keeps endpoint paths/authorities/key data
+out of output, uses configuration indices and always says
+`service_health_checked: false`. Warnings do not change a successful exit code;
+resolve relevant warnings before release. It creates no files or connections.
+The full interpretation, service artifact and renewal workflow are in
+[OPERATIONS.md](OPERATIONS.md).
 
 Top-level fields are `schema_version = 1`, `runtime`, `listeners`, `limits`, `upstreams`
 and `sites`. At least one listener/site is required. Maximums: 32 listeners,

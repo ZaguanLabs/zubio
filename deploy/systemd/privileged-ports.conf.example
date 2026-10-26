@@ -1,0 +1,5 @@
+# Optional drop-in for approved listeners below the host's unprivileged boundary.
+# Install separately as /etc/systemd/system/zubio.service.d/ports.conf.
+[Service]
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE

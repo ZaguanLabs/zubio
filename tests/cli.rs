@@ -22,6 +22,14 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
         Some(0)
     );
     let missing = scratch.path().join("missing.toml");
+    let missing_doctor = cli()
+        .args(["doctor", "--json", "--config"])
+        .arg(&missing)
+        .output()?;
+    assert_eq!(missing_doctor.status.code(), Some(3));
+    let json: serde_json::Value = serde_json::from_slice(&missing_doctor.stdout)?;
+    assert_eq!(json["local_checks_passed"], false);
+    assert_eq!(json["diagnostics"][0]["code"], "E_CONFIG_READ");
     assert_eq!(
         cli()
             .args(["check", "--config"])
@@ -41,6 +49,15 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
     assert_eq!(json["valid"], false);
     assert_eq!(
         cli()
+            .args(["doctor", "--config"])
+            .arg(&config)
+            .output()?
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        cli()
             .args(["check", "--not-an-option"])
             .output()?
             .status
@@ -48,6 +65,147 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
         Some(2)
     );
     assert_eq!(cli().arg("run").output()?.status.code(), Some(2));
+    assert_eq!(cli().arg("doctor").output()?.status.code(), Some(2));
+    Ok(())
+}
+
+#[test]
+fn doctor_is_local_read_only_redacted_and_reports_the_effective_fd_budget()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, io, net::TcpListener, os::unix::net::UnixListener};
+    let scratch = common::Scratch::new()?;
+    let launch = common::process_lock();
+    let frontend = TcpListener::bind("127.0.0.1:0")?;
+    let tcp = TcpListener::bind("127.0.0.1:0")?;
+    let socket = scratch.path().join("private-backend.sock");
+    let unix = UnixListener::bind(&socket)?;
+    tcp.set_nonblocking(true)?;
+    unix.set_nonblocking(true)?;
+    fs::create_dir(scratch.path().join("runtime"))?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(
+        scratch.path().join("runtime"),
+        fs::Permissions::from_mode(0o700),
+    )?;
+    let index = scratch.write("public/index.html", "unchanged fixture data")?;
+    let text = format!(
+        r#"schema_version = 1
+[runtime]
+directory = {:?}
+[[listeners]]
+name = "private_listener_name"
+address = {:?}
+[[upstreams]]
+name = "private_tcp_name"
+protocol = "http"
+authority = "private-backend.example.test"
+endpoint = {{ transport = "tcp", address = {:?} }}
+[[upstreams]]
+name = "private_unix_name"
+protocol = "http"
+authority = "private-backend.example.test"
+endpoint = {{ transport = "unix", path = {:?} }}
+[[sites]]
+names = ["private-site.example.test"]
+public_origin = "http://private-site.example.test"
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "static"
+root = {:?}
+"#,
+        scratch.path().join("runtime"),
+        frontend.local_addr()?.to_string(),
+        tcp.local_addr()?.to_string(),
+        socket,
+        index.parent().ok_or("missing root")?
+    );
+    let config = scratch.write("doctor.toml", &text)?;
+    let output = cli()
+        .args(["doctor", "--json", "--config"])
+        .arg(&config)
+        .output()?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(json["report_version"], 1);
+    assert_eq!(json["local_checks_passed"], true);
+    assert_eq!(json["service_health_checked"], false);
+    assert_eq!(json["upstreams"][0]["transport"], "tcp");
+    assert_eq!(
+        json["upstreams"][0]["effective_write_access"],
+        serde_json::Value::Null
+    );
+    assert_eq!(json["upstreams"][1]["socket_metadata_present"], true);
+    assert_eq!(json["upstreams"][1]["effective_write_access"], true);
+    assert!(json["resources"]["runtime_available_bytes"].is_u64());
+    for secret in [
+        "private_listener_name",
+        "private_tcp_name",
+        "private_unix_name",
+        "private-backend.example.test",
+        "private-site.example.test",
+        "private-backend.sock",
+    ] {
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(secret));
+    }
+    // The frontend is deliberately occupied; doctor must neither bind nor dial.
+    assert_eq!(
+        tcp.accept().err().ok_or("doctor dialled TCP")?.kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        unix.accept()
+            .err()
+            .ok_or("doctor dialled Unix socket")?
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read_dir(scratch.path().join("runtime"))?.count(), 0);
+    assert_eq!(fs::read_to_string(&index)?, "unchanged fixture data");
+    assert_eq!(fs::read_to_string(&config)?, text);
+    let limited = Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -n 64 || exit 77; exec \"$@\"",
+            "zubio-doctor-fixture",
+        ])
+        .arg(env!("CARGO_BIN_EXE_zubio"))
+        .args(["doctor", "--json", "--config"])
+        .arg(&config)
+        .output()?;
+    assert_eq!(limited.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&limited.stdout)?;
+    assert_eq!(json["resources"]["nofile_soft"], 64);
+    assert!(
+        json["observations"]
+            .as_array()
+            .ok_or("missing observations")?
+            .iter()
+            .any(|o| o["code"] == "W_NOFILE_BUDGET")
+    );
+    if !rustix::process::geteuid().is_root() {
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o400))?;
+        let denied = cli()
+            .args(["doctor", "--json", "--config"])
+            .arg(&config)
+            .output()?;
+        assert_eq!(denied.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&denied.stdout)?;
+        assert!(
+            json["diagnostics"]
+                .as_array()
+                .ok_or("missing diagnostics")?
+                .iter()
+                .any(|d| d["code"] == "E_SOCKET_ACCESS")
+        );
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    }
+    drop(launch);
     Ok(())
 }
 

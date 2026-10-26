@@ -1,0 +1,40 @@
+[Unit]
+Description=Zubio web server
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=zubio
+Group=zubio
+UMask=0077
+WorkingDirectory=/
+RuntimeDirectory=zubio
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/local/libexec/zubio check --config /etc/zubio/zubio.toml --json
+ExecStart=/usr/local/libexec/zubio run --config /etc/zubio/zubio.toml
+ExecReload=/usr/local/libexec/zubio reload --config /etc/zubio/zubio.toml
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStartSec=60
+TimeoutStopSec=75
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=8192
+LimitCORE=0
+TasksMax=256
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/run/zubio
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

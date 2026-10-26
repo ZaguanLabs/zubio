@@ -7,12 +7,16 @@ Implemented checkpoints provide strict native configuration, bounded read-only
 Apache/nginx inspection, HTTP/1.1 + TLS HTTP/2 static serving, and fixed HTTP
 proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
 WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
-Private status/reload and bounded read-only behavioral comparison are available.
+Private status/reload, local `doctor` diagnostics and bounded read-only behavioral
+comparison are available.
 An initial fixed-root HTTP proxy converter supports Apache and nginx, including
 the documented literal IP policy subset, plus explicit whole-site Apache
 fallback. Broader conversion and application/production qualification remain
 mandatory work.
 No production services have been changed.
+
+The non-root systemd service and deployment/rollback procedures are in
+[OPERATIONS.md](docs/OPERATIONS.md) and [ROLLBACK.md](docs/ROLLBACK.md).
 
 ```console
 cargo build --locked

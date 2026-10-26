@@ -220,6 +220,14 @@ not covered by the Cargo advisory scan. The source comparison never installs
 packages, runs package scripts or touches production services. Its older point
 versions do not qualify the supplied reference versions or deployed modules.
 
+Local `doctor` diagnostics use the existing Rustix 1.1.5 safe `getrlimit`,
+`statvfs` and `accessat` APIs with effective-credential access checks, plus the
+existing bounded PEM/X.509 parsing for certificate-chain dates. There is no new
+crate/feature or owned OS glue. Access metadata and capacity are snapshots;
+runtime operations still enforce access, and the command never changes limits,
+creates spool files or probes upstreams. A child-only low-NOFILE fixture checks
+the budget warning without changing parent/host limits.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),

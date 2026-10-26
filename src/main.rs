@@ -69,6 +69,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Diagnose local deployment files, certificates and budgets without connecting.
+    Doctor {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect or compile supported source sites without activation or source mutation.
     Migrate {
         #[arg(value_enum)]
@@ -130,6 +137,23 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> io::Result<u8> {
     match command {
+        Command::Doctor { config, json } => {
+            let report = zubio::doctor::inspect(&config);
+            let code = if report.diagnostics.iter().any(|d| d.code == "E_CONFIG_READ") {
+                3
+            } else if report.local_checks_passed {
+                0
+            } else {
+                1
+            };
+            if json {
+                print_json(&report)?;
+            } else {
+                let mut stdout = io::stdout().lock();
+                write!(stdout, "{report}")?;
+            }
+            Ok(code)
+        }
         Command::Verify {
             baseline,
             candidate,

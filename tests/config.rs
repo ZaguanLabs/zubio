@@ -477,6 +477,39 @@ fn tls_preflight_accepts_matching_material_and_rejects_mismatched_keys_and_names
     let config = config::parse(Path::new("config.toml"), &site_tls("good.pem", "good.key"))
         .map_err(|e| format!("{e:?}"))?;
     config.preflight().map_err(|e| format!("{e:?}"))?;
+    let doctor_config = s.write("doctor.toml", &site_tls("good.pem", "good.key"))?;
+    let doctor = zubio::doctor::inspect(&doctor_config);
+    assert!(doctor.local_checks_passed, "{doctor:?}");
+    assert_eq!(doctor.certificates.len(), 1);
+    assert!(doctor.certificates[0].not_before_unix < doctor.certificates[0].not_after_unix);
+    assert!(
+        doctor
+            .observations
+            .iter()
+            .any(|o| o.code == "W_CERTIFICATE_EXPIRY" && o.site == Some(0))
+    );
+    let rendered = serde_json::to_string(&doctor)?;
+    assert!(!rendered.contains("corex.example.test"));
+    assert!(!rendered.contains("good.key"));
+    let alias = s.path().join("root-alias");
+    std::os::unix::fs::symlink(s.path(), &alias)?;
+    let exposed = site_tls("good.pem", "good.key").replacen(
+        "kind = \"proxy\"\nupstream = \"corex\"",
+        &format!("kind = \"static\"\nroot = {alias:?}"),
+        1,
+    );
+    let exposed =
+        config::parse(Path::new("exposed.toml"), &exposed).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        exposed
+            .preflight()
+            .err()
+            .unwrap_or_default()
+            .iter()
+            .filter(|d| d.code == "E_RESOURCE_BOUNDARY")
+            .count(),
+        2
+    );
     assert!(!format!("{config:?}").contains("corex.example.test"));
     use std::os::unix::fs::PermissionsExt;
     for mode in [0o644, 0o660] {

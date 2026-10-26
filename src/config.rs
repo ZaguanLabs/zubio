@@ -335,6 +335,10 @@ impl ValidatedConfig {
                     use std::os::unix::fs::MetadataExt;
                     m.uid() == rustix::process::geteuid().as_raw()
                 }
+                && effective_access(
+                    &self.document.runtime.directory,
+                    rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+                )
         }) {
             errors.push(self.issue(
                 "E_RUNTIME",
@@ -347,6 +351,8 @@ impl ValidatedConfig {
                 use std::os::unix::fs::FileTypeExt;
                 if !std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
                     errors.push(self.issue("E_SOCKET", "Unix endpoint must exist and identify an accessible socket; no connection was attempted", upstream.span()));
+                } else if !effective_access(path, rustix::fs::Access::WRITE_OK) {
+                    errors.push(self.issue("E_SOCKET_ACCESS", "Unix endpoint must grant write access to the effective user; run checks as the service identity inside its filesystem view", upstream.span()));
                 }
             }
         }
@@ -358,6 +364,38 @@ impl ValidatedConfig {
                 errors.push(self.issue("E_TLS", "TLS certificate/key permissions, format, validity dates, pair or site names failed validation", entry.span()));
             }
             for route in &site.routes {
+                if let Handler::Static { root, .. } = &route.get_ref().handler
+                    && let Ok(root) = root.canonicalize()
+                {
+                    if self
+                        .document
+                        .runtime
+                        .directory
+                        .canonicalize()
+                        .is_ok_and(|p| p.starts_with(&root))
+                    {
+                        errors.push(self.issue(
+                            "E_RESOURCE_BOUNDARY",
+                            "runtime directory must be outside every static document root",
+                            route.span(),
+                        ));
+                    }
+                    if self
+                        .sites()
+                        .filter_map(|site| site.tls.as_ref())
+                        .any(|tls| {
+                            [&tls.certificate, &tls.key]
+                                .iter()
+                                .any(|p| p.canonicalize().is_ok_and(|p| p.starts_with(&root)))
+                        })
+                    {
+                        errors.push(self.issue(
+                            "E_RESOURCE_BOUNDARY",
+                            "TLS certificate/key files must be outside every static document root",
+                            route.span(),
+                        ));
+                    }
+                }
                 let ok = match &route.get_ref().handler {
                     Handler::Static { root, .. } => std::fs::read_dir(root).is_ok(),
                     Handler::Fastcgi { script, .. } => crate::source::open_regular(script).is_ok(),
@@ -382,6 +420,12 @@ impl ValidatedConfig {
     fn issue(&self, code: &'static str, message: &str, span: Range<usize>) -> Diagnostic {
         Diagnostic::new(code, message, &self.path, &self.text, span)
     }
+}
+
+/// A diagnostic snapshot using effective credentials, never an authorization
+/// token for a later filesystem operation. Runtime opens/connects still decide.
+pub(crate) fn effective_access(path: &Path, access: rustix::fs::Access) -> bool {
+    rustix::fs::accessat(rustix::fs::CWD, path, access, rustix::fs::AtFlags::EACCESS).is_ok()
 }
 
 /// Load a bounded UTF-8 document, then compile its semantic rules.

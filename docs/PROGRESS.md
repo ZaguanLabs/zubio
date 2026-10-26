@@ -614,3 +614,57 @@ renewal, release and cutover gates remain open. The source fixtures use isolated
 Apache 2.4.68/nginx 1.30.4 binaries, not deployed application/module combinations.
 No production workload, service or configuration was changed. No upstream
 implementation, comment, sample or test was copied or translated.
+
+## Checkpoint 16 — local doctor and service/runbook artifacts
+
+- Implement `doctor --config PATH [--json]` with report version 1. It uses shared
+  local preflight and reports effective UID/GID, configured native limits, actual
+  NOFILE, an explicitly estimated FD envelope, runtime filesystem capacity,
+  per-route pool maxima, Unix socket ownership/access and chain validity dates.
+  Certificate expiry within 30 days and capacity/headroom concerns produce
+  actionable warnings. Warnings do not turn exit 0 into deployment approval.
+- Keep diagnosis local and read-only: no bind, upstream/control connection,
+  temporary-file creation, resource-limit change or service operation. Reports
+  use zero-based site/upstream indices and omit endpoints, authorities, hostnames
+  and key material; located errors still identify the configuration file.
+  `service_health_checked` is always false. Runtime opens/connects remain the
+  authority; permission metadata is only a snapshot in the caller's namespace.
+- Extend shared preflight to check effective runtime write/search permission and
+  Unix socket write access. Catch canonical runtime/TLS paths inside static roots
+  before startup, including through configured root aliases. These canonical
+  checks were previously confined to generation preparation; direct lexical
+  containment was already rejected during schema validation.
+- Ship a non-root systemd unit, locked-account sysusers definition, explicit
+  optional privileged-port capability drop-in and loopback static staging config.
+  The unit includes preflight, private runtime/spool storage, bounded restart and
+  OS-resource settings, restricted writes and controlled reload. Its 75-second
+  stop window allows the two default 30-second drain/runtime waits plus margin;
+  real stop behavior under blocked filesystem/control work remains to qualify.
+- Write [OPERATIONS.md](OPERATIONS.md) and [ROLLBACK.md](ROLLBACK.md): installation
+  layout, service identity/filesystem view, doctor interpretation, private
+  readiness, renewal/reload, required release evidence, isolated rehearsal,
+  site-by-site cutover and the inverse switch. Exact production values, sandbox
+  access, application state and recovery measurements remain explicit gates.
+
+The complete run passes **146 tests**, including all four reviewed external
+runtime tests; default execution is **142 plus four explicit ignores**. New CLI
+coverage proves no listener bind, upstream connection or runtime file creation,
+redacted output, standard exit codes, denied Unix socket access and a warning
+under a child-only NOFILE limit of 64. Existing TLS coverage now checks doctor
+expiry warnings and canonical resource-boundary rejection. The staging example
+passes schema validation. Systemd 258.7 verifies the base and optional-port unit
+with only the binary path relocated into this checkout; sysusers dry-run passes
+under an isolated temporary root. No unit/account was installed or activated.
+These checks do not prove target-host service operation.
+
+Formatting, strict all-target Clippy, ownership safety/negative control (ten
+roots), offline release build and audit/deny gates pass locally. No dependency
+or feature changed: 170 packages; RustSec has 1355 advisories at
+`115e418ee9a2ff542fee41db641128fa84483383`. Remote CI remains unverified.
+
+This supplies operational implementation artifacts, not M6 completion. Actual
+static/app/CoreX/custom-PHP/Nextcloud qualification, remaining native conversion,
+CoreX persistence and three-way benchmarks, production inventory/budgets/renewal,
+reproducible release comparison, service/rollback rehearsal and authorized
+cutover remain open. No production workload, service or configuration changed;
+all owned code remains safe Rust. The full MVP remains incomplete.
