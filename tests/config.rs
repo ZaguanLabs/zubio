@@ -79,6 +79,46 @@ fn enforces_private_upstream_addresses_and_nonzero_ports() {
 }
 
 #[test]
+fn rejects_direct_upstream_loops_without_confusing_remote_private_hosts()
+-> Result<(), Box<dyn std::error::Error>> {
+    for listener in ["127.0.0.1:8080", "0.0.0.0:8080"] {
+        for target in ["127.0.0.1:8080", "[::ffff:127.0.0.1]:8080"] {
+            rejected(
+                &EXAMPLE
+                    .replace("127.0.0.1:8080", listener)
+                    .replace("127.0.0.1:3000", target),
+                "E_UPSTREAM_LOOP",
+            );
+        }
+    }
+    rejected(
+        &EXAMPLE
+            .replace("127.0.0.1:8080", "[::]:8080")
+            .replace("127.0.0.1:3000", "[::1]:8080"),
+        "E_UPSTREAM_LOOP",
+    );
+    rejected(
+        &EXAMPLE.replace("/run/corex/corex.sock", "/run/zubio/control.sock"),
+        "E_UPSTREAM_LOOP",
+    );
+    for (listener, target) in [
+        ("0.0.0.0:8080", "10.1.2.3:8080"),
+        ("[::]:8080", "[fd00::2]:8080"),
+        ("127.0.0.1:8080", "127.0.0.2:8080"),
+        ("[::]:8080", "127.0.0.1:8080"),
+    ] {
+        config::parse(
+            Path::new("config.toml"),
+            &EXAMPLE
+                .replace("127.0.0.1:8080", listener)
+                .replace("127.0.0.1:3000", target),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_socket_path_traversal_nul_and_length() {
     for path in [
         "relative.sock".to_string(),

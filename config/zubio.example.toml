@@ -1,5 +1,5 @@
 # Foundation schema example. These are placeholders, not fidelity inventory.
-# There is no `run` command yet. `check --schema-only` needs no deployment files.
+# `check --schema-only` needs no deployment files. `run` requires real resources.
 schema_version = 1
 
 [runtime]

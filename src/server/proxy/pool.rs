@@ -32,6 +32,8 @@ pub(in crate::server) struct Pool {
     waiters: Arc<Semaphore>,
     idle: Mutex<Vec<Connection>>,
     ready: Notify,
+    connect_attempts: AtomicU64,
+    connect_failures: ConnectFailures,
     pub(super) connects: AtomicU64,
     pub(super) exchanges: AtomicU64,
     pub(super) reuses: AtomicU64,
@@ -43,8 +45,63 @@ pub(in crate::server) struct Snapshot {
     idle: usize,
     waiting: usize,
     connects: u64,
+    connect_attempts: u64,
+    connect_failures: FailureSnapshot,
     reuses: u64,
     responses_complete: u64,
+}
+
+#[derive(Default)]
+struct ConnectFailures {
+    not_found: AtomicU64,
+    permission_denied: AtomicU64,
+    refused: AtomicU64,
+    backlog: AtomicU64,
+    resource: AtomicU64,
+    timeout: AtomicU64,
+    invalid_path: AtomicU64,
+    other: AtomicU64,
+}
+
+#[derive(serde::Serialize)]
+struct FailureSnapshot {
+    not_found: u64,
+    permission_denied: u64,
+    refused: u64,
+    backlog: u64,
+    resource: u64,
+    timeout: u64,
+    invalid_path: u64,
+    other: u64,
+}
+
+impl ConnectFailures {
+    fn snapshot(&self) -> FailureSnapshot {
+        FailureSnapshot {
+            not_found: self.not_found.load(Ordering::Relaxed),
+            permission_denied: self.permission_denied.load(Ordering::Relaxed),
+            refused: self.refused.load(Ordering::Relaxed),
+            backlog: self.backlog.load(Ordering::Relaxed),
+            resource: self.resource.load(Ordering::Relaxed),
+            timeout: self.timeout.load(Ordering::Relaxed),
+            invalid_path: self.invalid_path.load(Ordering::Relaxed),
+            other: self.other.load(Ordering::Relaxed),
+        }
+    }
+    fn record(&self, error: &io::Error) {
+        use rustix::io::Errno;
+        let counter = match error.raw_os_error().map(Errno::from_raw_os_error) {
+            Some(Errno::NOENT) => &self.not_found,
+            Some(Errno::ACCESS | Errno::PERM) => &self.permission_denied,
+            Some(Errno::CONNREFUSED) => &self.refused,
+            Some(Errno::AGAIN) => &self.backlog,
+            Some(Errno::MFILE | Errno::NFILE | Errno::NOBUFS | Errno::NOMEM) => &self.resource,
+            Some(Errno::TIMEDOUT) => &self.timeout,
+            Some(Errno::NOTDIR | Errno::NOTSOCK | Errno::NAMETOOLONG) => &self.invalid_path,
+            _ => &self.other,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 struct Resources {
@@ -97,6 +154,8 @@ impl Pool {
                 .count(),
             waiting: self.options.waiting_requests as usize - self.waiters.available_permits(),
             connects: self.connects.load(Ordering::Relaxed),
+            connect_attempts: self.connect_attempts.load(Ordering::Relaxed),
+            connect_failures: self.connect_failures.snapshot(),
             reuses: self.reuses.load(Ordering::Relaxed),
             responses_complete: self.exchanges.load(Ordering::Relaxed),
         }
@@ -110,6 +169,8 @@ impl Pool {
             waiters: Arc::new(Semaphore::new(upstream.pool.waiting_requests as usize)),
             idle: Mutex::new(Vec::new()),
             ready: Notify::new(),
+            connect_attempts: AtomicU64::new(0),
+            connect_failures: ConnectFailures::default(),
             connects: AtomicU64::new(0),
             exchanges: AtomicU64::new(0),
             reuses: AtomicU64::new(0),
@@ -207,11 +268,29 @@ impl Pool {
                 Endpoint::Unix { path } => UnixStream::connect(path).await.map(Transport::Unix),
             }
         };
-        let transport =
-            tokio::time::timeout(seconds(self.options.connect_timeout_seconds), connect)
-                .await
-                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
-                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        self.connect_attempts.fetch_add(1, Ordering::Relaxed);
+        let transport = match tokio::time::timeout(
+            seconds(self.options.connect_timeout_seconds),
+            connect,
+        )
+        .await
+        {
+            Ok(Ok(transport)) => transport,
+            Ok(Err(error)) => {
+                self.connect_failures.record(&error);
+                return Err(if error.kind() == io::ErrorKind::TimedOut {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                });
+            }
+            Err(_) => {
+                self.connect_failures
+                    .timeout
+                    .fetch_add(1, Ordering::Relaxed);
+                return Err(StatusCode::GATEWAY_TIMEOUT);
+            }
+        };
         let activity = Arc::new(Mutex::new(Instant::now()));
         let io = Tracked {
             transport,

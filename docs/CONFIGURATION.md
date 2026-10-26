@@ -71,6 +71,10 @@ global limit errors can point to the document start.
   with nonzero ports. DNS names/public/link-local destinations are not supported
   in this foundation schema. Unix paths forbid NUL/dot components and exceed no
   more than 107 encoded bytes (Linux pathname socket limit excluding terminator).
+  Direct loops to a configured listener (including loopback behind a same-family
+  wildcard) and the runtime control socket are rejected. This cannot detect every
+  host address alias or a backend that forwards traffic back to Zubio; inventory
+  and fallback deployment checks must establish those paths separately.
 - Sites: nonempty unique ASCII DNS `names`, `public_origin`, optional `tls`,
   optional `well_known` explicit prefixes under `/.well-known/`, and explicit
   `routes`. The exception does not expose other hidden children. Wildcards/trailing dots/duplicate host ownership fail;
@@ -302,6 +306,16 @@ request replay occurs after the single send attempt, including idempotent method
 A stale/restarted backend can fail an in-flight request; recovery is not a promise
 of uninterrupted traffic or a reason to retry it.
 
+Private pool status includes `connect_attempts`, successful `connects`, and
+numeric `connect_failures` categories: `not_found`, `permission_denied`, `refused`,
+`backlog` (Linux EAGAIN), `resource`, `timeout`, `invalid_path` and `other`.
+Counters reflect observed kernel errors, not endpoint identity: Linux can report
+ECONNREFUSED for both stale Unix sockets and regular-file replacements. The
+preflight file-type check remains separate. No endpoint paths, raw OS errors or
+request values appear in these counters. Failed attempts release reservations;
+a saturated Unix listen queue returns 502 without retry/spin. Deadline expiry
+returns 504. Subsequent requests can recover after a backend rebind.
+
 Framing is inspected before headers are removed. CL+TE, duplicate lengths,
 unsupported codings and malformed backend fields return 502 before frontend
 commitment. Pool/global-capacity exhaustion returns 503; configured backend
@@ -342,6 +356,9 @@ deadline in each direction, generation retirement and shutdown bound its lifetim
 Opposite-direction keepalives cannot extend a blocked writer's deadline. Zubio
 relays frames opaquely; the application remains responsible for frame semantics.
 
-These are local implementation tests, not CoreX/Nextcloud qualification. Extended
-restart/rebind/backlog/cancellation cases, real CoreX persistence/benchmarks and
-Nextcloud disposable-data workflows remain required M3 work.
+Local tests cover restart/rebind over both transports, closed-idle eviction,
+missing/stale/replaced/denied Unix endpoints, saturated listen queues, stalled
+headers/bodies, and actual accepted-connection isolation across routes, sites
+and generations. These are not CoreX/Nextcloud qualification. Actual CoreX
+persistence/restart/benchmarks, remaining fault/cancellation breadth and Nextcloud
+disposable-data workflows remain required M3 work.

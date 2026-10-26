@@ -170,6 +170,35 @@ benchmarks, and Nextcloud disposable-data workflows remain M3 gates. Actual
 inventory, production budgets, broader M2 qualification, FPM, conversion and
 release/cutover evidence remain mandatory. No production services were changed.
 
+## Checkpoint 6 — backend failure recovery and pool isolation
+
+- Private numeric counters distinguish connection attempts and observed missing,
+  denied, refused, backlog, resource, timeout, invalid-path and other failures.
+  No endpoint or OS error text is exposed. Kernel errors are not presented as
+  proof of endpoint identity; Linux regular-file replacements can report refused.
+- Real socket tests stop/rebind TCP and Unix backends, remove/replace a Unix
+  path, deny access and saturate a finite Unix listen queue. Sixteen consecutive
+  backlog failures perform exactly sixteen attempts and release socket/request/
+  waiter reservations. Zubio does not unlink or replace the upstream inode.
+- Fault injection stalls headers and bodies: 504 before commitment, incomplete
+  original response after commitment, no replay or appended response, and prompt
+  reservation release. Closed idle backend sockets release physical reservations.
+- Backend accept counts verify separate pools for routes/sites sharing the same
+  endpoint and new connections after a generation change.
+- Configuration rejects direct frontend/control-socket upstream loops, including
+  loopback through a wildcard listener and mapped IPv4 targets. It does not infer
+  host interface aliases or indirect backend forwarding behavior.
+
+All **67 tests**, formatting, ownership safety/negative control, strict Clippy,
+offline release build and dependency checks pass locally. No dependency changes.
+The socket-permission scenario runs as the non-root development user; root test
+runs cannot establish that DAC denial. Remote CI remains unverified.
+
+These original fixtures extend M3 implementation evidence. Actual CoreX source/
+persistence and restart evidence, three-way benchmarks, the inventoried application
+suite and Nextcloud disposable-data/fallback qualification remain mandatory;
+M0/M2 and M4–M6 gates remain open. No production service/configuration changes.
+
 Commit/push each successful implementation checkpoint after its required local
 checks. Keep live-environment and production acceptance gates pending until
 their evidence exists; do not equate a checkpoint commit with a production-ready

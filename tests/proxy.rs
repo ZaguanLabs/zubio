@@ -57,6 +57,15 @@ struct Backend {
 }
 impl Backend {
     fn raw(unix: bool, scratch: &common::Scratch, response: Vec<u8>) -> Result<Self> {
+        Self::raw_timed(unix, scratch, response, Duration::ZERO, Duration::ZERO)
+    }
+    fn raw_timed(
+        unix: bool,
+        scratch: &common::Scratch,
+        response: Vec<u8>,
+        before: Duration,
+        after: Duration,
+    ) -> Result<Self> {
         let (listener, endpoint) = Self::bind(unix, scratch)?;
         let accepted = Arc::new(AtomicU64::new(0));
         let count = accepted.clone();
@@ -85,7 +94,9 @@ impl Backend {
                                 Err(io::Error::other("fixture request exceeded limit"))
                             };
                             if !matches!(tokio::time::timeout(Duration::from_secs(2), head).await, Ok(Ok(()))) { return; }
+                            tokio::time::sleep(before).await;
                             let _ = socket.write_all(&response).await;
+                            tokio::time::sleep(after).await;
                             let _ = socket.shutdown().await;
                         });
                     }
@@ -109,21 +120,51 @@ impl Backend {
                 format!("transport = \"unix\"\npath = {path:?}"),
             )
         } else {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-            listener.set_nonblocking(true)?;
-            let endpoint = format!(
-                "transport = \"tcp\"\naddress = {:?}",
-                listener.local_addr()?.to_string()
-            );
-            (
-                Listener::Tcp(tokio::net::TcpListener::from_std(listener)?),
-                endpoint,
-            )
+            Self::bind_tcp("127.0.0.1:0".parse()?)?
         };
         Ok(pair)
     }
+    fn bind_tcp(address: std::net::SocketAddr) -> Result<(Listener, String)> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&address.into())?;
+        socket.listen(128)?;
+        socket.set_nonblocking(true)?;
+        let listener: std::net::TcpListener = socket.into();
+        let endpoint = format!(
+            "transport = \"tcp\"\naddress = {:?}",
+            listener.local_addr()?.to_string()
+        );
+        Ok((
+            Listener::Tcp(tokio::net::TcpListener::from_std(listener)?),
+            endpoint,
+        ))
+    }
     fn start(unix: bool, scratch: &common::Scratch) -> Result<Self> {
         let (listener, endpoint) = Self::bind(unix, scratch)?;
+        Self::serving(listener, endpoint)
+    }
+    fn restart(endpoint: &str) -> Result<Self> {
+        let (listener, endpoint) = match toml::from_str::<zubio::config::Endpoint>(endpoint)? {
+            zubio::config::Endpoint::Tcp { address } => Self::bind_tcp(address)?,
+            zubio::config::Endpoint::Unix { path } => {
+                // This is the fixture's own listener, stopped by the caller.
+                std::fs::remove_file(&path)?;
+                (
+                    Listener::Unix(tokio::net::UnixListener::bind(&path)?),
+                    endpoint.to_owned(),
+                )
+            }
+        };
+        Self::serving(listener, endpoint)
+    }
+    async fn halt(&mut self) {
+        self.stop.cancel();
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        tokio::task::yield_now().await;
+    }
+    fn serving(listener: Listener, endpoint: String) -> Result<Self> {
         let accepted = Arc::new(AtomicU64::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = CancellationToken::new();
@@ -464,6 +505,246 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pools_are_isolated_by_route_site_and_generation() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let mut configuration = std::fs::read_to_string(&server.config)?;
+        configuration.push_str(
+            r#"
+[[sites.routes]]
+prefix = "/separate"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "backend"
+[[sites]]
+names = ["other.test"]
+public_origin = "http://other.test"
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "backend"
+"#,
+        );
+        std::fs::write(&server.config, &configuration)?;
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        for _ in 0..2 {
+            for (path, host) in [
+                ("/", "public.test"),
+                ("/separate", "public.test"),
+                ("/", "other.test"),
+            ] {
+                assert!(
+                    server
+                        .raw(
+                            format!(
+                                "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+                            )
+                            .as_bytes()
+                        )
+                        .await?
+                        .starts_with("HTTP/1.1 200 ")
+                );
+            }
+        }
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 3);
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools_total"], 3);
+        for pool in status["pools"].as_array().ok_or("missing pools")? {
+            assert_eq!(pool["connects"], 1);
+            assert_eq!(pool["reuses"], 1);
+        }
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        assert!(
+            server
+                .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                .await?
+                .starts_with("HTTP/1.1 200 ")
+        );
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 4);
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools"][0]["connects"], 1);
+        assert_eq!(status["pools"][0]["reuses"], 0);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let mut backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let request = b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n";
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+        backend.halt().await;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while zubio::server::control(&server.config, false)?["upstream_connections"] != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "closed idle backend retained a reservation"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools"][0]["connect_failures"]["refused"], 1);
+        assert_eq!(status["pools"][0]["connect_attempts"], 2);
+        let replacement = Backend::restart(&backend.endpoint)?;
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
+        assert_eq!(replacement.accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            replacement
+                .requests
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            1
+        );
+        assert_eq!(
+            zubio::server::control(&server.config, false)?["pools"][0]["connect_attempts"],
+            3
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unix_endpoint_failures_and_backlog_do_not_retry_or_leak_resources() -> Result {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let scratch = common::Scratch::new()?;
+    let mut backend = Backend::start(true, &scratch)?;
+    let server = Server::start(
+        &scratch,
+        &backend.endpoint,
+        "reuse = false\nidle_connections = 0\nconnect_timeout_seconds = 1",
+    )?;
+    backend.halt().await;
+    let path = scratch.path().join("backend.sock");
+    let request = b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n";
+    assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
+    std::fs::remove_file(&path)?;
+    assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
+    scratch.write("backend.sock", "regular file, never a backend")?;
+    assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
+    let status = zubio::server::control(&server.config, false)?;
+    assert_eq!(status["pools"][0]["connect_failures"]["not_found"], 1);
+    // Linux reports ECONNREFUSED for both a stale socket and a regular file;
+    // counters describe kernel errors, not a claimed endpoint-identity check.
+    assert_eq!(status["pools"][0]["connect_failures"]["refused"], 2);
+    std::fs::remove_file(&path)?;
+    let listener = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    listener.set_nonblocking(true)?;
+    let address = socket2::SockAddr::unix(&path)?;
+    listener.bind(&address)?;
+    listener.listen(1)?;
+    if !rustix::process::geteuid().is_root() {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0))?;
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
+        assert_eq!(
+            zubio::server::control(&server.config, false)?["pools"][0]["connect_failures"]["permission_denied"],
+            1
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let before = std::fs::metadata(&path)?;
+    let mut queued = Vec::new();
+    let mut full = false;
+    for _ in 0..16 {
+        let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        match socket.connect(&address) {
+            Ok(()) => queued.push(socket),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                full = true;
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    assert!(
+        full && !queued.is_empty(),
+        "fixture did not saturate its Unix backlog"
+    );
+    let attempts = zubio::server::control(&server.config, false)?["pools"][0]["connect_attempts"]
+        .as_u64()
+        .ok_or("missing attempts")?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    for _ in 0..16 {
+        assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
+    }
+    assert!(
+        Instant::now() < deadline,
+        "backlog rejection was not bounded"
+    );
+    let status = zubio::server::control(&server.config, false)?;
+    assert_eq!(status["pools"][0]["connect_failures"]["backlog"], 16);
+    assert_eq!(status["pools"][0]["connect_attempts"], attempts + 16);
+    assert_eq!(status["upstream_connections"], 0);
+    assert_eq!(status["active_requests"], 0);
+    assert_eq!(status["pools"][0]["waiting"], 0);
+    let after = std::fs::metadata(&path)?;
+    assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_backend_headers_and_bodies_fail_once_and_release_resources() -> Result {
+    for unix in [false, true] {
+        for committed in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let pause = Duration::from_secs(4);
+            let backend = Backend::raw_timed(
+                unix,
+                &scratch,
+                if committed {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial".to_vec()
+                } else {
+                    Vec::new()
+                },
+                if committed { Duration::ZERO } else { pause },
+                if committed { pause } else { Duration::ZERO },
+            )?;
+            let server = Server::start(&scratch, &backend.endpoint, "")?;
+            let response = server
+                .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                .await?;
+            if committed {
+                assert!(response.starts_with("HTTP/1.1 200 "));
+                assert!(response.ends_with("partial"));
+            } else {
+                assert!(response.starts_with("HTTP/1.1 504 "));
+            }
+            assert_eq!(response.matches("HTTP/1.1 ").count(), 1);
+            assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                let status = zubio::server::control(&server.config, false)?;
+                if status["upstream_connections"] == 0 && status["active_requests"] == 0 {
+                    assert_eq!(status["pools"][0]["connect_attempts"], 1);
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed-out backend retained resources"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

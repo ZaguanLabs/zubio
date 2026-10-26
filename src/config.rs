@@ -546,6 +546,27 @@ impl ValidatedConfig {
                     entry.span(),
                 );
             }
+            let loops_back = match &u.endpoint {
+                Endpoint::Tcp { address } => d.listeners.iter().any(|listener| {
+                    let listener = listener.get_ref().address;
+                    let target = match address.ip() {
+                        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4),
+                        ip => ip,
+                    };
+                    listener.port() == address.port()
+                        && listener.is_ipv4() == target.is_ipv4()
+                        && (listener.ip() == target
+                            || (listener.ip().is_unspecified() && target.is_loopback()))
+                }),
+                Endpoint::Unix { path } => path == &d.runtime.directory.join("control.sock"),
+            };
+            if loops_back {
+                add(
+                    "E_UPSTREAM_LOOP",
+                    "upstream targets a configured frontend listener or the private control socket",
+                    entry.span(),
+                );
+            }
             if (u.protocol == UpstreamProtocol::Http
                 && !u.authority.as_deref().is_some_and(valid_authority))
                 || (u.protocol == UpstreamProtocol::Fastcgi && u.authority.is_some())
