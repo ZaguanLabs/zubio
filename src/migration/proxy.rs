@@ -1,4 +1,5 @@
 mod access;
+mod response_headers;
 
 use super::{Fallback, Issue};
 use crate::{
@@ -26,6 +27,8 @@ pub(super) struct Plan {
     pool: config::Pool,
     access: config::Access,
     pub access_rules: BTreeSet<usize>,
+    response_headers: Vec<config::ResponseHeader>,
+    pub header_rules: BTreeSet<usize>,
 }
 
 fn args(source: &Report, id: usize) -> &[String] {
@@ -68,6 +71,13 @@ pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str,
             Disposition::Supported,
             "S_ACCESS_SUBSET",
             "literal source address policy; effective context, inheritance, ordered decisions and native network budgets are checked before output",
+        );
+    }
+    if response_headers::supports(source, r) {
+        return (
+            Disposition::Supported,
+            "S_RESPONSE_HEADERS",
+            "literal response-header policy; table semantics, status selection, inheritance and native budgets are checked before output",
         );
     }
     let a = args(source, r.id);
@@ -470,6 +480,7 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
         ));
     }
     let (access, access_rules) = access::plan(source, scope, ids, &levels)?;
+    let (response_headers, header_rules) = response_headers::plan(source, scope, ids, &levels)?;
     Ok(Plan {
         scope,
         cohort,
@@ -483,6 +494,8 @@ fn build_plan(source: &Report, scope: usize, ids: &[usize], origin: String) -> R
         pool: closed_pool(),
         access,
         access_rules,
+        response_headers,
+        header_rules,
     })
 }
 
@@ -669,6 +682,8 @@ fn fallback_inner(
         pool: contract.pool,
         access: config::Access::default(),
         access_rules: BTreeSet::new(),
+        response_headers: vec![],
+        header_rules: BTreeSet::new(),
     })
 }
 
@@ -859,6 +874,37 @@ pub(super) fn emit(
             ));
         }
         text.push_str("[[sites.routes]]\nprefix = \"/\"\n");
+        if !plan.header_rules.is_empty() {
+            text.push_str("response_headers = [\n");
+            for rule in &plan.response_headers {
+                let operation = match rule.operation {
+                    config::HeaderOperation::Set => "set",
+                    config::HeaderOperation::Add => "add",
+                    config::HeaderOperation::Prepend => "prepend",
+                    config::HeaderOperation::Remove => "remove",
+                };
+                text.push_str(&format!(
+                    "  {{ name = {}, operation = {}",
+                    q(&rule.name)?,
+                    q(operation)?
+                ));
+                if let Some(value) = &rule.value {
+                    text.push_str(&format!(", value = {}", q(value)?));
+                }
+                if let Some(statuses) = &rule.statuses {
+                    text.push_str(&format!(
+                        ", statuses = [{}]",
+                        statuses
+                            .iter()
+                            .map(u16::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                text.push_str(" },\n");
+            }
+            text.push_str("]\n");
+        }
         if !plan.access_rules.is_empty()
             || plan.access.allow.is_some()
             || !plan.access.deny.is_empty()

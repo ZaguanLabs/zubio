@@ -357,6 +357,70 @@ fn body(response: &str) -> &str {
 }
 
 #[test]
+fn response_headers_cover_selected_errors_order_status_and_atomic_reload() -> Result {
+    let server = Server::new(false, "")?;
+    let policy = server.text.replacen("well_known = [\"/.well-known/acme-challenge/\"]", "well_known = [\"/.well-known/acme-challenge/\"]\nresponse_headers = [{name='X-Site', operation='set', value='old'}, {name='X-Order', operation='add', value='site'}, {name='X-Success', operation='set', value='yes', statuses=[200]}]", 1).replacen("prefix = \"/\"", "prefix = \"/\"\nresponse_headers = [{name='X-Order', operation='add', value='route'}, {name='X-Route', operation='set', value='root'}]", 1);
+    fs::write(&server.config, &policy)?;
+    assert!(server.reload()?);
+    for (method, path, expected) in [
+        ("GET", "/data.txt", 200),
+        ("HEAD", "/data.txt", 200),
+        ("GET", "/missing", 404),
+        ("GET", "/.env", 403),
+        ("POST", "/data.txt", 405),
+    ] {
+        let response = server.request(method, path, "")?;
+        status(&response, expected);
+        assert_eq!(header(&response, "x-site"), Some("old"));
+        assert_eq!(header(&response, "x-route"), Some("root"));
+        assert_eq!(
+            header(&response, "x-success"),
+            (expected == 200).then_some("yes")
+        );
+        let values = response
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(n, _)| n.eq_ignore_ascii_case("x-order"))
+            .map(|(_, v)| v.trim())
+            .collect::<Vec<_>>();
+        assert_eq!(values, ["site", "route"]);
+    }
+    let denied = server.request("GET", "/denied", "")?;
+    status(&denied, 403);
+    assert_eq!(header(&denied, "x-site"), Some("old"));
+    assert_eq!(header(&denied, "x-route"), None);
+    let unknown =
+        server.raw(b"GET / HTTP/1.1\r\nHost: unknown.test\r\nConnection: close\r\n\r\n")?;
+    assert_eq!(header(&unknown, "x-site"), None);
+    fs::write(&server.config, policy.replace("value='old'", "value='new'"))?;
+    assert!(server.reload()?);
+    assert_eq!(
+        header(&server.request("GET", "/", "")?, "x-site"),
+        Some("new")
+    );
+    fs::write(
+        &server.config,
+        policy.replace("name='X-Site'", "name='Content-Length'"),
+    )?;
+    let client = server.scratch.write("control-client.toml", &policy)?;
+    assert_eq!(zubio::server::control(&client, true)?["reloaded"], false);
+    assert_eq!(
+        header(&server.request("GET", "/", "")?, "x-site"),
+        Some("new")
+    );
+    fs::write(
+        &server.config,
+        policy.replace("well_known =", "access = {allow=[]}\nwell_known ="),
+    )?;
+    assert!(server.reload()?);
+    let denied = server.request("GET", "/data.txt", "")?;
+    status(&denied, 403);
+    assert_eq!(header(&denied, "x-site"), Some("old"));
+    assert_eq!(header(&denied, "x-route"), None);
+    Ok(())
+}
+
+#[test]
 fn static_files_validators_ranges_and_protected_paths() -> Result {
     let server = Server::new(false, "")?;
     let response = server.request("GET", "/data.txt", "")?;
@@ -863,6 +927,8 @@ fn slow_readers_release_budgets_without_buffering_whole_files() -> Result {
 #[test]
 fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
     let server = Server::new(true, "")?;
+    fs::write(&server.config, server.text.replacen("names = [\"one.test\", \"alias.test\"]", "names = [\"one.test\", \"alias.test\"]\nresponse_headers = [{name='X-TLS-Policy', operation='add', value='once'}]", 1))?;
+    assert!(server.reload()?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -892,6 +958,7 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
         let mut response = String::new();
         socket.read_to_string(&mut response).await?;
         status(&response, 421);
+        assert_eq!(header(&response, "x-tls-policy"), None);
         let mut socket = connector
             .connect(
                 ServerName::try_from("one.test")?,
@@ -904,6 +971,7 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
         let mut response = String::new();
         socket.read_to_string(&mut response).await?;
         assert_eq!(body(&response), "0123456789");
+        assert_eq!(header(&response, "x-tls-policy"), Some("once"));
         let unknown = connector
             .connect(
                 ServerName::try_from("unknown.test")?,
@@ -929,6 +997,7 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
         let (response, _) = client.send_request(request, true)?;
         let response = tokio::time::timeout(Duration::from_secs(5), response).await??;
         assert_eq!(response.status(), 206);
+        assert_eq!(response.headers()["x-tls-policy"], "once");
         let mut receive = response.into_body();
         let mut bytes = Vec::new();
         while let Some(data) = receive.data().await {
@@ -937,6 +1006,13 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
             bytes.extend_from_slice(&data);
         }
         assert_eq!(bytes, b"2345");
+        let request = http::Request::builder()
+            .uri("https://one.test/denied")
+            .body(())?;
+        let (response, _) = client.send_request(request, true)?;
+        let response = response.await?;
+        assert_eq!(response.status(), 403);
+        assert_eq!(response.headers()["x-tls-policy"], "once");
         let request = http::Request::builder().uri("https://two.test/").body(())?;
         let (response, _) = client.send_request(request, true)?;
         assert_eq!(response.await?.status(), 421);

@@ -457,6 +457,8 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                                     evaluation.generated.push(
                                         if plan.access_rules.contains(&evaluation.rule) {
                                             format!("sites[{index}].routes[0].access")
+                                        } else if plan.header_rules.contains(&evaluation.rule) {
+                                            format!("sites[{index}].routes[0].response_headers")
                                         } else {
                                             format!("sites[{index}]")
                                         },

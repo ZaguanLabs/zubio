@@ -3,8 +3,8 @@
 Discovery and an initial fixed-root HTTP proxy converter are implemented for
 Apache and nginx. A bounded read-only [manifest-based verifier](VERIFICATION.md)
 compares deterministic cases. Explicit whole-site Apache fallback generation is
-available with a complete operator contract. Literal address-policy conversion
-is implemented; static/PHP/header conversion, broader access policy and the
+available with a complete operator contract. Literal address/response-header
+conversion is implemented; static/PHP conversion, broader access/header policy and the
 full application corpus remain required M5 work.
 Current `migrate --inspect` commands always exit 1 with `deployable: false`;
 a readable report with zero syntax diagnostics is not a migration approval.

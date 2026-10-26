@@ -668,3 +668,66 @@ CoreX persistence and three-way benchmarks, production inventory/budgets/renewal
 reproducible release comparison, service/rollback rehearsal and authorized
 cutover remain open. No production workload, service or configuration changed;
 all owned code remains safe Rust. The full MVP remains incomplete.
+
+
+## Checkpoint 17 — literal response headers and source semantics
+
+- Add typed site/route response-header rules: ordered set, add, prepend and
+  remove, with optional explicit final-status selection. Precompile them into
+  immutable generations. Keep protocol/framing/negotiation and typed
+  representation metadata reserved; reject invalid names, control/edge-space
+  values and contradictory operations. Bound combined policies to 32 rules,
+  8192 name/value bytes, 2048-byte values and configured header headroom.
+- Finalize headers once for HTTP/1.1 and TLS HTTP/2, including selected access/
+  handler errors and WebSocket 101. Site denial uses site policy; route denial
+  uses both policies. Invalid/unknown identity or SNI disagreement cannot borrow
+  another site's fields. Interim responses remain separate. Static, redirect,
+  HTTP/fallback and FPM use the shared finalization; failed reload retains the
+  previous policy with its generation.
+- Check the explicit combined response map before commitment when policy is
+  present. Overflow discards the original representation and prepared body,
+  releases backend admission and emits empty 500 with the applicable error
+  policy. No replay or backend body bytes are permitted. Both frontend protocols
+  and backend transports pass this case, with exactly one backend connection.
+- Convert global/VirtualHost Apache literal always-set and normal-unset rules
+  without flattening its two header tables. A lone always-set prepends its value
+  to backend values; pairing a normal unset yields a replacement. Effective
+  overrides retain the last always-set value. Other tables/actions/conditional
+  or formatted values and unresolved directory contexts remain blockers.
+- Convert nginx literal add_header with default/always status behavior and
+  inherited on/off/merge modes. Resolve the whole ordered array at each level,
+  including local-before-parent merge and inherited mode resets. Empty values
+  affect inheritance without emitting a field; nonempty all-space values emit
+  an empty field. Normalize source edge spaces as HTTP optional whitespace so
+  generated native values remain valid for HTTP/2.
+- Emit real response-header arrays and source pointers even when empty. Keep
+  fallback header policy at Apache without generating a second native copy.
+  Unknown forms and work/output limits block generation. Source report/value
+  redaction, private exports and the strict verifier remain unchanged.
+
+The final complete run passes all **152 tests**, including five explicitly enabled
+reviewed external-runtime tests; default execution is **147 plus five ignores**.
+The final source fixture covers **15 scenarios × two backend transports × 14
+statuses**: 30 source/candidate pairs, 420 paired responses and 840 requests.
+It checks duplicate policy/cache/cookie values, backend body bytes, empty/space
+values, inherited overrides and three-level merge/reset. Source bytes remain
+unchanged. Native coverage checks selected errors, protocol/identity separation,
+reload retention, FPM, WebSocket policy exactly once, and H1/H2 overflow with no
+body disclosure/replay or retained admission. The source test binaries remain
+isolated Apache 2.4.68/nginx 1.30.4; deployed modules/apps are not qualified.
+
+Formatting, strict all-target Clippy, ownership safety/negative control (ten
+roots), offline release build and audit/deny gates pass locally. No dependency
+or feature changed: 170 packages; RustSec has 1355 advisories at
+`3d65a7beca3005af293a420e7c1ee3c61e749d09`. Remote CI remains unverified. Exact
+contracts, source references and limits are in
+[ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md), [CONVERSION.md](CONVERSION.md)
+and [CONFIGURATION.md](CONFIGURATION.md). No upstream implementation, comment,
+sample or test was copied or translated; all owned Rust remains safe.
+
+This advances the required header-conversion work, not full M5/MVP completion.
+Static/PHP/redirect and broader policy conversion, native .htaccess analysis,
+actual application qualification, CoreX persistence/three-way measurements and
+M0/M6 production inventory, budgets, renewal, reproducible release, service/
+rollback rehearsal and authorized cutover remain open. No production workload,
+service or configuration was changed.

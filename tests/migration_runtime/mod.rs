@@ -103,7 +103,15 @@ impl Backend {
                     })
                     .unwrap_or_default();
                 let body = format!("target={target}\nhost={host}\n");
-                let (status, extra) = if target == "/redirect" {
+                let (status, extra) = if let Some(status) = target
+                    .strip_prefix("/headers/")
+                    .and_then(|s| s.parse::<u16>().ok())
+                {
+                    (
+                        status,
+                        "X-Policy: backend-one\r\nX-Policy: backend-two\r\nX-Unset: backend\r\nCache-Control: public\r\n",
+                    )
+                } else if target == "/redirect" {
                     (
                         302,
                         "Location: https://public.test/destination?fixture=1\r\n",
@@ -111,10 +119,18 @@ impl Backend {
                 } else {
                     (200, "")
                 };
+                let length = if status == 204 {
+                    String::new()
+                } else {
+                    format!("Content-Length: {}\r\n", body.len())
+                };
                 let response = format!(
-                    "HTTP/1.1 {status} Fixture\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\nSet-Cookie: one=1; HttpOnly\r\nSet-Cookie: two=2; Secure\r\n{extra}\r\n{}",
-                    body.len(),
-                    if method == "HEAD" { "" } else { &body }
+                    "HTTP/1.1 {status} Fixture\r\nContent-Type: text/plain\r\n{length}Connection: close\r\nSet-Cookie: one=1; HttpOnly\r\nSet-Cookie: two=2; Secure\r\n{extra}\r\n{}",
+                    if method == "HEAD" || matches!(status, 204 | 304) {
+                        ""
+                    } else {
+                        &body
+                    }
                 );
                 let _ = socket.write_all(response.as_bytes());
             }
@@ -423,6 +439,7 @@ fn source_command(
                 ("unixd_module", "mod_unixd.so"),
                 ("authz_core_module", "mod_authz_core.so"),
                 ("authz_host_module", "mod_authz_host.so"),
+                ("headers_module", "mod_headers.so"),
                 ("proxy_module", "mod_proxy.so"),
                 ("proxy_http_module", "mod_proxy_http.so"),
             ] {
@@ -696,6 +713,186 @@ fn real_source_address_policies_match_decisions_and_backend_admission() -> Resul
                     if *status == 200 { 2 } else { 0 },
                     "denied requests must never reach a backend"
                 );
+            }
+            assert_eq!(
+                fs::read_to_string(scratch.path().join("source/server.conf"))?,
+                source_text
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
+fn real_source_literal_response_headers_preserve_tables_inheritance_and_statuses() -> Result {
+    use zubio::{discovery::SourceKind, migration};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison fixture must run unprivileged".into());
+    }
+    let cases = [
+        (
+            SourceKind::Apache,
+            apache("Header always set X-Policy \" front \""),
+        ),
+        (
+            SourceKind::Apache,
+            apache("Header unset X-Policy\nHeader always set X-Policy front\nHeader unset X-Unset"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("Header always set X-Policy child\nHeader always set Cache-Control private")
+                .replacen("Listen", "Header always set X-Policy parent\nListen", 1),
+        ),
+        (
+            SourceKind::Apache,
+            apache(
+                "Header always set X-Policy first\nHeader always set X-Policy last\nHeader onsuccess unset X-Policy",
+            ),
+        ),
+        (SourceKind::Nginx, nginx("add_header X-Policy ' front ';")),
+        (SourceKind::Nginx, nginx("add_header X-Policy ' ';")),
+        (
+            SourceKind::Apache,
+            apache("Header always set X-Policy \"\""),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy child always;")
+                .replacen(
+                    "http {",
+                    "http { add_header_inherit merge; add_header X-Policy parent always;",
+                    1,
+                )
+                .replacen("server {", "server { add_header X-Policy middle always;", 1),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header_inherit on; add_header X-Policy child always;")
+                .replacen(
+                    "http {",
+                    "http { add_header_inherit merge; add_header X-Policy parent always;",
+                    1,
+                )
+                .replacen("server {", "server { add_header X-Policy middle always;", 1),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy front always; add_header Cache-Control private always;"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("").replacen("http {", "http { add_header X-Policy parent always;", 1),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy child always;").replacen(
+                "http {",
+                "http { add_header X-Policy parent always;",
+                1,
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy child always;").replacen(
+                "http {",
+                "http { add_header_inherit merge; add_header X-Policy parent always;",
+                1,
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header_inherit off;").replacen(
+                "http {",
+                "http { add_header X-Policy parent always;",
+                1,
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy '';").replacen(
+                "http {",
+                "http { add_header X-Policy parent always;",
+                1,
+            ),
+        ),
+    ];
+    fn values<'a>(response: &'a str, field: &str) -> Vec<&'a str> {
+        response
+            .split_once("\r\n\r\n")
+            .map_or(response, |(head, _)| head)
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case(field))
+            .map(|(_, v)| v.trim())
+            .collect()
+    }
+    for (case, (kind, source)) in cases.into_iter().enumerate() {
+        for unix in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(&scratch, unix)?;
+            let launch = common::process_lock();
+            let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let baseline = baseline_port.local_addr()?;
+            let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let candidate = candidate_port.local_addr()?;
+            let source_text = source
+                .replace("127.0.0.1:18080", &baseline.to_string())
+                .replace("http://127.0.0.1:5880/", &backend.apache)
+                .replace("http://127.0.0.1:5880", &backend.nginx);
+            let inspected = inspect(&scratch, kind, &source_text)?;
+            let contract = deployment(
+                &inspected,
+                scratch.path(),
+                &[(scopes(&inspected)[0], "http://public.test")],
+            )
+            .replace("127.0.0.1:19090", &candidate.to_string());
+            let compiled = migration::compile(inspected, contract.as_bytes());
+            assert!(compiled.report.compatible, "case={case} {compiled:?}");
+            let output = scratch.path().join("export");
+            compiled.write_output(&output)?;
+            let command = source_command(kind, &source_text, &scratch)?;
+            drop(baseline_port);
+            let mut source_process = Process::start(command, &scratch, "source-headers", &launch)?;
+            source_process.ready(baseline)?;
+            let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+            command
+                .arg("run")
+                .arg("--config")
+                .arg(output.join("zubio.toml"));
+            drop(candidate_port);
+            let mut native = Process::start(command, &scratch, "native-headers", &launch)?;
+            drop(launch);
+            native.ready(candidate)?;
+            for status in [
+                200, 201, 204, 206, 301, 302, 303, 304, 307, 308, 400, 403, 404, 500,
+            ] {
+                let request = format!(
+                    "GET /headers/{status} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                );
+                let baseline_response =
+                    request_from(baseline, "127.0.0.1".parse()?, request.as_bytes())?;
+                let native_response =
+                    request_from(candidate, "127.0.0.1".parse()?, request.as_bytes())?;
+                for response in [&baseline_response, &native_response] {
+                    assert!(
+                        response.starts_with(&format!("HTTP/1.1 {status} ")),
+                        "case={case} unix={unix} {response}"
+                    );
+                }
+                for field in ["x-policy", "x-unset", "cache-control", "set-cookie"] {
+                    assert_eq!(
+                        values(&baseline_response, field),
+                        values(&native_response, field),
+                        "case={case} unix={unix} status={status} field={field}"
+                    );
+                }
+                if !matches!(status, 204 | 304) {
+                    assert_eq!(
+                        baseline_response.split_once("\r\n\r\n").map(|(_, b)| b),
+                        native_response.split_once("\r\n\r\n").map(|(_, b)| b)
+                    );
+                }
             }
             assert_eq!(
                 fs::read_to_string(scratch.path().join("source/server.conf"))?,

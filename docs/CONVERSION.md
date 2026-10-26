@@ -1,10 +1,10 @@
-# Native proxy and address-policy conversion
+# Native proxy, address and response-header conversion
 
 `migrate --dry-run` compiles the documented fixed-root HTTP proxy subset of both
-source formats, including the literal address-policy subset below, or an
+source formats, including the literal address/response-header subsets, or an
 explicitly selected whole-site Apache fallback, into staging configuration. It
-does not activate it or approve a production migration. Static/PHP/header/redirect
-conversion, broader access policy, `.htaccess` analysis and the full real-site
+does not activate it or approve a production migration. Static/PHP/redirect
+conversion, broader access/header policy, `.htaccess` analysis and the full real-site
 corpus remain required M5 work. Unknown behavior never becomes a fallback
 automatically.
 
@@ -124,8 +124,9 @@ source upgrades is not part of this initial converter subset. Connection
 limits/timeouts remain native profile values pending deployment budgets. Any
 other directive/context/argument gets a located blocking finding, including
 Directory/Files policy, Location policy outside the subset below, AllowOverride,
-DocumentRoot/root, other auth providers/modules, ProxyPassReverse, source-specific
-headers, URI exclusions, source retry options or FastCGI. A full-root proxy mapping introduces no native filesystem handler;
+DocumentRoot/root, other auth providers/modules, ProxyPassReverse, unmapped
+headers, URI exclusions, source retry options or FastCGI. A full-root proxy
+mapping introduces no native filesystem handler;
 this does not waive future `.htaccess` analysis for file/PHP migration.
 
 Apache canonical path mode quotes the once-decoded path using RFC 3986 path
@@ -172,6 +173,19 @@ scope/inheritance/budget checks.
 See [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md) for the algorithm, source
 references, denial-page boundary and qualification evidence. This does not waive
 filesystem/authentication policy or establish real-site equivalence.
+
+## Literal response-header policies
+
+Literal response headers can be translated alongside the proxy and address
+policies. Apache supports unconditional global/VirtualHost always-set and
+normal-unset rules with its two-table behavior preserved. nginx supports literal
+add_header, status selection and inherited on/off/merge arrays through known
+HTTP/server/root-location levels. Unsupported contexts, dynamic values,
+protocol-owned fields and oversized output block generation. Provenance points
+to real `sites[i].routes[0].response_headers` arrays, including empty ones.
+See [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md) for exact semantics,
+bounds, normalization and comparison evidence. Static/PHP and wider header/
+cache behavior remain separate work.
 
 ## Explicit whole-site Apache fallback
 

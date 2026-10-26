@@ -5,6 +5,7 @@ mod fpm;
 mod h1;
 mod h2;
 mod proxy;
+mod response_headers;
 
 use std::{
     collections::BTreeMap,
@@ -45,6 +46,7 @@ struct Generation {
     tls: Arc<rustls::ServerConfig>,
     retired: CancellationToken,
     tls_expiry_unix: Option<i64>,
+    response_headers: response_headers::Policies,
 }
 
 fn failure(message: &'static str) -> io::Error {
@@ -164,6 +166,7 @@ impl Generation {
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(resolver));
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let response_headers = response_headers::Policies::prepare(&config)?;
         Ok(Self {
             id,
             config,
@@ -175,6 +178,7 @@ impl Generation {
             tls: Arc::new(tls),
             retired: CancellationToken::new(),
             tls_expiry_unix,
+            response_headers,
         })
     }
 }
@@ -406,6 +410,7 @@ impl Drop for RequestLease {
 }
 
 struct RequestContext {
+    response_headers_applied: bool,
     generation: Arc<Generation>,
     site: usize,
     route: usize,
@@ -428,13 +433,14 @@ impl RequestContext {
     }
     fn begin(
         state: &Arc<State>,
-        peer: IpAddr,
-        sni: Option<&str>,
+        identity: (IpAddr, Option<&str>),
         method: Method,
         uri: Uri,
         version: Version,
         headers: HeaderMap,
+        response_policy: &mut Option<response_headers::Selection>,
     ) -> Result<Self, StatusCode> {
+        let (peer, sni) = identity;
         let limits = &state.limits;
         if state.stop.is_cancelled() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -468,6 +474,11 @@ impl RequestContext {
         {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
+        *response_policy = Some(response_headers::Selection {
+            generation: generation.clone(),
+            site: site_index,
+            route: None,
+        });
         let site = generation
             .config
             .sites()
@@ -488,6 +499,9 @@ impl RequestContext {
         }
         let target = routing::target(uri.path())?;
         let selected = routing::select(site, &target.route_path);
+        if let Some(policy) = response_policy {
+            policy.route = selected.map(|(index, _)| index);
+        }
         let delegated = selected
             .is_some_and(|(_, route)| matches!(route.handler, Handler::ApacheFallback { .. }));
         if !delegated && routing::protected(&target.file_path, &site.well_known) {
@@ -572,6 +586,7 @@ impl RequestContext {
             started: std::time::Instant::now(),
         };
         let mut context = Self {
+            response_headers_applied: false,
             fallback_authority,
             generation,
             site: site_index,
@@ -594,6 +609,19 @@ impl RequestContext {
             return Err(status);
         }
         Ok(context)
+    }
+
+    fn apply_response_headers(&mut self, response: &mut Representation) -> bool {
+        if self.response_headers_applied {
+            return false;
+        }
+        self.response_headers_applied = true;
+        response_headers::Selection {
+            generation: self.generation.clone(),
+            site: self.site,
+            route: Some(self.route),
+        }
+        .apply(response)
     }
     async fn representation(
         &self,

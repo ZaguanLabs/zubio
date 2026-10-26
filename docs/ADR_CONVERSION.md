@@ -1,6 +1,6 @@
 # Conversion decision and isolated source-server evidence
 
-Status: initial proxy and literal address-policy conversion implemented.
+Status: initial proxy and literal address/response-header conversion implemented.
 Full M5/site qualification remains open.
 
 Use a normalized occurrence/scope model and an explicit snapshot-bound deployment
@@ -14,10 +14,13 @@ semantics and evidence are in [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md). It
 requires explicit source HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
 policies. Adding a second route, unknown auth/module/header/filesystem behavior,
 URI replacement or ambiguous context cannot retain a previously successful
-native export. Static/PHP/header conversion, broader access policy and native
+native export. Static/PHP conversion, broader access/header policy and native
 `.htaccess` analysis remain unimplemented. Explicit whole-site Apache fallback
 retains source application policy without calling it translated; its contract and trust boundary
 are in [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback).
+
+Literal response-header table/inheritance semantics and real-source comparison
+are recorded in [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md).
 
 Target `zubio_strict_v1` retains Zubio's documented frontend guards, limits,
 forwarded identity and generic responses. Explicit Apache fallback delegates

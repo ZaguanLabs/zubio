@@ -82,6 +82,146 @@ fn fallback_deployment(report: &Report, runtime: &Path, scope: usize, endpoint: 
 }
 
 #[test]
+fn literal_response_header_conversion_preserves_real_pointers_and_empty_inheritance() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, source) in [
+        (
+            SourceKind::Apache,
+            apache("Header always set X-Policy literal\nHeader onsuccess unset X-Old"),
+        ),
+        (
+            SourceKind::Apache,
+            apache("Header unset X-Policy\nHeader always set X-Policy literal"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy literal always;"),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header X-Policy '';").replacen(
+                "http {",
+                "http { add_header X-Policy parent;",
+                1,
+            ),
+        ),
+        (
+            SourceKind::Nginx,
+            nginx("add_header_inherit off;").replacen(
+                "http {",
+                "http { add_header X-Policy parent;",
+                1,
+            ),
+        ),
+    ] {
+        let compiled = compile(&scratch, kind, &source)?;
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let candidate: toml::Value =
+            toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+        assert!(candidate["sites"][0]["routes"][0]["response_headers"].is_array());
+        for rule in compiled
+            .report
+            .rules
+            .iter()
+            .filter(|r| r.code == "S_RESPONSE_HEADERS")
+        {
+            assert_eq!(rule.generated, ["sites[0].routes[0].response_headers"]);
+        }
+    }
+    let compiled = compile(
+        &scratch,
+        SourceKind::Apache,
+        &apache(
+            "Header unset X-Policy\nHeader always set X-Policy first\nHeader always set X-Policy last",
+        ),
+    )?;
+    assert!(compiled.report.compatible);
+    let candidate: toml::Value = toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+    assert_eq!(
+        candidate["sites"][0]["routes"][0]["response_headers"][0]["operation"].as_str(),
+        Some("set")
+    );
+    assert_eq!(
+        candidate["sites"][0]["routes"][0]["response_headers"][0]["value"].as_str(),
+        Some("last")
+    );
+    Ok(())
+}
+
+#[test]
+fn unresolved_response_header_forms_or_budgets_block_native_generation() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (kind, extra) in [
+        (SourceKind::Apache, "Header set X-Policy literal"),
+        (
+            SourceKind::Apache,
+            "Header always set X-Policy literal env=PRIVATE",
+        ),
+        (SourceKind::Apache, "Header always set X-Policy \"%D\""),
+        (SourceKind::Apache, "Header always append X-Policy literal"),
+        (SourceKind::Apache, "Header always set Content-Length 9"),
+        (SourceKind::Nginx, "add_header X-Policy $host;"),
+        (SourceKind::Nginx, "add_header ETag literal;"),
+        (SourceKind::Nginx, "add_header X-Policy literal sometimes;"),
+        (
+            SourceKind::Nginx,
+            "add_header_inherit merge; add_header_inherit on;",
+        ),
+    ] {
+        let source = if kind == SourceKind::Apache {
+            apache(extra)
+        } else {
+            nginx(extra)
+        };
+        let compiled = compile(&scratch, kind, &source)?;
+        assert!(!compiled.report.compatible, "accepted {extra}");
+        assert!(compiled.candidate().is_none());
+    }
+    let many = (0..33)
+        .map(|i| format!("add_header X-{i} literal;"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let compiled = compile(&scratch, SourceKind::Nginx, &nginx(&many))?;
+    assert!(!compiled.report.compatible);
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_HEADER_BUDGET")
+    );
+    let source = inspect(
+        &scratch,
+        SourceKind::Apache,
+        &apache("Header always set X-Policy retained"),
+    )?;
+    let profile = fallback_deployment(
+        &source,
+        scratch.path(),
+        scopes(&source)[0],
+        "transport='tcp'\naddress='127.0.0.1:18081'\n",
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.report.compatible, "{compiled:?}");
+    assert!(
+        !compiled
+            .candidate()
+            .ok_or("missing fallback")?
+            .contains("response_headers")
+    );
+    assert!(
+        compiled
+            .report
+            .rules
+            .iter()
+            .any(|r| r.code == "S_RESPONSE_HEADERS"
+                && !r.retained_scopes.is_empty()
+                && r.generated.is_empty())
+    );
+    Ok(())
+}
+
+#[test]
 fn native_address_policies_have_real_generated_pointers_and_explicit_scopes() -> Result {
     let scratch = common::Scratch::new()?;
     for (kind, source) in [

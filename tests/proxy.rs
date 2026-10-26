@@ -506,6 +506,19 @@ websocket = true
         tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut output)).await??;
         Ok(String::from_utf8(output)?)
     }
+    fn response_headers(&self, rules: &str) -> Result {
+        let text = std::fs::read_to_string(&self.config)?.replacen(
+            "names = [\"public.test\"]",
+            &format!("names = [\"public.test\"]\nresponse_headers = {rules}"),
+            1,
+        );
+        std::fs::write(&self.config, text)?;
+        assert_eq!(
+            zubio::server::control(&self.config, true)?["reloaded"],
+            true
+        );
+        Ok(())
+    }
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -1029,12 +1042,119 @@ async fn incremental_responses_arrive_before_backend_completion() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn response_header_operations_and_overflow_preserve_bodies_cookies_and_no_replay() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::raw(unix, &scratch, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-Order: backend-one\r\nX-Order: backend-two\r\nX-Remove: backend\r\nSet-Cookie: one=1\r\nSet-Cookie: two=2\r\nConnection: close\r\n\r\nbody".to_vec())?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        server.response_headers("[{name='X-Order',operation='add',value='tail'}, {name='X-Order',operation='prepend',value='head'}, {name='X-Remove',operation='remove'}, {name='X-Policy',operation='set',value='final'}]")?;
+        let response = server
+            .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(response.ends_with("body"));
+        let values = response
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(n, _)| n.eq_ignore_ascii_case("x-order"))
+            .map(|(_, v)| v.trim())
+            .collect::<Vec<_>>();
+        assert_eq!(values, ["head", "backend-one", "backend-two", "tail"]);
+        assert!(!response.to_ascii_lowercase().contains("x-remove:"));
+        assert_eq!(
+            response.to_ascii_lowercase().matches("set-cookie:").count(),
+            2
+        );
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+    }
+    for unix in [false, true] {
+        for http2 in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let mut raw =
+                String::from("HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n");
+            for i in 0..76 {
+                raw.push_str(&format!("X-Backend-{i}: value\r\n"));
+            }
+            raw.push_str("\r\nmust-not-be-sent!");
+            let backend = Backend::raw(unix, &scratch, raw.into_bytes())?;
+            let server = Server::start_protocol(&scratch, &backend.endpoint, "", http2)?;
+            let rules = (0..32)
+                .map(|i| format!("{{name='X-Policy-{i}',operation='add',value='retained'}}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            server.response_headers(&format!("[{rules}]"))?;
+            if http2 {
+                use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+                let mut roots = rustls::RootCertStore::empty();
+                roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+                    scratch.path().join("tls.pem"),
+                )?)?)?;
+                let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+                tls.alpn_protocols = vec![b"h2".to_vec()];
+                let connector = tokio_rustls::TlsConnector::from(Arc::new(tls));
+                let socket = connector
+                    .connect(
+                        ServerName::try_from("public.test")?,
+                        tokio::net::TcpStream::connect(server.address).await?,
+                    )
+                    .await?;
+                let (mut client, connection) = h2::client::handshake(socket).await?;
+                let task = tokio::spawn(connection);
+                let (response, _) = client.send_request(
+                    http::Request::builder()
+                        .uri("https://public.test/")
+                        .body(())?,
+                    true,
+                )?;
+                let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+                assert_eq!(response.status(), 500);
+                assert_eq!(response.headers()["x-policy-0"], "retained");
+                let mut body = response.into_body();
+                while let Some(data) = body.data().await {
+                    assert!(data?.is_empty(), "overflow response emitted backend body");
+                }
+                task.abort();
+            } else {
+                let response = server
+                    .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                    .await?;
+                assert!(response.starts_with("HTTP/1.1 500 "), "{response}");
+                assert!(!response.contains("must-not-be-sent"));
+                assert_eq!(
+                    response.to_ascii_lowercase().matches("x-policy-0:").count(),
+                    1
+                );
+            }
+            assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                let status = zubio::server::control(&server.config, false)?;
+                if status["active_requests"] == 0 && status["upstream_connections"] == 0 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "rejected response retained admission"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
     use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
     for unix in [false, true] {
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch)?;
         let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
+        server.response_headers("[{name='X-Policy',operation='add',value='once'}]")?;
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from_pem_slice(&std::fs::read(
             scratch.path().join("tls.pem"),
@@ -1063,6 +1183,7 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
         upload.send_data(Bytes::from_static(b"HTTP2 upload"), true)?;
         let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
         assert_eq!(response.status(), 200);
+        assert_eq!(response.headers().get_all("x-policy").iter().count(), 1);
         assert_eq!(response.headers().get_all("set-cookie").iter().count(), 2);
         assert!(!response.headers().contains_key("connection"));
         let mut body = response.into_body();
@@ -1484,6 +1605,7 @@ async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls(
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(unix, &scratch)?;
             let server = Server::start_protocol(&scratch, &backend.endpoint, "", tls)?;
+            server.response_headers("[{name='X-Upgrade-Policy',operation='add',value='once'}]")?;
             let mut socket = frontend_socket(&server, &scratch, tls).await?;
             let mut opening = websocket_opening(
                 "/ws",
@@ -1496,6 +1618,12 @@ async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls(
             assert!(
                 head.starts_with("HTTP/1.1 101 "),
                 "upgrade failed: {head:?}"
+            );
+            assert_eq!(
+                head.to_ascii_lowercase()
+                    .matches("x-upgrade-policy: once\r\n")
+                    .count(),
+                1
             );
             assert!(
                 head.to_ascii_lowercase()

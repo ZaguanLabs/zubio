@@ -390,6 +390,75 @@ fn requires_tls_for_https_and_never_dumps_bad_source_values() {
 }
 
 #[test]
+fn response_header_policies_are_typed_bounded_and_cannot_change_protocol_metadata()
+-> Result<(), Box<dyn std::error::Error>> {
+    let make = |rules: &str| {
+        EXAMPLE.replacen(
+            "public_origin = \"http://corex.example.test\"",
+            &format!("public_origin = \"http://corex.example.test\"\nresponse_headers = {rules}"),
+            1,
+        )
+    };
+    let good = make(
+        "[{name='Strict-Transport-Security', operation='set', value='max-age=31536000'}, {name='X-Policy', operation='add', value='literal', statuses=[200,304]}, {name='X-Old', operation='remove'}]",
+    );
+    config::parse(Path::new("headers.toml"), &good).map_err(|e| format!("{e:?}"))?;
+    for name in [
+        "Content-Length",
+        "Transfer-Encoding",
+        "Connection",
+        "Proxy-Authenticate",
+        "Proxy-Authorization",
+        "TE",
+        "Upgrade",
+        "Content-Type",
+        "Content-Encoding",
+        "Content-Range",
+        "ETag",
+        "Last-Modified",
+        "Location",
+        "Sec-WebSocket-Accept",
+        "bad name",
+    ] {
+        let errors = config::parse(
+            Path::new("headers.toml"),
+            &make(&format!(
+                "[{{name={name:?}, operation='set', value='private-value'}}]"
+            )),
+        )
+        .err()
+        .ok_or("accepted reserved header")?;
+        assert!(errors.iter().any(|e| e.code == "E_RESPONSE_HEADERS"));
+        assert!(!format!("{errors:?}").contains("private-value"));
+    }
+    for rule in [
+        "{name='X-Test', operation='set'}",
+        "{name='X-Test', operation='remove', value='x'}",
+        "{name='X-Test', operation='set', value='x', statuses=[]}",
+        "{name='X-Test', operation='set', value='x', statuses=[100]}",
+        "{name='X-Test', operation='set', value='x', statuses=[200,200]}",
+        "{name='X-Test', operation='set', value=\"x\\r\\nX-Injected: yes\"}",
+        "{name='X-Test', operation='set', value=' padded '}",
+    ] {
+        assert!(
+            config::parse(Path::new("headers.toml"), &make(&format!("[{rule}]"))).is_err(),
+            "accepted {rule}"
+        );
+    }
+    let rules = (0..33)
+        .map(|i| format!("{{name='X-{i}', operation='add', value='x'}}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(config::parse(Path::new("headers.toml"), &make(&format!("[{rules}]"))).is_err());
+    let large = make(&format!(
+        "[{{name='X-Test', operation='set', value={:?}}}]",
+        "x".repeat(2049)
+    ));
+    assert!(config::parse(Path::new("headers.toml"), &large).is_err());
+    Ok(())
+}
+
+#[test]
 fn preflight_rejects_missing_roots_and_tls_material() -> Result<(), Box<dyn std::error::Error>> {
     let scratch = common::Scratch::new()?;
     let root = scratch.path().join("absent");

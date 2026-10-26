@@ -60,15 +60,17 @@ where
                 };
                 let (request, mut response) = accepted;
                 let (head, body) = request.into_parts();
+                let mut response_policy = None;
                 let context = if draining || state.generation().id != generation.id { Err(StatusCode::MISDIRECTED_REQUEST) }
-                    else { RequestContext::begin(&state, peer, Some(&sni), head.method, head.uri, head.version, head.headers) };
+                    else { RequestContext::begin(&state, (peer, Some(&sni)), head.method, head.uri, head.version, head.headers, &mut response_policy) };
                 match context {
                     Ok(context) => { tasks.spawn_local(stream(context, body, response, state.clone())); }
                     Err(status) => {
                         state.reject_request(status, "http2");
-                        let representation = empty(status);
+                        let mut representation = empty(status);
+                        if let Some(policy) = &response_policy { let _ = policy.apply(&mut representation); }
                         let mut head = Response::new(());
-                        *head.status_mut() = status;
+                        *head.status_mut() = representation.status;
                         *head.headers_mut() = representation.headers;
                         let _ = response.send_response(head, true);
                         // Dropping the receive stream cancels unread request data.
@@ -211,9 +213,13 @@ async fn send_response(
         Ok(body) => body,
         Err(_) => {
             representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
+            context.response_headers_applied = false;
             crate::streaming::empty()
         }
     };
+    if context.apply_response_headers(&mut representation) {
+        body = crate::streaming::empty();
+    }
     context.lease.status = representation.status.as_u16();
     let mut head = Response::new(());
     *head.status_mut() = representation.status;

@@ -77,19 +77,32 @@ where
                 break;
             }
         };
+        let mut response_policy = None;
         let request = convert(&request).and_then(|(method, uri, version, headers)| {
             // Reload retires this TLS identity and persistent connection. Never
             // reuse an old handshake to access a newly assigned site name.
             if state.generation().id != generation.id {
                 return Err(StatusCode::MISDIRECTED_REQUEST);
             }
-            RequestContext::begin(&state, peer, sni.as_deref(), method, uri, version, headers)
+            RequestContext::begin(
+                &state,
+                (peer, sni.as_deref()),
+                method,
+                uri,
+                version,
+                headers,
+                &mut response_policy,
+            )
         });
         let mut context = match request {
             Ok(context) => context,
             Err(status) => {
                 state.reject_request(status, "http1");
-                send(&mut writer, &codec, empty(status), true, &state, None).await?;
+                let mut response = empty(status);
+                if let Some(policy) = &response_policy {
+                    let _ = policy.apply(&mut response);
+                }
+                send(&mut writer, &codec, response, true, &state, None).await?;
                 break;
             }
         };
@@ -116,6 +129,7 @@ where
                     response
                 }
             };
+            let _ = context.apply_response_headers(&mut representation);
             context.lease.status = representation.status.as_u16();
             let payload = std::mem::replace(
                 &mut representation.payload,
@@ -164,7 +178,7 @@ where
                 empty(StatusCode::BAD_REQUEST),
                 true,
                 &state,
-                None,
+                Some(&mut context),
             )
             .await?;
             context.lease.complete = true;
@@ -204,7 +218,15 @@ where
             && let Err(status) = read_payload(&mut reader, &codec, &mut input, &state, None).await
         {
             context.lease.status = status.as_u16();
-            send(&mut writer, &codec, empty(status), true, &state, None).await?;
+            send(
+                &mut writer,
+                &codec,
+                empty(status),
+                true,
+                &state,
+                Some(&mut context),
+            )
+            .await?;
             context.lease.complete = true;
             break;
         }
@@ -484,11 +506,18 @@ async fn send<T: AsyncWrite + Unpin>(
         Err(_) => {
             representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
             if let Some(context) = context.as_deref_mut() {
+                context.response_headers_applied = false;
                 context.lease.status = 500;
             }
             crate::streaming::empty()
         }
     };
+    if let Some(context) = context.as_deref_mut() {
+        if context.apply_response_headers(&mut representation) {
+            body = crate::streaming::empty();
+        }
+        context.lease.status = representation.status.as_u16();
+    }
     let length = representation
         .headers
         .get(header::CONTENT_LENGTH)

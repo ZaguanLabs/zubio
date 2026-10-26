@@ -7,7 +7,7 @@ WebSockets. `run`, private
 transports is implemented with bounded streaming/spooling. Real application
 qualification remains open. Read-only deterministic `verify` is implemented;
 an initial snapshot-bound fixed-root HTTP proxy converter is available for both
-source formats, including the documented literal address-policy subset, plus
+source formats, including the literal address/response-header subsets, plus
 explicit whole-site Apache fallback. The remaining conversion/application corpus
 stays open.
 The evolving pre-release schema is version 1; unknown features/keys fail closed.
@@ -168,6 +168,24 @@ before 100-continue or handler work. Networks must have zero host bits; mapped
 IPv6 CIDRs are rejected. IPv4/IPv6 families remain explicit. Guards use the
 normalized socket peer, never Forwarded/X-Forwarded-For/X-Real-IP. A future
 trusted-proxy profile must not silently change this identity boundary.
+
+## Response-header policies
+
+Sites and routes also accept ordered `response_headers` arrays. A rule has
+`name`, `operation = "set"|"add"|"prepend"|"remove"`, a required literal `value`
+except for remove, and optional explicit `statuses` (101 or 200–599, at most 32
+unique entries). Omitted statuses select every final response. Site rules run
+before the selected route's rules; their combined policy is at most 32 rules
+and 8192 name/value bytes with four bytes of field overhead per rule. Names are
+at most 64 bytes, values 2048; values forbid controls/edge ASCII spaces. Empty
+values are supported. Reserve eight fields/512 bytes inside configured header
+budgets for ordinary response metadata. Protocol/framing/negotiation and typed
+representation metadata names are reserved. Policy is applied after identity/
+route selection to final responses and selected errors; unknown hosts and SNI
+disagreement receive no site's policy. Overflow discards an uncommitted response
+and body and emits empty 500 with the applicable error policy, without replay.
+The exact operations, boundaries and source equivalents are documented in
+[ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md).
 
 ## Development resource defaults
 

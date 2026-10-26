@@ -10,7 +10,7 @@ WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
 Private status/reload, local `doctor` diagnostics and bounded read-only behavioral
 comparison are available.
 An initial fixed-root HTTP proxy converter supports Apache and nginx, including
-the documented literal IP policy subset, plus explicit whole-site Apache
+the documented literal IP/response-header subsets, plus explicit whole-site Apache
 fallback. Broader conversion and application/production qualification remain
 mandatory work.
 No production services have been changed.

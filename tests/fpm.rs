@@ -689,9 +689,20 @@ async fn tcp_and_unix_dispatch_only_approved_scripts_with_trusted_parameters() -
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch, Mode::Echo)?;
         let server = Server::start(&scratch, &backend, "", "path_info = true", false)?;
+        let text = std::fs::read_to_string(&server.config)?.replacen("names = [\"php.test\"]", "names = [\"php.test\"]\nresponse_headers = [{name='X-FPM-Policy',operation='set',value='fixed'}]", 1);
+        std::fs::write(&server.config, text)?;
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
         for method in ["GET", "POST"] {
             let response = server.raw(format!("{method} /index.php/more?original=%25 HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nProxy: http://evil.invalid\r\nAuthorization: Bearer secret\r\nX-Forwarded-For: 10.0.0.4\r\nX_Forwarded_Proto: https\r\nX_Real_IP: 10.0.0.5\r\nX_Authenticated_User: admin\r\nTransfer_Encoding: chunked\r\nCookie: one=1\r\nCookie: two=2\r\nConnection: close\r\n\r\nabc").as_bytes()).await?;
             assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+            assert!(
+                response
+                    .to_ascii_lowercase()
+                    .contains("x-fpm-policy: fixed\r\n")
+            );
             assert!(response.contains("abc"));
             assert_eq!(
                 response.to_ascii_lowercase().matches("set-cookie:").count(),

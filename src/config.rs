@@ -171,6 +171,8 @@ pub struct Site {
     pub well_known: Vec<String>,
     #[serde(default)]
     pub access: Access,
+    #[serde(default)]
+    pub response_headers: Vec<ResponseHeader>,
     pub routes: Vec<Spanned<Route>>,
 }
 
@@ -194,7 +196,101 @@ pub struct Route {
     pub prefix: Option<String>,
     #[serde(default)]
     pub access: Access,
+    #[serde(default)]
+    pub response_headers: Vec<ResponseHeader>,
     pub handler: Handler,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResponseHeader {
+    pub name: String,
+    pub operation: HeaderOperation,
+    pub value: Option<String>,
+    pub statuses: Option<Vec<u16>>,
+}
+
+impl std::fmt::Debug for ResponseHeader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseHeader")
+            .field("operation", &self.operation)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderOperation {
+    Set,
+    Add,
+    Prepend,
+    Remove,
+}
+
+pub(crate) fn configurable_response_header(name: &str) -> bool {
+    http::HeaderName::from_bytes(name.as_bytes()).is_ok()
+        && name.len() <= 64
+        && !name.to_ascii_lowercase().starts_with("sec-websocket-")
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "connection"
+                | "keep-alive"
+                | "proxy-connection"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "transfer-encoding"
+                | "upgrade"
+                | "te"
+                | "trailer"
+                | "content-length"
+                | "content-type"
+                | "content-encoding"
+                | "content-range"
+                | "etag"
+                | "last-modified"
+                | "accept-ranges"
+                | "location"
+                | "date"
+                | "server"
+                | "allow"
+        )
+}
+
+fn response_headers_valid<'a>(
+    rules: impl Iterator<Item = &'a ResponseHeader>,
+    limits: &Limits,
+) -> bool {
+    let mut count = 0usize;
+    let mut bytes = 0usize;
+    for rule in rules {
+        count += 1;
+        let value = rule.value.as_deref();
+        if !configurable_response_header(&rule.name)
+            || (rule.operation == HeaderOperation::Remove) != value.is_none()
+            || value.is_some_and(|v| {
+                v.len() > 2048
+                    || v.trim_matches(' ') != v
+                    || v.bytes().any(|b| b.is_ascii_control())
+                    || v.parse::<http::HeaderValue>().is_err()
+            })
+            || rule.statuses.as_ref().is_some_and(|statuses| {
+                statuses.is_empty()
+                    || statuses.len() > 32
+                    || statuses
+                        .iter()
+                        .any(|s| *s != 101 && !(200..=599).contains(s))
+                    || statuses.iter().collect::<BTreeSet<_>>().len() != statuses.len()
+            })
+        {
+            return false;
+        }
+        bytes = bytes.saturating_add(rule.name.len() + value.map_or(0, str::len) + 4);
+    }
+    count == 0
+        || (count <= 32
+            && bytes <= 8192
+            && count + 8 <= limits.header_count as usize
+            && bytes + 512 <= limits.header_bytes as usize)
 }
 
 /// Guards use the observed socket peer. A configured empty allow list denies all.
@@ -699,6 +795,13 @@ impl ValidatedConfig {
         let mut host_owners = BTreeSet::new();
         for entry in &d.sites {
             let site = entry.get_ref();
+            if !response_headers_valid(site.response_headers.iter(), &d.limits) {
+                add(
+                    "E_RESPONSE_HEADERS",
+                    "response headers require supported names/operations, literal bounded values/statuses and room within header budgets",
+                    entry.span(),
+                );
+            }
             if !site.access.valid() {
                 add(
                     "E_ACCESS",
@@ -776,6 +879,16 @@ impl ValidatedConfig {
             let mut matches = BTreeSet::new();
             for route_entry in &site.routes {
                 let route = route_entry.get_ref();
+                if !response_headers_valid(
+                    site.response_headers.iter().chain(&route.response_headers),
+                    &d.limits,
+                ) {
+                    add(
+                        "E_RESPONSE_HEADERS",
+                        "combined site/route response policy exceeds supported names, values, status or header budgets",
+                        route_entry.span(),
+                    );
+                }
                 if !route.access.valid() {
                     add(
                         "E_ACCESS",
