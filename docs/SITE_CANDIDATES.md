@@ -193,12 +193,29 @@ proving module identity does not waive them. **No runnable file is emitted.**
 
 Checkpoint-36 optimized binary SHA-256:
 `065d95424afcda48be1a6741a41a777e8d805203eb2e551a98c8772b75083f27`.
-Current proposal report SHA-256:
+Checkpoint-36 proposal report SHA-256:
 `468f0e0b8064b1ad48152868b2146cb764fbda8993bc62b429b375e8471df5f2`.
 Current inspection JSON SHA-256:
 `5c5cf18d7ef9e5d481a3bd27853c2edffd0f5a8f4545ebcdcab965a40daaf0d0`.
 Current evidence JSON SHA-256:
 `e9c453adca0eae889f42858d8e5f169dc447c2b8663f86492858cd8107558cc4`.
+
+Checkpoint 37 separates literal source destination address/port cohorts before
+name matching. The unselected `_default_:443` namespace cannot shadow the
+selected site's exact numeric address. Replay with the **identical** deployment,
+source fingerprint, inspection bytes and module facts. The selected site retains
+**214** findings: one same-cohort host overlap, 176 unmapped-rule, 33 conditional,
+three variable and one site-name. Its own wildcard/name overlap and application
+policy remain unresolved. **No runnable file is emitted.** Unknown bindings
+still block all cohorts; unknown names fence their proven cohort. No public
+listener consolidation, source-key capture or production request occurs.
+
+Checkpoint-37 optimized binary SHA-256:
+`2a090ad71819830236a4887a6ef265efdcd9692631c2b476a440ebaff827bd44`.
+Current private proposal report SHA-256:
+`0b3046ed375089b3ffd3b28df7e160cab51e6c9a67112760af086bcc805e226b`.
+Inspection/evidence hashes remain the checkpoint-36 values above. See
+[ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md#literal-address-cohorts).
 
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches
@@ -277,6 +294,9 @@ files 0600. They are not release artifacts and must not be committed.
   preserved schema-1 fingerprint, final five-alias inspection, location mapping,
   old-binding rejection and blocked rebound proposal. `*-ssl-only.json` and
   early v2 summaries belong to the intermediate single-alias replay.
+- `discovery37.json`, `static-candidate37-final/`, `validation37/`: unchanged
+  inspection bytes, identical deployment, blocked optimized replay and final
+  local validation/code/artifact digests. This checkpoint adds no target query.
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains

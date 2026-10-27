@@ -6,8 +6,9 @@ Full M5/site qualification remains open.
 Use a normalized occurrence/scope model and an explicit snapshot-bound deployment
 contract. Recognized tokens alone do not establish effective policy. Unknown
 global rules block every site; local unknown rules block their owning scope.
-Unresolved name ownership can affect other sites and therefore blocks the whole
-selection. Known overlaps block their involved scopes. Source inheritance and
+Unresolved listener/global name ownership blocks the whole selection. Unknown
+site-local names fence their resolved address/port cohort. Known overlaps block
+their involved scopes. Source inheritance and
 request-target forms stay explicit. Canonical name hints and restricted Apache
 suffix ownership analysis are in [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md);
 native wildcard routing remains unqualified.
@@ -19,10 +20,12 @@ their source port and checks source listener identity independently of selected
 public origin/staging exposure. Apache native/fallback paths share the same
 unique unconditional Listen match, including multiple distinct global listens
 and wildcard Listen covering a specific VirtualHost address. Normalize decimal
-port aliases before matching. Same-port overlaps block their involved scopes,
-including different-address names until address/default precedence is qualified.
-Unknown identities block the complete selection; an export still cannot combine
-different source cohorts.
+port aliases before matching. Literal destination addresses further partition
+ownership before wildcard/default-address fallback. Same-cohort overlaps block
+their involved scopes; unknown names fence their resolved cohort, while unknown
+bindings/global identity block all. An export still cannot combine source
+cohorts. [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md#literal-address-cohorts) records
+the supported boundary, normalization, limits and real-server evidence.
 
 Independent tests select either backend from same-named sites on disjoint ports
 in both dialects, preserve HTTP versus HTTPS/TLS references, reject combined

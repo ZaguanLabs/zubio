@@ -403,6 +403,15 @@ rejected; the rebound static proposal remains blocked with 215 findings. Schema-
 fingerprints stay unchanged. No module absence or application-policy waiver is
 introduced; see [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
 
+Checkpoint 37 resolves literal address/port name cohorts before wildcard/default
+address fallback, with bounded unknown-name fences and global unknown-binding
+failure. The source-server TCP/Unix corpus verifies three live loopback addresses
+on one port in both reference servers. Port-only Apache VirtualHost syntax is
+rejected separately from valid port-only Listen. The unchanged real static
+proposal retains 214 findings/no runnable file; source IP consolidation, native
+DNS wildcard routing, application/release qualification remain open. See
+[ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md#literal-address-cohorts).
+
 ### M6 — Qualify the release and perform progressive cutover
 
 **Depends on:** M0–M5 release gates and actual deployment authorization when implementation reaches this stage.

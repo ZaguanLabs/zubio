@@ -109,6 +109,14 @@ static 1218 → 1212, Nextcloud 1765 → 1767. The static proposal remains block
 budgets and complete deployment qualification remain open; see
 [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
 
+Checkpoint 37 refines ownership within that unchanged capture by literal
+destination address/port. An unnamed address-wildcard/default host cannot
+shadow an exact-address cohort. Unknown site-local names fence their resolved
+cohort; unbounded bindings/global identity remain global blockers. The identical
+static proposal now has 214 findings and no runnable file, with its own same-
+cohort name overlap still blocking. This local analysis adds no target query;
+see [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md#literal-address-cohorts).
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.

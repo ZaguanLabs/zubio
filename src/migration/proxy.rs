@@ -330,14 +330,14 @@ pub(super) fn ownership_issues(source: &Report, scopes: &[usize]) -> Vec<Issue> 
     names::ownership(source, scopes)
 }
 
-/// Port is only a separation proof. Same-port address precedence remains blocked.
-pub(super) fn ownership_port(source: &Report, scope: usize) -> Option<u16> {
+/// Resolve only literal source address cohorts; no DNS or activation inference.
+pub(super) fn ownership_address(source: &Report, scope: usize) -> Option<String> {
     let site = rule(source, scope)?;
     if !matches!(site.code, "R_BEHAVIOR" | "R_APACHE_SECTION_SUFFIX") {
         return None;
     }
-    let address = match source.source_kind {
-        SourceKind::Apache => apache_address(source, scope).ok()?,
+    match source.source_kind {
+        SourceKind::Apache => apache_address(source, scope).ok(),
         SourceKind::Nginx => {
             let http = rule(source, site.parent?)?;
             if http.directive != "http" || http.parent.is_some() {
@@ -360,10 +360,9 @@ pub(super) fn ownership_port(source: &Report, scope: usize) -> Option<u16> {
             {
                 return None;
             }
-            listen_key(values.first()?)?
+            listen_key(values.first()?)
         }
-    };
-    address.rsplit(':').next()?.parse().ok()
+    }
 }
 
 fn apache_address(source: &Report, scope: usize) -> Result<String, Issue> {
@@ -373,11 +372,21 @@ fn apache_address(source: &Report, scope: usize) -> Result<String, Issue> {
     values
         .first()
         .filter(|_| values.len() == 1)
-        .and_then(|v| listen_key(v))
+        .and_then(|v| virtual_host_key(v))
         .filter(|_| {
             site.parent.is_none() && matches!(site.code, "R_BEHAVIOR" | "R_APACHE_SECTION_SUFFIX")
         })
         .ok_or_else(|| fail("require one unconditional top-level literal VirtualHost address/port"))
+}
+
+fn virtual_host_key(value: &str) -> Option<String> {
+    // A port-only Listen is valid; a VirtualHost requires an address too.
+    let (host, port) = value.rsplit_once(':')?;
+    if host.eq_ignore_ascii_case("_default_") {
+        listen_key(&format!("*:{port}"))
+    } else {
+        listen_key(value)
+    }
 }
 
 fn apache_listener(source: &Report, scope: usize) -> Result<(String, String), Issue> {
@@ -934,8 +943,11 @@ fn listen_key(value: &str) -> Option<String> {
         value
             .parse::<SocketAddr>()
             .ok()
-            .filter(|a| a.port() > 0)
-            .map(|a| a.to_string())
+            .filter(|a| a.port() > 0 && !matches!(a, SocketAddr::V6(v6) if v6.scope_id() != 0))
+            .map(|a| match a {
+                SocketAddr::V4(v4) if v4.ip().is_unspecified() => format!("*:{}", v4.port()),
+                _ => a.to_string(),
+            })
     }
 }
 

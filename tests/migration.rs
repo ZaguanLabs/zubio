@@ -1734,6 +1734,325 @@ fn socket_transport_and_authority_remain_distinct_in_both_source_dialects() -> R
 }
 
 #[test]
+fn literal_address_cohorts_keep_equal_names_separate_without_flattening_exports() -> Result {
+    let scratch = common::Scratch::new()?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        for address in ["127.0.0.2:18080", "[::1]:18080"] {
+            let text = match kind {
+                SourceKind::Apache => format!(
+                    "{}<VirtualHost {address}>\nServerName PUBLIC.TEST\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+                    apache("").replace(
+                        "Listen 127.0.0.1:18080",
+                        &format!("Listen 127.0.0.1:18080\nListen {address}")
+                    )
+                ),
+                SourceKind::Nginx => {
+                    nginx("")
+                        .strip_suffix("\n}\n")
+                        .ok_or("missing HTTP close")?
+                        .to_owned()
+                        + &format!(
+                            "server {{listen {address};server_name PUBLIC.TEST;location / {{proxy_pass http://127.0.0.1:5881;}}}}\n}}\n"
+                        )
+                }
+            };
+            for selection in 0..2 {
+                let source = inspect(&scratch, kind, &text)?;
+                let ids = scopes(&source);
+                let profile = deployment(
+                    &source,
+                    scratch.path(),
+                    &[(ids[selection], "http://public.test")],
+                );
+                let compiled = migration::compile(source, profile.as_bytes());
+                assert!(
+                    compiled.report.candidate_ready,
+                    "{kind:?} selection={selection}: {compiled:?}"
+                );
+                assert!(
+                    !compiled
+                        .report
+                        .issues
+                        .iter()
+                        .any(|i| i.code == "E_HOST_SELECTION")
+                );
+            }
+            let source = inspect(&scratch, kind, &text)?;
+            let ids = scopes(&source);
+            let profile = deployment(
+                &source,
+                scratch.path(),
+                &[
+                    (ids[0], "http://public.test"),
+                    (ids[1], "http://public.test"),
+                ],
+            );
+            let compiled = migration::compile(source, profile.as_bytes());
+            assert!(compiled.candidate().is_none());
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_LISTENER_COHORT")
+            );
+        }
+        let text = match kind {
+            SourceKind::Apache => format!(
+                "{}<VirtualHost [::ffff:127.0.0.1]:18080>\nServerName public.test\n</VirtualHost>\n",
+                apache("")
+            ),
+            SourceKind::Nginx => {
+                nginx("")
+                    .strip_suffix("\n}\n")
+                    .ok_or("missing HTTP close")?
+                    .to_owned()
+                    + "server {listen [::ffff:127.0.0.1]:18080;server_name public.test;}\n}\n"
+            }
+        };
+        let source = inspect(&scratch, kind, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.candidate().is_none());
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_HOST_SELECTION")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unknown_names_fence_only_resolved_cohorts_but_unknown_bindings_stay_global() -> Result {
+    let scratch = common::Scratch::new()?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        for address in ["127.0.0.1:18080", "127.0.0.2:18080", "127.0.0.1:18081"] {
+            let text = match kind {
+                SourceKind::Apache => format!(
+                    "{}<VirtualHost {address}>\nServerName other.test\n<IfModule unknown_module>\nServerAlias public.test\n</IfModule>\n</VirtualHost>\n",
+                    apache("")
+                ),
+                SourceKind::Nginx => {
+                    nginx("")
+                        .strip_suffix("\n}\n")
+                        .ok_or("missing HTTP close")?
+                        .to_owned()
+                        + &format!("server {{listen {address};server_name *.test;}}\n}}\n")
+                }
+            };
+            let source = inspect(&scratch, kind, &text)?;
+            let selected = scopes(&source)[0];
+            let profile = deployment(&source, scratch.path(), &[(selected, "http://public.test")]);
+            let compiled = migration::compile(source, profile.as_bytes());
+            assert_eq!(
+                compiled.report.candidate_ready,
+                address != "127.0.0.1:18080",
+                "{kind:?} {address}: {compiled:?}"
+            );
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.code == "E_HOST_SELECTION")
+            );
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .filter(|i| i.code == "E_HOST_SELECTION")
+                    .all(|i| i.scope.is_some())
+            );
+        }
+        let text = match kind {
+            SourceKind::Apache => format!(
+                "{}<VirtualHost backend.test:18080>\nServerName other.test\n</VirtualHost>\n",
+                apache("")
+            ),
+            SourceKind::Nginx => {
+                nginx("")
+                    .strip_suffix("\n}\n")
+                    .ok_or("missing HTTP close")?
+                    .to_owned()
+                    + "server {listen backend.test:18080;server_name other.test;}\n}\n"
+            }
+        };
+        let source = inspect(&scratch, kind, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.candidate().is_none());
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_HOST_SELECTION" && i.scope.is_none())
+        );
+    }
+    let source = inspect(
+        &scratch,
+        SourceKind::Apache,
+        &format!("ServerAlias global-unknown.test\n{}", apache("")),
+    )?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.candidate().is_none());
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_HOST_SELECTION" && i.scope.is_none())
+    );
+    Ok(())
+}
+
+#[test]
+fn apache_default_addresses_share_fallback_names_without_shadowing_exact_addresses() -> Result {
+    let scratch = common::Scratch::new()?;
+    for wildcard in [
+        "_default_:18080",
+        "_DEFAULT_:018080",
+        "*:18080",
+        "0.0.0.0:18080",
+        "[::]:18080",
+    ] {
+        let text = format!("<VirtualHost {wildcard}>\n</VirtualHost>\n{}", apache(""));
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let ids = scopes(&source);
+        let profile = deployment(&source, scratch.path(), &[(ids[1], "http://public.test")]);
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.report.candidate_ready, "{wildcard}: {compiled:?}");
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .filter(|i| i.code == "E_HOST_SELECTION")
+                .all(|i| i.scope == Some(ids[0]))
+        );
+        let text = format!(
+            "{}<VirtualHost {wildcard}>\nServerName other.test\n</VirtualHost>\n<VirtualHost *:18080>\nServerName OTHER.test\n</VirtualHost>\n",
+            apache("")
+        );
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let ids = scopes(&source);
+        let profile = deployment(&source, scratch.path(), &[(ids[0], "http://public.test")]);
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.report.candidate_ready, "{wildcard}: {compiled:?}");
+        assert_eq!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .filter(|i| i.code == "E_HOST_SELECTION")
+                .count(),
+            2
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn virtual_host_needs_an_address_and_unqualified_scoped_or_wild_ports_fail_closed() -> Result {
+    let scratch = common::Scratch::new()?;
+    for address in [
+        "18080",
+        "127.0.0.1",
+        "_default_",
+        "_default_:*",
+        "*:*",
+        "[fe80::1%2]:18080",
+        "127.0.0.1:0",
+        "127.0.0.1:18080 127.0.0.2:18080",
+    ] {
+        let text = apache("").replace(
+            "<VirtualHost 127.0.0.1:18080>",
+            &format!("<VirtualHost {address}>"),
+        );
+        let compiled = compile(&scratch, SourceKind::Apache, &text)?;
+        assert!(compiled.candidate().is_none(), "{address}");
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.code == "E_SOURCE_LISTENER"),
+            "{address}: {compiled:?}"
+        );
+    }
+    let text = nginx("")
+        .strip_suffix("\n}\n")
+        .ok_or("missing HTTP close")?
+        .to_owned()
+        + "server {listen 18080 default_server;server_name one.test;}\nserver {listen 0.0.0.0:18080 default_server;server_name two.test;}\n}\n";
+    let source = inspect(&scratch, SourceKind::Nginx, &text)?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.candidate().is_none());
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_SOURCE_STRUCTURE")
+    );
+    Ok(())
+}
+
+#[test]
+fn unknown_name_fences_are_linear_in_site_count() -> Result {
+    let scratch = common::Scratch::new()?;
+    let mut text = apache("");
+    for site in 0..64 {
+        text.push_str(&format!("<VirtualHost 127.0.0.1:18080>\nServerName site{site}.test\n<IfModule unknown_module>\nServerAlias public.test\n</IfModule>\n</VirtualHost>\n"));
+    }
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let ids = scopes(&source);
+    let profile = deployment(&source, scratch.path(), &[(ids[0], "http://public.test")]);
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.candidate().is_none());
+    assert_eq!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .filter(|i| i.code == "E_HOST_SELECTION")
+            .count(),
+        ids.len()
+    );
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .filter(|i| i.code == "E_HOST_SELECTION")
+            .all(|i| i.scope.is_some())
+    );
+    Ok(())
+}
+
+#[test]
 fn disjoint_source_ports_keep_same_named_sites_separate() -> Result {
     let scratch = common::Scratch::new()?;
     // A declared VirtualHost is not itself a Listen directive. Its explicit
@@ -1834,8 +2153,7 @@ fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
     let scratch = common::Scratch::new()?;
     for second in [
         "<VirtualHost 127.0.0.1:018080>\nServerName PUBLIC.TEST\n</VirtualHost>",
-        "<VirtualHost 127.0.0.2:18080>\nServerName public.test\n</VirtualHost>",
-        "<VirtualHost 127.0.0.1:18081>\nServerName *.test\n</VirtualHost>",
+        "<VirtualHost 127.0.0.1:18080>\nServerName *.test\n</VirtualHost>",
         "<VirtualHost backend.test:18081>\nServerName other.test\n</VirtualHost>",
         "<VirtualHost 127.0.0.1:18081 127.0.0.2:18081>\nServerName other.test\n</VirtualHost>",
         "<IfModule optional_module>\n<VirtualHost 127.0.0.1:18081>\nServerName other.test\n</VirtualHost>\n</IfModule>",
@@ -1880,9 +2198,8 @@ fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
         );
     }
     for second in [
-        "listen 018080;server_name public.test;",
-        "listen 127.0.0.2:18080;server_name public.test;",
-        "listen 18081;server_name *.test;",
+        "listen 127.0.0.1:018080;server_name public.test;",
+        "listen 127.0.0.1:18080;server_name *.test;",
         "listen 18081;listen 18082;server_name other.test;",
         "listen backend.test:18081;server_name other.test;",
     ] {
@@ -1914,7 +2231,7 @@ fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
 fn observed_module_guards_use_effective_scope_without_waiving_application_policy() -> Result {
     let scratch = common::Scratch::new()?;
     let text = format!(
-        "LoadModule fixture_module modules/not-executed.so\n<IfModule fixture_module>\n{}\n</IfModule>\n<IfModule !fixture_module>\n<VirtualHost 18080>\nServerName *.test\n</VirtualHost>\n</IfModule>\n",
+        "LoadModule fixture_module modules/not-executed.so\n<IfModule fixture_module>\n{}\n</IfModule>\n<IfModule !fixture_module>\n<VirtualHost 127.0.0.1:18080>\nServerName *.test\n</VirtualHost>\n</IfModule>\n",
         apache("Require valid-user")
     );
     let base = inspect(&scratch, SourceKind::Apache, &text)?;
@@ -2146,7 +2463,7 @@ fn unselected_apache_suffix_aliases_prove_disjointness_without_native_wildcards(
 }
 
 #[test]
-fn known_unselected_name_conflicts_are_scoped_but_unknown_identity_is_global() -> Result {
+fn known_unselected_conflicts_and_unknown_names_are_scoped_to_their_cohort() -> Result {
     let scratch = common::Scratch::new()?;
     for (first, second, count) in [
         ("ServerName other.test", "ServerName OTHER.test:80", 2),
@@ -2162,7 +2479,7 @@ fn known_unselected_name_conflicts_are_scoped_but_unknown_identity_is_global() -
         ),
     ] {
         let text = format!(
-            "{}<VirtualHost 18080>\n{first}\n</VirtualHost>\n<VirtualHost 18080>\n{second}\n</VirtualHost>\n",
+            "{}<VirtualHost 127.0.0.1:18080>\n{first}\n</VirtualHost>\n<VirtualHost 127.0.0.1:18080>\n{second}\n</VirtualHost>\n",
             apache("")
         );
         let source = inspect(&scratch, SourceKind::Apache, &text)?;
@@ -2195,7 +2512,7 @@ fn known_unselected_name_conflicts_are_scoped_but_unknown_identity_is_global() -
         "",
     ] {
         let text = format!(
-            "{}<VirtualHost 18080>\nServerName other.test\nServerAlias {alias}\n</VirtualHost>\n",
+            "{}<VirtualHost 127.0.0.1:18080>\nServerName other.test\nServerAlias {alias}\n</VirtualHost>\n",
             apache("")
         );
         let source = inspect(&scratch, SourceKind::Apache, &text)?;
@@ -2211,12 +2528,13 @@ fn known_unselected_name_conflicts_are_scoped_but_unknown_identity_is_global() -
                 .report
                 .issues
                 .iter()
-                .any(|i| i.code == "E_HOST_SELECTION" && i.scope.is_none()),
+                .any(|i| i.code == "E_HOST_SELECTION"
+                    && i.scope == Some(compiled.report.sites[0].scope)),
             "{alias}: {compiled:?}"
         );
     }
     let text = format!(
-        "{}<VirtualHost 18080>\nServerName other.test\n<IfModule unknown_module>\nServerAlias public.test\n</IfModule>\n</VirtualHost>\n",
+        "{}<VirtualHost 127.0.0.1:18080>\nServerName other.test\n<IfModule unknown_module>\nServerAlias public.test\n</IfModule>\n</VirtualHost>\n",
         apache("")
     );
     let source = inspect(&scratch, SourceKind::Apache, &text)?;
@@ -2228,11 +2546,9 @@ fn known_unselected_name_conflicts_are_scoped_but_unknown_identity_is_global() -
     let compiled = migration::compile(source, profile.as_bytes());
     assert!(compiled.candidate().is_none());
     assert!(
-        compiled
-            .report
-            .issues
-            .iter()
-            .any(|i| i.code == "E_HOST_SELECTION" && i.scope.is_none())
+        compiled.report.issues.iter().any(
+            |i| i.code == "E_HOST_SELECTION" && i.scope == Some(compiled.report.sites[0].scope)
+        )
     );
     Ok(())
 }
@@ -2241,7 +2557,7 @@ fn known_unselected_name_conflicts_are_scoped_but_unknown_identity_is_global() -
 fn legacy_section_review_does_not_invent_unknown_names_or_authorize_conversion() -> Result {
     let scratch = common::Scratch::new()?;
     let text = format!(
-        "{}<VirtualHost 18080> # legacy annotation\nServerName other.test\n</VirtualHost>\n",
+        "{}<VirtualHost 127.0.0.1:18080> # legacy annotation\nServerName other.test\n</VirtualHost>\n",
         apache("")
     );
     let source = inspect(&scratch, SourceKind::Apache, &text)?;
@@ -2282,7 +2598,7 @@ fn wildcard_ownership_comparison_budget_blocks_the_complete_selection() -> Resul
     let mut text = apache("");
     for site in 0..8 {
         text.push_str(&format!(
-            "<VirtualHost 18080>\nServerName site{site}.test\nServerAlias"
+            "<VirtualHost 127.0.0.1:18080>\nServerName site{site}.test\nServerAlias"
         ));
         for alias in 0..80 {
             text.push_str(&format!(" *.s{site}a{alias}.test"));

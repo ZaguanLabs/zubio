@@ -1803,3 +1803,60 @@ identity/absence/conditional policy, selected site/application qualification,
 accepted resource budgets and full release/recovery/cutover gates remain open.
 No production HTTP request, persistent service/configuration/permission change
 or target serving listener is introduced.
+
+## Checkpoint 37 — source destination address precedes names
+
+The remaining global host finding comes from an unnamed `_default_:443` site;
+the selected static site binds an exact numeric address. Model destination
+address/port cohorts before DNS name ownership. Exact addresses select their
+own namespace before wildcard/default fallback. Normalize mapped IPv6, decimal
+ports and IPv4 unspecified bind spellings; conservatively share one fallback
+cohort across address families. Unknown site-local names/conditional aliases
+fence their proven cohort; unknown bindings/global identity remain global.
+Aggregate uncertain ownership once per affected site and retain the existing
+wildcard comparison budget. Same-cohort name/alias precedence stays blocked.
+
+Recognize Apache `_default_:PORT` as an address wildcard, without inferring its
+missing names. Separate valid port-only Listen syntax from invalid port-only
+VirtualHost syntax. Correct the independent fixtures that previously used that
+invalid VirtualHost shorthand. Keep scoped IPv6, wild/omitted ports, unresolved
+hostname/multiple binds and source-context uncertainty blocking. Normalize nginx
+IPv4 wildcard bind aliases for duplicate default-server checks. No source
+destination cohorts are silently combined into an exported listener.
+
+Five new original regressions cover independent same-name numeric IPv4/IPv6
+cohorts, mapped-address conflicts, scoped unknown names versus global unknown
+bindings, default-address aliases, strict VirtualHost/default-server validity and
+linear fence counts. Extend the existing real Apache/nginx root-proxy comparison
+over TCP/Unix with three live loopback addresses on a single reserved port. Put
+the other/default sites first. The selected source/native pair reaches only its
+own backend; direct reads on the two other addresses reach theirs. All original
+body/header/cookie/redirect/path cases and the explicit stricter hidden-path
+difference remain checked. The supplied Apache vhost/manual and nginx address
+handling inform invariants only; no implementation/comments/examples/tests are
+copied. Bound reservation retries and retain the owned process/socket lifecycle.
+
+Full validation passes **195 Rust tests with all nine external-runtime tests
+enabled and zero ignored**, ten owned roots/unsafe compiler negative control,
+strict Clippy, optimized build, formatting and **29 Python tests** with resource
+warnings treated as errors. Audit checks 170 pinned packages against 1,378
+advisories at RustSec revision `3279c99911354c400e1d41e47c7d60e39258b147`, with zero
+findings/warnings. Cargo-deny passes with its six existing duplicate-version
+warnings. Dependencies/features and HTTP runtime code are unchanged; all owned
+Rust still forbids unsafe code. Remote CI remains unverified.
+
+Verify all 139 captured config/MIME copies locally and replay the identical
+snapshot/module facts/deployment with the final optimized binary. Discovery JSON
+is byte-identical, so its fingerprint, scope IDs and existing identity evidence
+are unchanged. The selected static proposal drops one unrelated default-host
+finding and retains **214**: one same-cohort host overlap, 176 unmapped-rule,
+33 conditional, three variable and one site-name. It emits no runnable file;
+selected wildcard behavior and application policy remain unresolved. Final
+identities are in [SITE_CANDIDATES.md](SITE_CANDIDATES.md), semantic boundaries in
+[ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md).
+
+This advances M5 source selection and address-isolation evidence. Real native
+site/application qualification, accepted budgets and release/recovery/cutover
+gates remain open. No production request, target query, persistent service/
+configuration/permission change or target listener is introduced. All added
+serving fixtures are local owned loopback instances.

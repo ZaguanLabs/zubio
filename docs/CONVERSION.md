@@ -141,12 +141,19 @@ An unselected Apache VirtualHost with a literal different port is disjoint even
 when no Listen activates it; declaring a VirtualHost does not bind a socket.
 Selecting it still requires the unique matching Listen before output can exist.
 
-Same-port duplicate names block the involved scopes even on different addresses:
-address/default-host precedence has not been qualified for consolidation.
+Literal source destination address and port define separate name cohorts.
+Exact-address namespaces precede wildcard/default fallback; equal names on
+different numeric addresses do not collide. Normalize mapped IPv6, decimal ports
+and IPv4 unspecified bind spellings; conservatively share one address-wildcard
+cohort across families. Apache `_default_:PORT` has that wildcard meaning, while
+port-only VirtualHost, scoped IPv6 and wildcard/omitted ports remain unsupported.
+Same-cohort duplicate names block their involved scopes; DNS name/alias/first-host
+precedence is not flattened or consolidated across cohorts.
 Restricted Apache suffix aliases can prove disjointness for unselected sites;
-selected wildcard sites remain blocked. Unknown names, conditional identity,
-hostname-based binds, multiple server-local listens or ambiguous listener identity
-anywhere still block the complete selection. A selected Apache site additionally
+selected wildcard sites remain blocked. Unknown site-local names/conditional
+aliases fence their resolved cohort; global/ownerless identity and unknown
+bindings still block the complete selection. Hostname-based binds and multiple
+server-local listens remain unqualified. A selected Apache site additionally
 requires its unique matching Listen. Distinct
 ports do not waive an unknown security rule or authorize any live listener change.
 

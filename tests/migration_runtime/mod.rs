@@ -52,6 +52,29 @@ struct Backend {
     apache: String,
     nginx: String,
 }
+
+fn address_reservations(launch: &common::ProcessLock) -> io::Result<[TcpListener; 3]> {
+    for _ in 0..128 {
+        let first = common::reserve_listener("127.0.0.1:0", launch)?;
+        let port = first.local_addr()?.port();
+        let second = match common::reserve_listener(&format!("127.0.0.2:{port}"), launch) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        };
+        let third = match common::reserve_listener(&format!("127.0.0.3:{port}"), launch) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        };
+        return Ok([first, second, third]);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no fixture port available on all three loopback addresses",
+    ))
+}
+
 impl Backend {
     fn start(scratch: &common::Scratch, unix: bool) -> Result<Self> {
         let (listener, apache, nginx) = if unix {
@@ -1583,32 +1606,42 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
         for unix in [false, true] {
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(&scratch, unix)?;
+            let other_backend = Backend::start(&scratch, false)?;
             let launch = common::process_lock();
-            let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let [baseline_port, other_port, default_port] = address_reservations(&launch)?;
             let baseline = baseline_port.local_addr()?;
+            let other_address = other_port.local_addr()?;
+            let default_address = default_port.local_addr()?;
             let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
             let candidate = candidate_port.local_addr()?;
             let source_text = match kind {
-                SourceKind::Apache => apache("")
+                SourceKind::Apache => format!("<VirtualHost _default_:{}>\nProxyPass / {} disablereuse=on\n</VirtualHost>\n<VirtualHost {other_address}>\nServerName public.test\nProxyPass / {} disablereuse=on\n</VirtualHost>\n{}",baseline.port(),other_backend.apache,other_backend.apache,apache("")
                     .replace("127.0.0.1:18080", &baseline.to_string())
-                    .replace("http://127.0.0.1:5880/", &backend.apache),
+                    .replace("http://127.0.0.1:5880/", &backend.apache)
+                    .replace(&format!("Listen {baseline}"),&format!("Listen {baseline}\nListen {other_address}\nListen {default_address}"))),
                 SourceKind::Nginx => nginx("")
                     .replace("127.0.0.1:18080", &baseline.to_string())
-                    .replace("http://127.0.0.1:5880", &backend.nginx),
+                    .replace("http://127.0.0.1:5880", &backend.nginx)
+                    .replace(&format!("server {{ listen {baseline}"),&format!("server {{listen {default_address};server_name _;location / {{proxy_pass {};}}}}\nserver {{listen {other_address};server_name public.test;location / {{proxy_pass {};}}}}\nserver {{ listen {baseline}",other_backend.nginx,other_backend.nginx)),
             };
             let source = inspect(&scratch, kind, &source_text)?;
             let contract = deployment(
                 &source,
                 scratch.path(),
-                &[(scopes(&source)[0], "http://public.test")],
+                &[(
+                    *scopes(&source).last().ok_or("missing selected scope")?,
+                    "http://public.test",
+                )],
             )
             .replace("127.0.0.1:19090", &candidate.to_string());
             let compiled = migration::compile(source, contract.as_bytes());
-            assert!(compiled.report.compatible, "{compiled:?}");
+            assert!(compiled.report.candidate_ready, "{compiled:?}");
             let output = scratch.path().join("export");
             compiled.write_output(&output)?;
             let source_command = source_command(kind, &source_text, &scratch)?;
             drop(baseline_port);
+            drop(other_port);
+            drop(default_port);
             let mut source_process = Process::start(source_command, &scratch, "source", &launch)?;
             source_process.ready(baseline)?;
             let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
@@ -1653,6 +1686,19 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
                 18,
                 "one backend exchange per endpoint/case; no reuse/replay"
             );
+            assert_eq!(
+                other_backend.accepted.load(Ordering::SeqCst),
+                0,
+                "other address/default cohorts must not shadow the selected site"
+            );
+            for address in [other_address, default_address] {
+                let response=request_from(address,"127.0.0.1".parse()?,b"GET /address-check HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")?;
+                assert!(
+                    response.starts_with("HTTP/1.1 200"),
+                    "other source address did not serve its own site"
+                );
+            }
+            assert_eq!(other_backend.accepted.load(Ordering::SeqCst), 2);
             let cases = scratch.write("differences.toml", "schema_version = 1\n[[cases]]\nid = 'strict-hidden-policy'\nauthority = 'public.test'\nmethod = 'GET'\npath = '/%2eenv'\nexpected_status = 200\n")?;
             let report = verify::run(verify::Options {
                 disposable: false,

@@ -1,6 +1,6 @@
 //! Source identity analysis is separate from native literal-name emission.
 
-use super::{args, issue, name, ownership_port};
+use super::{args, issue, name, ownership_address};
 use crate::{
     config,
     discovery::{Report, SourceKind},
@@ -9,7 +9,7 @@ use crate::{
 use http::Uri;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
 };
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -178,9 +178,29 @@ pub(super) fn validate_origin(source: &Report, scope: usize, origin: &Uri) -> Re
 }
 
 #[derive(Default)]
-struct Port {
+struct Group {
     literals: BTreeMap<String, usize>,
     suffixes: BTreeMap<String, usize>,
+}
+
+type Cohort = (u16, Option<IpAddr>);
+
+fn cohort(address: &str) -> Option<Cohort> {
+    if let Some(port) = address.strip_prefix("*:") {
+        return Some((port.parse().ok()?, None));
+    }
+    let address = address.parse::<SocketAddr>().ok()?;
+    if matches!(address, SocketAddr::V6(v6) if v6.scope_id() != 0) {
+        return None;
+    }
+    let ip = match address.ip() {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        ip => ip,
+    };
+    Some((address.port(), (!ip.is_unspecified()).then_some(ip)))
 }
 
 fn overlap(conflicts: &mut BTreeSet<usize>, left: usize, right: usize) {
@@ -191,11 +211,29 @@ fn overlap(conflicts: &mut BTreeSet<usize>, left: usize, right: usize) {
 }
 
 pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
-    let mut ports: BTreeMap<u16, Port> = BTreeMap::new();
+    let mut groups: BTreeMap<Cohort, Group> = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
     let mut issues = vec![];
     let scope_set: BTreeSet<_> = scopes.iter().copied().collect();
+    let cohorts: BTreeMap<_, _> = scopes
+        .iter()
+        .map(|scope| {
+            (
+                *scope,
+                ownership_address(source, *scope).and_then(|address| cohort(&address)),
+            )
+        })
+        .collect();
+    let mut owners: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut uncertain: BTreeMap<usize, (Cohort, usize)> = BTreeMap::new();
+    let mut global_identity = None;
     for rule in &source.rules {
+        let owner = if scope_set.contains(&rule.id) {
+            Some(rule.id)
+        } else {
+            rule.parent.and_then(|p| owners.get(&p).copied().flatten())
+        };
+        owners.insert(rule.id, owner);
         let directive = name(source, rule);
         let identity = match source.source_kind {
             SourceKind::Apache => matches!(directive.as_str(), "servername" | "serveralias"),
@@ -209,25 +247,40 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                 || rule.code != "R_BEHAVIOR"
                 || (!global_primary && !rule.parent.is_some_and(|p| scope_set.contains(&p))))
         {
-            issues.push(Issue { scope: None, rule: Some(rule.id), code: "E_HOST_SELECTION",
-                reason: "conditional or unsupported-context source identity can change name ownership" });
+            if let Some((scope, key)) = owner.and_then(|scope| {
+                cohorts
+                    .get(&scope)
+                    .copied()
+                    .flatten()
+                    .map(|key| (scope, key))
+            }) {
+                uncertain.entry(scope).or_insert((key, rule.id));
+            } else {
+                global_identity.get_or_insert(rule.id);
+            }
         }
+    }
+    if let Some(rule) = global_identity {
+        issues.push(Issue {scope:None,rule:Some(rule),code:"E_HOST_SELECTION",reason:"unresolved global or unbounded-context identity can affect any source address cohort"});
     }
     let mut comparisons = 0usize;
     for scope in scopes.iter().copied() {
-        let (Some(port), Ok(identity)) = (ownership_port(source, scope), read(source, scope))
-        else {
-            issues.push(Issue {scope:None,rule:Some(scope),code:"E_HOST_SELECTION",reason:"unresolved source names or listener identity can overlap selected sites; resolve the complete identity set"});
+        let Some(key) = cohorts.get(&scope).copied().flatten() else {
+            issues.push(Issue {scope:None,rule:Some(scope),code:"E_HOST_SELECTION",reason:"unresolved source listener identity can overlap any selected address cohort; resolve the complete binding set"});
             continue;
         };
-        let port = ports.entry(port).or_default();
+        let Ok(identity) = read(source, scope) else {
+            uncertain.entry(scope).or_insert((key, scope));
+            continue;
+        };
+        let group = groups.entry(key).or_default();
         for pattern in identity.patterns {
             match pattern {
                 Pattern::Literal(host) => {
-                    if let Some(owner) = port.literals.get(&host) {
+                    if let Some(owner) = group.literals.get(&host) {
                         overlap(&mut conflicts, *owner, scope);
                     }
-                    for (suffix, owner) in &port.suffixes {
+                    for (suffix, owner) in &group.suffixes {
                         comparisons += 1;
                         if comparisons > 100_000 {
                             issues.push(Issue {
@@ -242,10 +295,10 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                             overlap(&mut conflicts, *owner, scope);
                         }
                     }
-                    port.literals.entry(host).or_insert(scope);
+                    group.literals.entry(host).or_insert(scope);
                 }
                 Pattern::Suffix(suffix) => {
-                    for (host, owner) in &port.literals {
+                    for (host, owner) in &group.literals {
                         comparisons += 1;
                         if comparisons > 100_000 {
                             issues.push(Issue {
@@ -260,7 +313,7 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                             overlap(&mut conflicts, *owner, scope);
                         }
                     }
-                    for (other, owner) in &port.suffixes {
+                    for (other, owner) in &group.suffixes {
                         comparisons += 1;
                         if comparisons > 100_000 {
                             issues.push(Issue {
@@ -275,11 +328,26 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                             overlap(&mut conflicts, *owner, scope);
                         }
                     }
-                    port.suffixes.entry(suffix).or_insert(scope);
+                    group.suffixes.entry(suffix).or_insert(scope);
                 }
             }
         }
     }
-    issues.extend(conflicts.into_iter().map(|scope| issue(scope,Some(scope),"E_HOST_SELECTION","overlapping same-port source names require qualified address/default/alias precedence; no partial selection may steal that namespace")));
+    let mut fences = BTreeMap::new();
+    for (key, rule) in uncertain.values() {
+        fences.entry(*key).or_insert(*rule);
+    }
+    for scope in scopes.iter().copied() {
+        if let Some(rule) = cohorts
+            .get(&scope)
+            .copied()
+            .flatten()
+            .and_then(|key| fences.get(&key))
+        {
+            let origin = uncertain.get(&scope).map(|(_, own)| own).unwrap_or(rule);
+            issues.push(issue(scope,Some(*origin),"E_HOST_SELECTION","unresolved source names can shadow any site in this address/port cohort; resolve its complete identity set"));
+        }
+    }
+    issues.extend(conflicts.into_iter().map(|scope| issue(scope,Some(scope),"E_HOST_SELECTION","overlapping source names in one address/port cohort require qualified alias/first-host precedence; no partial selection may steal that namespace")));
     issues
 }
