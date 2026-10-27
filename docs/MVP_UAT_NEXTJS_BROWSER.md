@@ -5,6 +5,10 @@ origin and nine through the unchanged MVP.** Ten browser search responses also
 match complete expected objects. This qualifies the recorded navigation/search
 corpus; production profile, integrations and wider acceptance remain open.
 
+A subsequent [HTTPS/H2 run](MVP_UAT_NEXTJS_HTTPS.md) qualifies the same selected
+workflows with verified TLS 1.3 and isolated certificate controls. The H1 results
+and failed attempts below retain their original identities and scope.
+
 Application revision `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`; reproduced
 executable SHA-256
 `1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.

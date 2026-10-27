@@ -191,8 +191,13 @@ Zubio defect has been localized from that probe, and no server change is made.
   passes 18 direct/native H1 UI observations and ten complete search API bodies,
   including trusted input, hydration-dependent results, navigation/back and deep
   links. Prior client/profile failures, upstream manifest 404s and fixture
-  prefetch denials remain explicit. This qualifies that desktop corpus, not
-  browser TLS/H2, third-party integrations or final site policy.
+  unselected-path Fetch denials remain explicit. A separate
+  [HTTPS/H2 browser run](MVP_UAT_NEXTJS_HTTPS.md) passes the same nine native UI
+  checks and nine direct H1 controls, with ten exact API bodies. All 88 observed
+  native responses use verified TLS 1.3/H2; four isolated certificate controls
+  include expected untrusted-CA/wrong-name rejection. This qualifies the selected
+  desktop corpus, not third-party integrations, final site policy/certificates
+  or public deployment.
   [Two-minute actual-build mixed traffic](MVP_UAT_MIXED_LOAD.md) also passes
   1,200 scheduled H1/H2 observations with measured latency/CPU/resources and
   no missed slots. Native RSS/FDs return to baseline; separate backend RSS

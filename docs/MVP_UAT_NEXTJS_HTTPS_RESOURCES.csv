@@ -1,0 +1,16 @@
+flow,resource_type,status,protocol,security_state,tls_version,observed_responses
+direct,Document,200,http/1.1,insecure,,2
+direct,Fetch,200,http/1.1,insecure,,44
+direct,Image,200,http/1.1,insecure,,6
+direct,Manifest,404,http/1.1,insecure,,4
+direct,Other,200,http/1.1,insecure,,2
+direct,Script,200,http/1.1,insecure,,31
+direct,Stylesheet,200,http/1.1,insecure,,2
+proxy,Document,200,h2,secure,TLS 1.3,2
+proxy,Fetch,200,h2,secure,TLS 1.3,17
+proxy,Fetch,403,h2,secure,TLS 1.3,26
+proxy,Image,200,h2,secure,TLS 1.3,6
+proxy,Manifest,404,h2,secure,TLS 1.3,6
+proxy,Other,200,h2,secure,TLS 1.3,2
+proxy,Script,200,h2,secure,TLS 1.3,27
+proxy,Stylesheet,200,h2,secure,TLS 1.3,2

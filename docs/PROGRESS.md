@@ -3159,3 +3159,33 @@ exports; preserve screenshots/tools/results privately. Browser TLS/H2, external
 effects/auth/forms/cookies/upgrade applicability, incremental timing, accepted
 budgets, independent review and final deployment remain open. No server,
 existing test, dependency or security-invariant change is made.
+
+## MVP application acceptance — verified HTTPS/H2 desktop workflows
+
+Qualify temporary certificate trust before running the actual app. Four fresh
+owned Chrome profiles pass: untrusted CA rejected, matching trusted leaf accepted,
+wrong hostname rejected and a new untrusted profile still rejecting the CA.
+Only fresh child HOME NSS databases receive the generated public CA; system/user
+trust and certificate/sandbox verification stay intact. All four control actors
+stop and temporary profiles/private keys disappear.
+
+Run the unchanged actual-build browser corpus against direct plain H1 and native
+HTTPS/H2. All 18 UI checks and ten complete search API comparisons pass. Every one
+of 88 recorded native responses has secure TLS 1.3/H2 browser metadata; a separate
+normally verified handshake checks ALPN and the exact generated leaf. Scripts/
+styles and shared resource status checks pass without uncaught page exceptions.
+Retain 26 unselected Fetch 403s, four direct/six native manifest 404s and 18 fenced
+page requests. Prior failures and integration exclusions remain explicit.
+
+Native counters reconcile 65 complete responses, 17 connects/48 reuses and zero
+partial/active/spool/waiters. Nine idle connections/1,769,472 buffer bytes remain
+before shutdown; 141 snapshots peak at nine upstream connections/2,490,368 buffer
+bytes and one active request. No capacity or continuous-peak claim. Selected
+source/build/public-asset guards match; fresh read-only cleanup finds no owned
+profiles, generated-key roots, browser processes or remote staging actors/root.
+
+Publish [the HTTPS/H2 report](MVP_UAT_NEXTJS_HTTPS.md) with UI/API/resource and
+certificate-control exports. No server, existing test, dependency, security
+invariant, production service or trust-store change. This closes the selected
+desktop TLS/H2 check; actual certificate deployment/renewal, wider workflows,
+accepted demand/budgets, independent review and public acceptance remain open.
