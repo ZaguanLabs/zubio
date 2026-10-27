@@ -1,5 +1,12 @@
 # Deployment inventory — evidence pending
 
+A later 27 October check finds 12 changed files among the 138 known configuration
+paths. Older fingerprints/module observations retain their historical binding;
+refresh effective-policy evidence before public migration. The selected static
+source file and four public assets remain unchanged. [Native content staging](MVP_UAT_STATIC.md)
+passes 44 checks under an explicit test profile, without claiming a complete
+fresh Apache inventory, automatic compatibility or public deployment approval.
+
 Read-only SSH collection on 25 October 2026 established that `fidelity` is
 Linux x86-64, with Apache and PHP-FPM active. Direct `httpd -S`, `-M` and
 `-t -D DUMP_INCLUDES` were captured privately; the installed `apachectl` wrapper

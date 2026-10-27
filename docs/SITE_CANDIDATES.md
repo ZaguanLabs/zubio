@@ -11,6 +11,13 @@ but broader compatibility is post-MVP. They are not prerequisites for a
 feature-complete UAT candidate. Actual site acceptance requires reviewed native
 policy or explicit whole-site fallback; unresolved imports stay blocking.
 
+Later checking finds drift in 12 of the 138 captured live configuration paths.
+The selected static site's file is unchanged; the older snapshot and source-bound
+module evidence remain historical bindings, not fresh certification of current
+Apache policy. Separate [native content UAT](MVP_UAT_STATIC.md) passes 44 H1/H2
+checks with the four actual assets under an explicit loopback/test-name allowlist.
+It does not mark wildcard, inherited-policy or public cutover issues compatible.
+
 ## Evidence binding
 
 Checkpoint 35 reconciles the snapshot against a non-serving installed Apache

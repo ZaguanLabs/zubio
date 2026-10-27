@@ -2638,3 +2638,39 @@ inputs/tools/journal and cleanup. This is bounded category-2 evidence, not
 exhaustive security, accepted capacity or sustained application-stream/restart
 qualification. Actual workflows, owner-accepted limits, independent review and
 final deployment/cutover remain open; MVP feature scope remains frozen.
+
+
+## MVP acceptance qualification — actual static assets and native UAT profile
+
+Use the selected site's actual four regular assets (HTML/CSS/JS/SVG, 45,065
+bytes) with the reproduced c77e42a executable. Fresh source/public TLS checks
+match the earlier content hashes and pinned public certificate at the verified
+local address. No production private key is read/copied. Initial freshness
+checks stop before application requests because twelve other known Apache
+configuration paths drifted; retain failed checks, raw private diffs and the
+older snapshot. The selected static file is unchanged. A new known-138-path
+observation is explicitly not complete fresh include/module/effective-policy
+qualification. Old compiler/module bindings remain historical.
+
+Author an explicit five-URL native content allowlist under public.test, served
+from private copies under the shipped sandbox. Preserve literal observed MIME
+and file timestamps; choose native no-cache/nosniff/weak validators and deny all
+other paths. Forty-four H1/H2 checks pass: exact GET/HEAD bytes/metadata,
+conditions, ranges/If-Range/416 and empty denial responses. Source/content checks
+remain identical after staging. This does not claim whole-site compatibility,
+public hostname/alias/security policy or browser/deployment acceptance.
+
+The first behavior run fails cleanup because a private fixture variable changes
+the runtime name. Keep its failed result; stop/unload the unit and remove owned
+staging plus its extra empty runtime parent after creation-time/ownership checks.
+Correct the variable and add prelaunch/effective runtime-path assertions. The
+full rerun passes 44 checks and cleanup; fresh queries prove both units/trees and
+that parent absent. No server, existing test, security invariant or importer rule
+changes. Existing production services/listeners/configuration are untouched.
+
+Publish [the bounded record](MVP_UAT_STATIC.md) and
+[44-row export](MVP_UAT_STATIC_RESULTS.csv). A protected portable staging template,
+four-file fixture, exact controller/input evidence and schema/full-preflight
+receipts are ready for content UAT. Remaining work is actual policy/workflow,
+identity/access/renewal, capacity/security review and authorized cutover, not
+complete automatic Apache conversion or further MVP feature expansion.

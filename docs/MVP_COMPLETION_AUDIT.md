@@ -148,6 +148,11 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   CoreX socket permissions/restart/streaming; deployed Nextcloud trust, DAV,
   uploads, discovery and sync clients. Existing fixtures are evidence, not a
   substitute for these tests.
+  [Static content UAT](MVP_UAT_STATIC.md) now passes 44 checks with the four actual
+  assets under a handwritten allowlist. This qualifies bytes/MIME and native
+  behavior, not the complete site's names, inherited policy or deployment.
+  Twelve known Apache config paths changed; older source/module bindings are
+  retained historically and are not presented as current live-host approval.
 - Candidate-specific repeats now pass 50 paired Next.js read-only comparisons
   and all 268 disposable Nextcloud H1/H2 cases using the reproduced `c77e42a`
   executable. [MVP_UAT.md](MVP_UAT.md) records exact identities and limits. The
