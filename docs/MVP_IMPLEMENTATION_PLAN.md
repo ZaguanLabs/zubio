@@ -1,7 +1,7 @@
 # Zubio MVP implementation plan
 
 **Date:** 25 October 2026\
-**Status:** Implementation in progress; see [PROGRESS.md](PROGRESS.md) for completed checkpoints and pending gates. HTTP serving, conversion and production qualification are not complete.\
+**Status:** MVP scope frozen by the 27 October [completion audit](MVP_COMPLETION_AUDIT.md). Core server capabilities are implemented; configurable access logging and per-site request-body caps remain functional gaps. User acceptance and production qualification are separate, open gates.\
 **Requirements baseline:** [ZUBIO_PROJECT_SPEC.md](ZUBIO_PROJECT_SPEC.md). Zubio-owned Rust must forbid unsafe code; third-party dependencies may contain unsafe internals under the dependency policy below. This replaces the earlier blanket dependency ban.
 
 ## 1. The result we are building
@@ -17,6 +17,18 @@ The completed MVP is a Linux web server that can take over the supported workloa
 7. Contain **no unsafe Rust in Zubio-owned code**, and use a deliberately limited, reviewed dependency graph through safe public APIs. Third-party unsafe internals are an explicit trust boundary, not a claim of complete memory safety.
 
 **A static-only demonstration is an intermediate checkpoint. It is not the completed MVP.** Native Nextcloud hosting is outside the MVP.
+
+The [MVP completion audit](MVP_COMPLETION_AUDIT.md) controls remaining work:
+functional blockers first, acceptance/release qualification second, broader
+compatibility after the MVP. The milestone checklists below combine these
+categories and must not be read as a count of missing server features. Complete
+automatic conversion of fidelity's Apache configuration is not a feature-
+completion gate. Both importers must correctly support their documented subset,
+report unsupported behavior and keep unresolved/security-sensitive conversion
+blocked. Reviewed handwritten native configurations and explicit whole-site
+Apache fallback remain valid UAT paths; neither relabels an unresolved import.
+Freeze further feature/compatibility expansion until the audit's blockers are
+closed and a clean candidate is delivered for user acceptance testing.
 
 ### Scope decisions
 

@@ -2177,3 +2177,42 @@ listener change is introduced. Checkpoint 41 retains the latest live read-only
 application comparison and its exact artifact identity. This advances M5 while
 actual converted sites, wider workflows, accepted budgets and final release/
 recovery/cutover gates remain open.
+
+## MVP completion audit — freeze compatibility expansion
+
+The user requests an audit against original functional requirements before any
+more implementation, separating feature blockers from acceptance/release work
+and post-MVP compatibility. Stop the uncommitted proxy MIME/charset prototype;
+preserve it unmodified and exclude it from validated MVP claims. No implementation
+code or tests are changed during this audit.
+
+[MVP_COMPLETION_AUDIT.md](MVP_COMPLETION_AUDIT.md) compares the original functional
+requirements with implementation, assertions and retained evidence. The earliest
+specification already requires configurable access logs and appropriate per-site
+limits. Source inspection and read-only schema probes against checkpoint 42's
+exact optimized binary establish two missing capabilities: native access-log
+control and site-specific request-body caps. Global bounded logging and body
+admission exist; the independent controls do not. These are the minimum remaining
+functional changes before feature-complete UAT, with focused acceptance criteria.
+
+Verify checkpoint 42's source hashes against its committed revision and its
+retained ten-step successful validation: 203 Rust tests, eleven enabled external
+fixtures, zero ignored and 41 Python tests. Do not describe the frozen working
+tree as validated. Private schema-probe receipts and frozen implementation hashes
+remain ignored under `private/mvp-completion-audit/` with restrictive permissions.
+No target query, production change or new implementation test is performed.
+
+Classify real application suites, accepted load/resource budgets, security/fuzz/
+CI/final-artifact checks, certificate/service/recovery rehearsals and progressive
+cutover as acceptance/release qualification. Classify more Apache/nginx semantics,
+including full fidelity conversion, reverse maps and MIME/charset emulation, as
+post-MVP unless an original-feature defect proves a specific change necessary.
+The importer must still correctly implement its documented subset and report
+unsupported/security behavior as blocking. Keep existing tests and invariants.
+The 218 Next.js findings remain visible; they are not an implementation checklist
+for feature completeness. Update the plan/README to reflect this scope boundary.
+
+Next delivery path: close the two functional gaps, package a clean checked UAT
+candidate without the frozen prototype, and supply reviewed native/fallback
+workload profiles and an acceptance checklist. The complete project goal and
+production qualification remain open.

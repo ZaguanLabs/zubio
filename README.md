@@ -12,8 +12,10 @@ are available, with explicit disposable mode for deterministic uploads/WebDAV.
 Initial conversion supports static files, literal redirects, approved PHP entries
 and fixed-root HTTP proxies from Apache and nginx,
 including the literal IP/response-header subsets, plus explicit whole-site Apache
-fallback. Broader conversion and application/production qualification remain
-mandatory work.
+fallback. The [MVP completion audit](docs/MVP_COMPLETION_AUDIT.md) identifies two
+remaining functional gaps: configurable access logging and per-site upload
+caps. Broader conversion is post-MVP; application acceptance and production
+qualification remain separate required work.
 No production services have been changed.
 
 The non-root systemd service and deployment/rollback procedures are in
