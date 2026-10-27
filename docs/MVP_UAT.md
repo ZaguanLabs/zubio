@@ -133,6 +133,14 @@ job environment. No runner setting or production service has been changed.
 
 ## Release remains separate
 
+The reproduced artifact also passes an isolated systemd lifecycle rehearsal on
+fidelity: sandbox/preflight, binary upgrade, certificate/configuration reload,
+in-flight response completion, rejected invalid reloads, whole-release rollback
+and cleanup. [The operational record](MVP_OPERATIONS_QUALIFICATION.md) pins
+artifacts, observations and remaining limits. It uses a disposable service under
+the existing unprivileged account; final account/access, failure/load acceptance
+and public cutover remain unqualified.
+
 After functional UAT, accept measured workload/resource budgets and complete
 mixed-load/security/fuzz/CI checks, final-artifact reproducibility, restricted
 service/certificate/recovery rehearsals and approved progressive cutover with

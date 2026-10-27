@@ -54,6 +54,11 @@ application or capacity test a successful rehearsal.
 
 ## Authorized progression
 
+The [isolated MVP rehearsal](MVP_OPERATIONS_QUALIFICATION.md) records a measured
+candidate upgrade and complete executable/configuration/certificate rollback on
+fidelity. Its loopback fixture does not qualify a production listener switch,
+application-data recovery or final service-account access.
+
 After a concrete deployment review and explicit authorization, switch one
 qualified site at a time: low-risk static, selected app/CoreX, custom PHP, then
 remaining supported sites. Introduce Nextcloud only after its Apache fallback

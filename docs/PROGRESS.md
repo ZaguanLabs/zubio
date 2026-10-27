@@ -2435,3 +2435,31 @@ This closes the observed CI execution gate for the unchanged candidate inputs.
 No runner settings, host packages, production services, source rules or socket
 permissions are changed. Wider workload acceptance, agreed load/resource
 budgets, independent review and final deployment/rollback still remain open.
+
+
+## MVP acceptance qualification — isolated systemd lifecycle and rollback
+
+The reproduced `c77e42a` executable, SHA-256
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`,
+passes a disposable loopback service rehearsal on fidelity using the shipped
+sandbox settings under the existing unprivileged account. All three starts
+confirm empty capabilities, no new privileges, read-only resources, inaccessible
+home/host temporary markers, writable anonymous runtime files, resource limits
+and native check/doctor. The target validates the concrete unit before launch.
+
+Upgrade from the pinned checkpoint-42 binary, valid certificate/config reload,
+completion of a 7.5 MB in-flight response, invalid configuration and mismatched
+certificate rejection, and complete binary/config/certificate rollback pass.
+Restart plus readiness/client checks takes 179.203 ms for upgrade and 161.241 ms
+for rollback; the observer records two connection refusals, not zero downtime.
+Stop takes 33.346 ms. The unit unloads and all fixture resources are removed;
+a fresh target query independently confirms cleanup for all three attempts.
+Two initial fixture failures remain failed evidence. No server/test/security
+implementation, existing service or production configuration changes.
+
+[The operational record](MVP_OPERATIONS_QUALIFICATION.md) identifies the artifacts,
+measurements and private evidence. This closes the bounded lifecycle rehearsal;
+final account/access, real renewal integration, expired certificates, sandboxed
+backend/storage failure, actual workloads, agreed capacity/security acceptance
+and public switch/rollback still require qualification. MVP feature expansion
+remains frozen.

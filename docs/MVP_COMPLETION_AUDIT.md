@@ -177,6 +177,12 @@ both frontends; it is not evidence of a missing Zubio range implementation.
 - Rehearse the restricted service, certificate renewal/reload, backend failures,
   restart, observability and rollback; obtain approval for concrete production
   changes, then cut over progressively with agreed observation windows.
+  The reproduced candidate now passes the bounded
+  [isolated service rehearsal](MVP_OPERATIONS_QUALIFICATION.md): shipped sandbox
+  settings, valid/invalid config and certificate reload, in-flight response,
+  binary restart/rollback and verified cleanup. Final service identity/access,
+  actual renewal integration, sandboxed backend/storage failure, load and public
+  switch/inverse remain open. No server implementation change was needed.
 
 These remain necessary for acceptance/production claims. They do not justify
 adding speculative server features or expanding the importer.
