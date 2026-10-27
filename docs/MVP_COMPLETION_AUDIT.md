@@ -184,6 +184,11 @@ Zubio defect has been localized from that probe, and no server change is made.
   18 H1/H2 POST cases with an owned provider/token and complete form assertions,
   including provider failures and timeout fallback. Browser discovery currently
   finds no connected browser; UI acceptance remains pending, not passed.
+  [Two-minute actual-build mixed traffic](MVP_UAT_MIXED_LOAD.md) also passes
+  1,200 scheduled H1/H2 observations with measured latency/CPU/resources and
+  no missed slots. Native RSS/FDs return to baseline; separate backend RSS
+  growth remains a workload-capacity question. Proposed UAT budgets await owner
+  acceptance and do not qualify production load or saturation.
 - The same reproduced artifact now passes two selected-model SSE checks through
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the

@@ -2906,3 +2906,52 @@ inputs/controllers/provider assertions, unavailable-browser receipt and separate
 acceptance snapshot. No server/importer/existing test/dependency/security code
 changes. Browser/live-provider and other integration qualification, incremental
 delivery, sustained load/budgets, independent review and deployment remain open.
+
+
+## MVP acceptance qualification — controlled actual-build mixed H1/H2 measurement
+
+Predeclare a four-worker ceiling and ten combined scheduled requests per second,
+with one 60-second phase per protocol. Use the selected actual Next.js build
+and unchanged reproduced MVP in the disposable loopback-only namespace, nice 10,
+read-only application inputs and seven explicit fixture environment values.
+The six-case GET/HEAD mix covers CSS, article HTML/HEAD, positive/Unicode search
+and the pinned empty-query error. Six direct references and 512 verified TLS
+warm-ups precede measurement. Keep the three-path native allowlist and reduced
+valid connection/request/upstream/handshake/8 MiB buffer caps.
+
+Both phases pass all 600 slots, with no missed slots, retries or unexpected
+status/body/content-type/protocol. All 1,200 measured responses preserve exact
+representations and complete result objects; expected 400 responses remain
+explicit. Completed rates are 9.998/9.997 requests per second. curl total p95 is
+14.282/14.499 ms and p99 is 15.824/16.005 ms; worker wall p95/p99 includes its
+extra process/capture overhead. Record CPU deltas and per-case percentiles.
+Each transfer creates a fresh verified TLS connection, so this is not frontend
+reuse/H2 multiplexing or comparative/saturation evidence. Sampled active
+requests peak at one; four workers are only a ceiling.
+
+Record 1,195 roughly 10 Hz samples. Native RSS starts at 11,198,464 bytes, peaks
+at 11,235,328 and ends 12 KiB below baseline at 11,186,176; FDs return to 14
+with peak 15. Sampled reserved buffers peak at 917,504 bytes, upstream sockets
+at three and spool/waiters at zero. Next.js is measured separately: RSS grows
+from 398,127,104 to 439,099,392 bytes with peak 442,257,408. Its resource demand
+and longer behavior remain unqualified; do not treat frontend stability as
+backend acceptance. Native counters reconcile 1,712 admitted/completed responses
+including warm-up, three connects and 1,709 reuses, with no partials/failures/
+queue waits. Three idle sockets/589,824 buffer bytes remain until shutdown.
+
+Publish [the mixed-load record](MVP_UAT_MIXED_LOAD.md),
+[12 protocol/case groups](MVP_UAT_MIXED_LOAD_RESULTS.csv) and
+[12 resource windows](MVP_UAT_MIXED_LOAD_RESOURCES.csv); retain full traces,
+predeclared envelope and exact tools privately. Propose only repeat-UAT guards
+for this envelope: p95 50 ms/p99 100 ms, native RSS 32 MiB/FDs 64, existing
+native caps and zero unexpected responses/missed slots. These post-measurement
+proposals await owner acceptance; production demand/budgets and backend memory
+remain open. No retrospective release threshold is inferred.
+
+All 55 selected source/index/config records, original process/package/build
+metadata, copied 354 build files, three dependency links and tool hashes remain
+unchanged. Client/sampler workers stop, Zubio exits zero, the app stops and fresh
+cleanup finds no matching root/worker. Production is unchanged. No server/
+importer/existing test/dependency/security implementation changes. Browser/
+integration and timing gates, representative broader load/comparisons,
+independent review and final deployment remain open.
