@@ -13,8 +13,10 @@ open. The [actual Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) is also now active,
 with passing build/browser checks through Apache fallback. Its unrepresented
 native policy is reported explicitly. The [actual Next.js canary](MVP_NEXTJS_PRIVATE_CANARY.md)
 is also active with passing anonymous page/assets/browser checks and an explicit
-encoded-separator compatibility difference. Authenticated workflows, PHP/Nextcloud
-qualification and owner acceptance remain open; no conversion requirement is added
+encoded-separator compatibility difference. The [native PHP canary](MVP_PHP_PRIVATE_CANARY.md)
+now also passes anonymous login/session/assets/browser and private stop/start
+checks over the existing FPM Unix socket. Authenticated workflows, deployed
+Nextcloud qualification and owner acceptance remain open; no conversion requirement is added
 to the source MVP.
 
 **Candidate update:** later actual-build UAT reproduced H2 cancellation defect

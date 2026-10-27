@@ -3758,3 +3758,46 @@ still verify. All three services remain ready, disabled at boot. Publish the
 [Next.js handoff](MVP_NEXTJS_PRIVATE_CANARY.md). Owner acceptance, PHP/Nextcloud,
 budgets, final identity/trust/renewal, independent review and public switch/full
 inverse remain open; the source MVP remains feature-complete for UAT.
+
+
+## Actual PHP native private canary qualification
+
+28 October 2026. Run the fourth selected private profile with the fixed reproduced
+executable: native Zubio → existing PHP-FPM Unix socket. The existing Apache
+identity already has the socket ACL; use UID/GID48 without changing that ACL,
+FPM configuration, original vhost or public traffic. Exact root/index mappings
+execute only the approved public script; a separate static asset route disables
+index discovery. Pin 18 application PHP source files and inventory the five-file public
+root, including hashes for PHP/static payloads; qualification helpers exclude
+database/environment reads.
+
+Native schema/check/doctor, unit verification, actual sandbox/binary/identity and
+installed hashes pass. Preserve the first failed HTTP report: the private closed
+MIME map was empty. Supply the three observed MIME types in private configuration,
+validate/reload and repeat. Keep the helper's mistaken unknown-host 421 assumption;
+the corrected single-site check requires 404. No runtime/importer/dependency or
+existing test changes occur; source MVP remains feature-complete for UAT.
+
+The passing repeat has 122 HTTP requests, 72 assertion records and 20 paired
+negative-path observations over H1/H2. Check anonymous login root/index/query
+pages, exact CSRF-only-normalized HTML/security headers, secure cookie/session
+reuse, all three source-exact assets, HEAD/ranges/304 responses using each server’s own validators, protected and
+private application paths and unknown Host. Native weak ETags differ from Apache
+strong values; extra native static nosniff stays enabled, not emulated away.
+
+Three browser trust controls and scoped login/form/asset rendering pass normal
+TLS 1.3/H2. Preserve the first failed DOM helper that reads a shadowed form.action;
+the separate attempt uses literal attributes. Inspect the root screenshot and
+pass the headless owner launcher. No credential/business submissions occur.
+Stop/start only the new private unit: frontend/runtime disappear, original site
+and earlier canaries remain healthy, and the anonymous session survives restart.
+Current generation 1/zero automatic restarts; wrong-site SNI rejects both ways.
+All 144 Apache include hashes, original Apache/FPM identities, socket identity/
+ACL and earlier three canary manifests/generations remain unchanged.
+
+Verify 990 exported files/1,077,487 bytes, remove the owned remote staging/key copy
+and local browser profiles/tunnels, retain the installed leaf, and confirm all
+four canaries ready. Prior 703/69/2,617/1,458-file evidence manifests still verify.
+Publish [the PHP handoff](MVP_PHP_PRIVATE_CANARY.md). Authenticated application
+workflows, owner acceptance, deployed Nextcloud, budgets, final identity/trust/
+renewal, independent review and public switch/full inverse remain open.
