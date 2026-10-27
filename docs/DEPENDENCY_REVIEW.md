@@ -296,8 +296,8 @@ checks through both transports. No production key is part of CI, a command
 argument, fixture or report. See [COREX_QUALIFICATION.md](COREX_QUALIFICATION.md).
 
 The CI Rust job now explicitly selects
-`ghcr.io/catthehacker/ubuntu:act-24.04` at index digest
-`sha256:62d572b92f9f32d3427b6d220ad1f9dca9c7b6ffad37d295425037dbff78abaf`.
+`ghcr.io/catthehacker/ubuntu:runner-24.04` at index digest
+`sha256:7cf0c248d11d5fa156acd3738965fe118ad686da273edb4891474b812eecd4c0`.
 This closes the observed environment-selection gap: the runner's `ubuntu-latest`
 label alone did not supply an OS supported by setup-python. The
 [act runner documentation](https://nektosact.com/usage/runners.html) identifies
@@ -306,7 +306,12 @@ this maintained image family for action compatibility. Review the
 and installer: Ubuntu 24.04, Node and build tools are CI inputs, not Zubio runtime
 dependencies. Registry index, linux/amd64 manifest and config digests verify;
 the config records image creation on 15 August 2026. Publisher labels are
-metadata, not signature/source attestation or an independent image audit.
+metadata, not signature/source attestation or an independent image audit. The
+non-root variant shares all six verified base-image layers and adds the
+[runner account setup](https://github.com/catthehacker/docker_images/blob/e2f8efe464c82732f78e967ee709c00b6af53643/linux/ubuntu/scripts/runner.sh).
+Its image user and job override both select `runner`, with an explicit non-root
+guard. The first Ubuntu-image run proved Python setup works but correctly failed
+the existing unprivileged-only fixture when run as root; keep that assertion.
 The existing action/toolchain pins and all check commands remain. Compilation
 uses two jobs. No host package installation or runner/service setting change is
 required. Retain the registry metadata privately; review/refresh the image pin
