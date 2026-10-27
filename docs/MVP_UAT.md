@@ -4,6 +4,11 @@ The MVP scope is fixed by [the completion audit](MVP_COMPLETION_AUDIT.md).
 UAT checks the implemented server against reviewed workloads. It does not
 require broader Apache/nginx conversion, and it is not production cutover.
 
+The owner-selected five-site [private canary plan](MVP_CANARY_PLAN.md) now gives
+the deployment sequence. Its current root HTTPS baselines are separate from
+the fixture results below; the real profiles and Apache backend still need
+qualification before starting the persistent canary.
+
 **Candidate update:** later actual-build UAT reproduced H2 cancellation defect
 [B3, now fixed](MVP_UAT_H2_CANCELLATION.md). The fixed ordinary executable passes
 213 Rust/41 Python tests and the scoped actual-build repeat. The older `c77e42a`

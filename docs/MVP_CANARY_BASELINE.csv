@@ -1,0 +1,6 @@
+id,workload,method,status,http_version,certificate_verification_passed,body_bytes,redirect_present,no_redirect_followed,credentials_supplied
+site-1,static HTML,GET,200,2,True,66810,False,True,False
+site-2,Astro static HTML,GET,200,2,True,34896,False,True,False
+site-3,Next.js,GET,200,2,True,194494,False,True,False
+site-4,Nextcloud through Apache,GET,302,2,True,0,True,True,False
+site-5,PHP,GET,200,2,True,1874,False,True,False

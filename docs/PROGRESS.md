@@ -3557,3 +3557,27 @@ failure with its missing port-owner evidence; current CI1086 success does not
 claim a fixture fix. No implementation, existing test, dependency, importer or
 security invariant changes. Controlled benchmark success is not production
 capacity or full milestone completion.
+
+## Owner-selected production test scope — private canary preparation
+
+The owner identifies five concrete targets covering pure HTML, Astro HTML,
+Next.js, Nextcloud and PHP. Preserve the domain mapping and current source
+observations privately. Five bounded credential-free root GETs pass normal
+certificate validation/H2: four 200s and Nextcloud's un-followed 302. Capture
+bounded headers/bodies outside git. These observations do not qualify full
+workflows, authenticated behavior or migration.
+
+Read twelve candidate Apache source files without modification; exact literal
+name matching finds one HTTP/HTTPS vhost pair per selected target. All observed
+HTTP vhosts contain HTTPS redirects. A dedicated private HTTP backend must be
+qualified before Zubio → Apache; ordinary port-80 redirect vhosts cannot simply
+be assumed suitable. Effective inherited policy and existing source drift stay
+unqualified. The actual PHP target is now known, with workflow/test data pending.
+
+Publish [the private canary sequence](MVP_CANARY_PLAN.md) and five redacted
+baseline rows. Prioritize the first static site, then Astro, Next.js, PHP and
+Nextcloud; retain Apache for Nextcloud and initial fallback. Prepare the concrete
+backend/service/TLS/rollback proposal before existing-service changes. No
+persistent canary, listener switch, Apache reload or application mutation occurs
+in this checkpoint. No implementation, existing test or security policy changes.
+The separate CI fixture investigation is deferred behind canary preparation.
