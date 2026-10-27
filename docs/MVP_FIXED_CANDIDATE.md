@@ -76,6 +76,14 @@ restarts and fresh cleanup passes. Sampled RSS growth is 384 KiB, descriptors
 return to baseline, and the largest ordinary-client observation is 72.188 ms.
 Fixture bounds are not production capacity or latency acceptance.
 
+The unchanged [controlled actual-CoreX streaming/restart corpus](MVP_UAT_COREX_STREAM_RESTART.md#fixed-executable-repeat)
+also passes: 88 complete proxy streams, two interrupted streams and four down
+probes over TCP/Unix and TLS H1/H2. A separate sixteen-positive frame diagnostic
+observes H2 reset code 2 without successful END_STREAM on backend termination.
+Causal delivery gates, persistent health, same-endpoint rebind, counters and
+fresh cleanup pass with zero real inferences. This does not clear the earlier
+unclassified live Unix/H2 finding or qualify final service/load conditions.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under

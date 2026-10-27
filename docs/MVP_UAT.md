@@ -136,6 +136,13 @@ resource drain, no process restart and independent cleanup. Measurements retain
 their diagnostic fixture scope; accepted production load budgets and independent
 security review remain open.
 
+The fixed executable's [controlled actual-CoreX streaming/restart repeat](MVP_UAT_COREX_STREAM_RESTART.md#fixed-executable-repeat)
+passes 88 complete streams, two interrupted streams and four backend-down probes,
+plus the separate frame diagnostic. Exact original fixture assertions and fresh
+cleanup pass; the earlier live Unix/H2 finding remains unclassified. These
+controlled-provider tests make zero real model calls and do not establish
+representative production demand or final cross-account socket access.
+
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
 evidence. Its SHA-256 is

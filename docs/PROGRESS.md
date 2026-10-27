@@ -3387,3 +3387,34 @@ Verify exports/source/unit hashes and retain the updated acceptance ledger.
 Production remains untouched. No implementation, existing test, dependency or
 security policy changes. Actual mixed workloads, accepted budgets, independent
 review and final deployment/cutover remain open.
+
+## Fixed-candidate CoreX — controlled streaming, interruption and rebind
+
+Repeat the unchanged actual-CoreX main corpus and separate H2 frame diagnostic
+using reproduced source-72d2562 executable 11d8558d. Check controller, both
+workers, strict parser/client/fixture hashes before launch. Use the same pinned
+CoreX 0.53.10 bytes, unprivileged isolated loopback namespaces, private app state,
+dummy keys and owned provider. Source CoreX hashes remain stable; no real
+inference or production service/socket/configuration mutation occurs.
+
+Pass 88 complete main proxy streams with causal early-delivery gates, exact
+answer/usage/stop/DONE and same-frontend persistent health across TCP/Unix H1/H2.
+Kill only the owned CoreX child after prefixes arrive; two interrupted streams
+stay failed/incomplete despite curl exit zero. Four down checks yield 502 and
+rebind restores eight complete recovery streams. Separate diagnostic has sixteen
+positives and confirms both interrupted H2 streams reset with code 2 and no
+END_STREAM. Preserve the original 92/20 provider accounting and negative/positive
+cohort distinction, rather than inflating the main export.
+
+Main pools retain six attempts/four connects/two refused, 85 reuses and
+88 complete upstream responses per instance. Active/spool/waiters settle to
+zero; two idle connections/393,216 buffer bytes remain until shutdown. All owned
+actors stop, both temporary roots are removed and fresh checks find no workers.
+Publish [the fixed-artifact supplement](MVP_UAT_COREX_STREAM_RESTART.md#fixed-executable-repeat)
+and new 88-positive/eight-negative exports, verify exact field projections and
+unchanged sealed package, and retain the updated private acceptance ledger.
+
+The earlier unclassified live Unix/H2 assertion stays open. Accepted demand,
+final socket/service permissions, independent review and authorized deployment
+remain qualification gates. No implementation, existing test, dependency or
+security invariant changes; no new MVP feature requirement.

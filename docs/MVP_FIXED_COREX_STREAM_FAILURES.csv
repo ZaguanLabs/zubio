@@ -1,0 +1,9 @@
+run,case,transport,protocol,observed_status,strict_stream_passed,done,content_bytes,curl_exit,rst_code,end_stream_seen,case_passed
+main,committed-stream-interrupted,tcp,2,200,False,False,6,0,,,True
+main,committed-stream-interrupted,unix,2,200,False,False,6,0,,,True
+main,backend-down,tcp,1.1,502,,,,,,,True
+main,backend-down,tcp,2,502,,,,,,,True
+main,backend-down,unix,1.1,502,,,,,,,True
+main,backend-down,unix,2,502,,,,,,,True
+frame-diagnostic,committed-stream-interrupted,tcp,2,200,False,False,6,,2,False,True
+frame-diagnostic,committed-stream-interrupted,unix,2,200,False,False,6,,2,False,True
