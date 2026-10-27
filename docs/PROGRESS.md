@@ -2866,3 +2866,43 @@ No server/importer/existing test/dependency/security implementation changes.
 This advances bounded actual-build recovery; final service identity/lifecycle,
 browser/integration workflows, incremental timing, sustained mixed load and
 accepted budgets, independent review and public deployment remain open.
+
+
+## MVP acceptance qualification — actual analytics API with an owned provider
+
+Browser setup succeeds but getDefault reports no browser and discovery returns
+an empty list. No UI action is attempted; ask for the browser connection while
+continuing independent acceptance. Browser hydration/search/navigation remain
+untested rather than being relabeled as passed or not applicable.
+
+Run the actual selected Next.js build, unchanged reproduced MVP executable and
+an owned analytics provider in the disposable loopback-only network namespace.
+Check eleven explicit environment values, including synthetic provider URL,
+site ID/token and the captured application public base. Production environment
+files, credentials and service sockets are absent; application inputs remain
+read-only. A direct-origin baseline must obtain the known provider count first.
+
+All 18 H1/H2 POST cases pass. Check missing page URL, malformed client JSON,
+provider array/object counts, empty/malformed provider data, HTTP 500, the
+application's five-second timeout fallback and a page value containing Unicode
+and delimiters. Require exact response objects, expected status/protocol and
+per-case provider-call counts. All 15 calls including the baseline satisfy
+exact provider path/content type and all eight form fields, including URL/date/
+site ID and synthetic token. Malformed-client/provider fallback responses are
+behavior of the actual application. Timeout cases complete in 5,012.605 and
+5,011.463 ms; delayed provider clients close and active handlers reach zero.
+
+Native accounting records one connect, 17 reuses and 18 complete admitted
+responses; active/partial requests, spool reservations, waiters and failures
+are zero. One idle connection and 196,608 buffer bytes remain before shutdown.
+Zubio exits zero; the disposable app/provider stop and all owned staging trees
+are removed. Fresh cleanup, tool hashes, 55 selected input records, original
+process/package/build metadata, 354 build files and three dependency links pass
+before/after checks. Production services/listeners/permissions are unchanged.
+
+Publish [the analytics API record](MVP_UAT_NEXTJS_ANALYTICS.md) and
+[18 response rows](MVP_UAT_NEXTJS_ANALYTICS_RESULTS.csv), retaining protected
+inputs/controllers/provider assertions, unavailable-browser receipt and separate
+acceptance snapshot. No server/importer/existing test/dependency/security code
+changes. Browser/live-provider and other integration qualification, incremental
+delivery, sustained load/budgets, independent review and deployment remain open.

@@ -180,6 +180,10 @@ Zubio defect has been localized from that probe, and no server change is made.
   18 disposable stop/rebind cycles and 820 expected frontend responses, with
   descriptor return, exact recovery bodies and retained RSS investigation.
   This is bounded recovery evidence, not final service/capacity acceptance.
+  [The controlled analytics API corpus](MVP_UAT_NEXTJS_ANALYTICS.md) passes
+  18 H1/H2 POST cases with an owned provider/token and complete form assertions,
+  including provider failures and timeout fallback. Browser discovery currently
+  finds no connected browser; UI acceptance remains pending, not passed.
 - The same reproduced artifact now passes two selected-model SSE checks through
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the
