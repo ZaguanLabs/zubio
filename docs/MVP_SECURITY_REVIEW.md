@@ -136,3 +136,7 @@ The implementation plan requires independent review before public deployment.
 The user's instruction to begin isolated testing does not supply that review.
 This packet is ready for handoff and has not been sent to anyone. Public
 deployment remains pending until the review and other release gates are met.
+
+A later [seeded H1 framing/pipeline campaign](MVP_UAT_HTTP1_FRAMING.md) is a
+separate R01/R05 evidence supplement. It is not inside the immutable prepared
+archive, changes no candidate input and supplies no independent review approval.

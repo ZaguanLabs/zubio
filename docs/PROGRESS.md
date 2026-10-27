@@ -3018,3 +3018,39 @@ checksum for the third-party handoff. Validate per-file/archive round-trip
 hashes and privacy/permissions. No raw deployment evidence or credentials are
 included, no tests or security invariants change and no production request or
 configuration/service change is required. Public release remains pending.
+
+## MVP security qualification — seeded H1 header and pipeline isolation
+
+Run the unchanged reproduced `c77e42a` executable locally as the existing
+unprivileged account with loopback-only TCP listeners, private Unix sockets,
+explicit native environment and bounded resource/deadline settings. Predeclare
+nine rejection families, 64 seeded variants each and both upstream transports.
+Retain exact inputs and application-write cut positions. Unique rejected paths
+and trailing valid GET sentinels make accidental backend admission observable.
+
+The first fixture fails full preflight because the default H2 stream limit
+exceeds its reduced per-peer request cap. Its two direct TCP controls pass;
+no native process starts and cleanup passes. Preserve that attempt. Set only
+the fixture stream cap to two, add failure traceback capture and run a separate
+attempt with the identical request corpus. No existing test or server changes.
+
+Preserve the passing completed-body observer cohort, then strengthen the
+observer to record request starts before header/body parsing. Repeat the same
+corpus solely to close that observation gap; the authoritative export/counts
+below use this third cohort, not the sum of passing cohorts.
+
+All 1,152 complete malformed sends return exactly one empty400 and EOF; none
+reaches either backend, including its sentinel. All 22 positive proxy pipelines
+and four direct controls pass, totaling44 proxy/eight direct responses with
+exact methods, paths and opaque body lengths/hashes. Recovery controls follow
+each family. Each native instance records576 rejections,22 admitted/completed
+requests, one upstream connect/21reuses and no partials/failures/waiters.
+Active requests/spool clear; live idle sockets/buffer reservations are explicit.
+
+Both native children exit zero; backend threads stop and fresh cleanup finds
+neither runtime trees nor matching native processes. Tool/corpus/binary hashes
+and the public18-group export validate. Publish [the scoped result](MVP_UAT_HTTP1_FRAMING.md)
+as a separate supplement to the immutable review handoff. No production request,
+credential, model call, implementation or security-policy change. Plain H1,
+finite header cases and application writes do not establish TLS/H2/body-error,
+coverage-guided fuzzing, sustained-load or independent-review completion.

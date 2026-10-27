@@ -215,6 +215,10 @@ Zubio defect has been localized from that probe, and no server change is made.
   ordinary responses and released resources. This is fixed-envelope evidence;
   actual mixed workloads, sustained application streaming/restart and accepted
   production limits still require qualification.
+  [A seeded H1 framing campaign](MVP_UAT_HTTP1_FRAMING.md) additionally passes
+  1,152 exact rejection/connection-close/no-backend-admission checks over
+  TCP/Unix profiles and 44 positive proxy responses. This is finite header/
+  pipeline evidence, not coverage-guided fuzzing or independent security review.
 - Complete security review and broader fuzz/stress runs and final applicable
   advisory/license/source checks.
   The [independent review packet](MVP_SECURITY_REVIEW.md) now pins the candidate,
