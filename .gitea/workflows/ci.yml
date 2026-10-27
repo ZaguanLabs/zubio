@@ -15,13 +15,25 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/catthehacker/ubuntu:runner-24.04@sha256:7cf0c248d11d5fa156acd3738965fe118ad686da273edb4891474b812eecd4c0
-      options: --user runner
+      options: --user runner --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777
     timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: "2"
+      TMPDIR: /tmp
     steps:
       - name: Verify unprivileged CI runtime
-        run: test "$(id -u)" -ne 0
+        run: |
+          stat -f -c 'CI temporary filesystem: %T' /tmp
+          python3 - <<'PY'
+          import os
+          import tempfile
+          if os.geteuid() == 0:
+              raise SystemExit("CI fixtures require unprivileged execution")
+          with tempfile.TemporaryDirectory(prefix="zubio-ci-preflight-") as root:
+              fd = os.open(root, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
+              os.close(fd)
+          print("Unprivileged anonymous temporary files verified")
+          PY
       - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false

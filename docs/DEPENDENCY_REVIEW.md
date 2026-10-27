@@ -313,8 +313,13 @@ Its image user and job override both select `runner`, with an explicit non-root
 guard. The first Ubuntu-image run proved Python setup works but correctly failed
 the existing unprivileged-only fixture when run as root; keep that assertion.
 The existing action/toolchain pins and all check commands remain. Compilation
-uses two jobs. No host package installation or runner/service setting change is
-required. Retain the registry metadata privately; review/refresh the image pin
+uses two jobs. A job-private 1 GiB tmpfs supplies `/tmp`, with anonymous-file
+support verified before the checks. The previous container filesystem returned
+EOPNOTSUPP at FPM's mandatory anonymous-spool startup probe. Keep that startup
+requirement and every failing test unchanged. Tmpfs allows fixture executables,
+with nosuid/nodev; it is removed with the job. No host package installation or
+runner/service setting change is required. Retain the registry metadata
+privately; review/refresh the image pin
 with CI updates. A successful real workflow run is still required.
 
 Source/API review plus tests is not proof of soundness. Monitor the upstream
