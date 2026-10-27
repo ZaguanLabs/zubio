@@ -3525,3 +3525,35 @@ source identities and unchanged sealed package; retain the updated private
 ledger. Earlier findings, integrations, accepted budgets, independent review
 and final service/renewal/cutover remain open. No implementation, existing test,
 dependency, importer or security-policy change; production stays untouched.
+
+## Fixed-candidate three-way comparison — complete controlled cohort
+
+Preserve three rejected host-CPU preflights. Read-only CI state shows the latest
+rejection overlaps run 1086 from the preceding documentation push; verify that
+run and both jobs complete successfully. Timing does not establish CPU causation.
+After that actual state change, the separate fourth attempt passes the unchanged
+startup gate at 0.688% CPU. Hold pushes until measurement and cleanup finish.
+
+Run the original 54-trial one-client/two-second/three-repeat Apache-TCP,
+Zubio-TCP and Zubio-Unix corpus with the reproduced fixed executable. All
+42,205 measured requests and 216 warmups pass with zero response failures or
+unexpected provider requests. Native warm/fresh connection and queue assertions
+pass; capture per-trial throughput/tails/CPU/RSS/FD and preserve Apache counter
+limits. Verify all 205 transferred evidence files/14,955,423 bytes. Owned
+children stop, runtime empties, the guarded namespace is removed and a fresh
+query finds no root or worker. No real inference or production change occurs.
+
+Publish [the fixed comparison](MVP_FIXED_COREX_BENCHMARK.md) and 54 separate rows;
+keep historical cohorts and rejected attempts intact. Verify source/artifact/
+export identities and unchanged sealed package. Clarify the 93-file inventory
+covers archived inputs outside docs/, including its pinned README; the later
+repository README is separate documentation, not a changed package input.
+
+Refresh [the audit's minimum remaining work](MVP_COMPLETION_AUDIT.md#current-minimum-remaining-work):
+feature-complete UAT is delivered; actual profiles/workflows, accepted demand
+and budgets, final identity/key/socket/renewal, independent review and authorized
+cutover/observation remain. Preserve the older CI1078 stopped-port fixture bind
+failure with its missing port-owner evidence; current CI1086 success does not
+claim a fixture fix. No implementation, existing test, dependency, importer or
+security invariant changes. Controlled benchmark success is not production
+capacity or full milestone completion.

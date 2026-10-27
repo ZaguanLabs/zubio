@@ -1,8 +1,8 @@
 # Controlled CoreX comparison — reproduced MVP artifact
 
-**Artifact note:** the measured cohort below belongs to `c77e42a`. A fixed-
-executable repeat is [deferred at host preflight](#fixed-executable-repeat--host-preflight);
-these measurements do not automatically qualify the later artifact.
+**Artifact note:** the measured cohort below belongs to `c77e42a`. The
+[fixed-executable comparison](MVP_FIXED_COREX_BENCHMARK.md) now passes its own
+54 trials; these historical measurements retain their original identity.
 
 27 October 2026. The reproduced `c77e42a` executable passes **54 trials,
 42,898 measured requests and 216 warmups**, with zero response failures or
@@ -159,7 +159,7 @@ Four subsequent read-only one-second observations record 86.125%, 66.0625%,
 Preserve the preflight failure, aggregate observations and launch classification
 under ignored `private/mvp-acceptance-72d2562/performance/`. Do not relax the gate,
 stop unrelated work, relabel old measurements, or claim a new performance result.
-The comparison remains unexecuted pending a fresh passing host preflight.
+That attempt remains unexecuted; a later separate cohort is recorded below.
 Production services, configuration, permissions and data remain unchanged.
 
 A later independent preflight passes at 8.412% aggregate CPU, but the separate
@@ -170,3 +170,13 @@ launch. Preserve both observations under ignored
 reserved host allocation. No test namespace or measured cohort is created by
 either rejected attempt; leave the comparison pending rather than retrying
 automatically to obtain a pass.
+
+A third rejected startup is also retained under `performance-003/`. Read-only
+CI state later establishes that this rejection overlaps run 1086 from the
+documentation push, then verifies that run and both jobs complete successfully.
+This establishes timing, not CPU causation. The separate
+[fourth attempt](MVP_FIXED_COREX_BENCHMARK.md) then passes the unchanged startup
+gate at 0.688% CPU and all 54 trials: 42,205 measured requests/216 warmups, zero
+response failures/unexpected provider requests. It verifies 205 transferred
+evidence files and fresh cleanup. No push occurs during measurement, no gate is
+relaxed and no historical failure is discarded. Production capacity remains open.

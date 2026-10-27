@@ -7,7 +7,7 @@ acceptance remain open. Older `c77e42a` artifacts contain B3.**
 
 ## Current decision
 
-Rechecked committed candidate `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
+The initial audit rechecked candidate `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
 against the original functional requirements and retained validation evidence.
 The later [B3 fix and actual-build repeat](MVP_UAT_H2_CANCELLATION.md) supersede
 that executable for release acceptance. Frozen packages/results retain their
@@ -25,6 +25,13 @@ Its [isolated operations repeat](MVP_FIXED_OPERATIONS.md) also passes existing
 lifecycle, backend/FPM/Apache recovery and private storage-exhaustion checks.
 Final service identity, renewal and public cutover/inverse remain category 2;
 this does not add a feature prerequisite or establish source-version downgrade.
+
+Later fixed-binary supplements now cover the existing static, Next.js browser,
+CoreX streaming/restart, framing and protocol-pressure corpora. Its
+[controlled three-way comparison](MVP_FIXED_COREX_BENCHMARK.md) also passes
+54 trials/42,205 measured requests/216 warmups with zero response failures.
+The [candidate record](MVP_FIXED_CANDIDATE.md) indexes their exact artifacts,
+assertions and limits. None supplies production capacity or review approval.
 
 | Remaining work | Decision |
 |---|---|
@@ -47,6 +54,30 @@ actual application acceptance. B3's later source change and validation are
 recorded separately below. The ordinary UAT executable and the separately
 reproduced executable have different build recipes and identities; prior test
 results retain their recorded artifact identity.
+
+## Current minimum remaining work
+
+**The feature-complete UAT handoff is delivered. No additional feature or
+importer compatibility implementation is currently justified.** Use the
+[fixed package](MVP_FIXED_CANDIDATE_PACKAGE.md) and
+[explicit executable instructions](MVP_UAT.md#candidate-and-preparation).
+The full milestone goal remains open because the following acceptance/release
+requirements are not established:
+
+| Gate | Minimum next action and required proof |
+|---|---|
+| Actual sites and workflows | Review the current site inventory and native-policy/fallback choice for each intended site. Identify the actual custom PHP target/workflows; bind the intended CoreX/public-API endpoint; validate deployed Nextcloud merged trust, apps/storage and real clients. Supply applicable account/integration fixtures. Complete automatic fidelity conversion remains unnecessary. |
+| Accepted representative workload | Record owner-approved rates/concurrency, upload/stream sizes, p95/p99/error/RSS/FD/spool limits and recovery/restart/observation windows. Measure that mix against the matching Apache baseline. The passing one-client comparison and bounded pressure cases do not supply those decisions. |
+| Recorded findings and validation reliability | Preserve and disposition the initial unclassified live Unix/H2 assertion, upstream/application observations and policy drift. CI run 1078 also records `EADDRINUSE` while a test fixture reserves its stopped TCP endpoint, before refusal/restart assertions; the port owner was not captured. Current CI run 1086 passes, but no fixture fix or original-failure explanation is claimed. Obtain focused diagnostics without removing assertions or relabeling failures. |
+| Final service and certificate access | Record actual service identity, privileged-port arrangement, file/key/backend/socket permissions and runtime/cgroup allocation. Run full check/doctor and the applicable corpus under that identity, then verify actual renewal/reload and the intended binary/config/certificate/listener inverse. Fixture identities and same-source restoration do not prove these. |
+| Independent review and authorized rollout | Assign independent review and deployed dependency monitoring; obtain an attributable decision for the pinned source/artifact and concrete profiles. Then authorize the prepared public changes, switch one site at a time, exercise the inverse and complete representative observation windows. The implementation plan keeps public release pending when review is unavailable. |
+
+The current source check verifies all 93 archived files outside `docs/` against
+commit `72d2562`, including the pinned root README. The working repository's
+later README update is documentation with a separate identity; the source
+inventory and sealed package are unchanged. Runtime/test/configuration/
+dependency inputs still match the fixed source. These checks establish handoff
+identity, not completion of the gates above.
 
 ## Basis and evidence
 

@@ -21,8 +21,9 @@ workspace; it has not been published as a release or sent for review.
 
 ## Included and verified
 
-- Exact 189-file source archive and directly inspectable 93 non-documentation
-  source inputs, pinned by [the new inventory](MVP_FIXED_CANDIDATE_FILES.csv).
+- Exact 189-file source archive and directly inspectable 93 archived files outside
+  `docs/`, including the pinned root README, bound by
+  [the source inventory](MVP_FIXED_CANDIDATE_FILES.csv).
 - Reproduced executable, two-build report/checker and source/smoke verification;
   current redacted CI/qualification receipts and an explicit acceptance ledger.
 - [Updated independent-review instructions](MVP_FIXED_SECURITY_REVIEW.md),

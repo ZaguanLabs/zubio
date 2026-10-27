@@ -155,9 +155,10 @@ representative production demand or final cross-account socket access.
 
 The fixed executable's [seeded H1 framing repeat](MVP_UAT_HTTP1_FRAMING.md#fixed-executable-repeat)
 passes 1,152 malformed connections and 52 control responses with exact backend
-start/completion isolation. Its [three-way benchmark repeat](MVP_UAT_COREX_BENCHMARK.md#fixed-executable-repeat--host-preflight)
-remains unexecuted because fidelity fails the original host-CPU preflight;
-older performance results are not relabeled as fixed-artifact qualification.
+start/completion isolation. Its [controlled three-way benchmark](MVP_FIXED_COREX_BENCHMARK.md)
+now passes 54 trials/42,205 measured requests/216 warmups with zero response
+failures, verified reuse/resources and fresh cleanup. Earlier rejected host
+preflights remain recorded; this one-client fixture sets no production budget.
 
 Its [pinned static-file repeat](MVP_UAT_STATIC.md#fixed-executable-repeat) passes
 44 TLS H1/H2 checks under the service sandbox, with exact historical asset/case

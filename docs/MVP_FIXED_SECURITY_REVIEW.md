@@ -9,9 +9,9 @@ repeating automated tests does not satisfy the independent-review gate.
 Use [the fixed candidate](MVP_FIXED_CANDIDATE.md): source commit
 `72d2562c914f1d1e72a3ba03de685cfa5f44be85`, reproduced executable SHA-256
 `11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
-[The current 93-file inventory](MVP_FIXED_CANDIDATE_FILES.csv) covers every
-non-documentation source input, including the repaired CI workflow and changed
-H2 runtime/regression test. The full source archive has 189 verified regular
+[The current 93-file inventory](MVP_FIXED_CANDIDATE_FILES.csv) covers archived
+inputs outside `docs/`, including the pinned root README, repaired CI workflow
+and changed H2 runtime/regression test. The full source archive has 189 verified regular
 files. Preserve its [two-build evidence and limits](REPRODUCIBLE_BUILD.md).
 
 Protected `private/mvp-uat-72d2562.tar.gz` combines the exact source archive,

@@ -11,9 +11,10 @@ records the same cases at one client/nice 10 using installed target Apache and
 the verified CoreX executable. Both cohorts are separate from the representative
 production workload/capacity qualification below.
 
-The [reproduced MVP artifact cohort](MVP_UAT_COREX_BENCHMARK.md) repeats that
-controlled target comparison with the exact UAT executable: 54 trials, 42,898
-measured requests, 216 warmups and zero response failures. It records actual
+The [historical reproduced MVP cohort](MVP_UAT_COREX_BENCHMARK.md) records 54
+trials/42,898 measured requests. The [fixed-artifact comparison](MVP_FIXED_COREX_BENCHMARK.md)
+now separately passes 54 trials/42,205 measured requests/216 warmups and zero
+response failures. These controlled cohorts record actual
 connection reuse, CPU/RSS/FD and latency/throughput for the one-client fixture.
 It does not set expected production load or accepted budgets; representative
 mixed/slow/H2 and sustained streaming/restart qualification below remains open.

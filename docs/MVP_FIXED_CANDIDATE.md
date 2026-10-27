@@ -19,8 +19,10 @@ The [documented recipe](REPRODUCIBLE_BUILD.md) builds the committed source twice
 using separate fresh source/target directories, sequentially, offline and with
 two Cargo jobs. Both executable sizes/hashes, exact Rust/Cargo identities,
 compiler hashes and lock/toolchain hashes agree. Verify all 189 archived files
-against their Git blob identities. All 93 non-documentation files also match the
-inputs tested for [B3 closure](MVP_UAT_H2_CANCELLATION.md).
+against their Git blob identities. All 93 archived files outside `docs/`, including
+the pinned root README, also match the inputs tested for
+[B3 closure](MVP_UAT_H2_CANCELLATION.md). Later repository README/documentation
+updates retain separate identities; the pinned source inventory is unchanged.
 
 Both artifacts pass `--version` and the shipped UAT template's schema check.
 The path-remapped release recipe differs from an ordinary optimized build;
@@ -91,9 +93,13 @@ and eight direct control responses pass; original corpus/oracles, counters and
 fresh cleanup match. This is finite header/pipeline evidence, not exhaustive
 fuzzing or security review.
 
-Its [three-way CoreX benchmark repeat](MVP_UAT_COREX_BENCHMARK.md#fixed-executable-repeat--host-preflight)
-has not started: fidelity fails the unchanged low-CPU host preflight. No new
-performance result is claimed and the earlier cohort retains its own identity.
+Its [controlled three-way CoreX comparison](MVP_FIXED_COREX_BENCHMARK.md) now
+passes 54 trials/42,205 measured requests/216 warmups, with zero response failures
+or unexpected provider requests. Original assertions, connection/reuse accounting,
+205 transferred evidence files and fresh cleanup pass. Three earlier host-CPU
+preflight failures remain separate; the successful attempt starts after CI run
+1086 completes and passes the unchanged gate at 0.688% CPU. Production capacity
+and budgets remain unqualified.
 
 The [pinned static-content repeat](MVP_UAT_STATIC.md#fixed-executable-repeat)
 passes all 44 TLS H1/H2 cases with the original four-file capture and exact
