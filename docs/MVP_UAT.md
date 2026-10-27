@@ -4,6 +4,13 @@ The MVP scope is fixed by [the completion audit](MVP_COMPLETION_AUDIT.md).
 UAT checks the implemented server against reviewed workloads. It does not
 require broader Apache/nginx conversion, and it is not production cutover.
 
+**Candidate update:** later actual-build UAT reproduced H2 cancellation defect
+[B3, now fixed](MVP_UAT_H2_CANCELLATION.md). The fixed ordinary executable passes
+213 Rust/41 Python tests and the scoped actual-build repeat. The older `c77e42a`
+executables/packages below contain B3 and are superseded for release acceptance.
+Their recorded passes remain historical evidence; updated candidate-specific
+qualification, reproducibility and packaging are still required.
+
 ## Candidate and preparation
 
 The [supplement-3 handoff](MVP_UAT_PACKAGE.md) contains the reproduced executable,
@@ -13,8 +20,8 @@ workflow and artifact identities. The acceptance ledger retains failed and
 untested areas; packaging does not clear them.
 
 Use a clean committed main revision containing B1 access-log control, B2 site
-upload caps and the aborted-upload completion fix. The frozen MIME prototype is
-excluded. Retain the executable hash, exact configuration and test receipts.
+upload caps, the aborted-upload completion fix and B3 H2 cancellation. The frozen
+MIME prototype is excluded. Retain the executable hash, exact configuration and test receipts.
 An ordinary optimized UAT build is not a claim of final release reproducibility.
 
 Validated UAT binary SHA-256:
@@ -95,6 +102,13 @@ dedicated test boundaries. Earlier application results keep their recorded
 binary identities; they do not automatically qualify this candidate.
 
 ## Recorded candidate qualification — 27 October 2026
+
+The [B3 closure report](MVP_UAT_H2_CANCELLATION.md) records the fixed executable
+separately: SHA-256
+`9588237cf943bccb68bb980ca94f198776c9c7922bbac2122771e7f84ae05639`.
+Its twelve actual Next.js delivery/cancellation/recovery cases and twelve relay
+controls pass. The following table retains the older candidate's identities;
+it is not a qualification table for that new executable.
 
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime

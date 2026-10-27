@@ -207,7 +207,9 @@ impl Backend {
                                     }
                                     let body = body.collect().await?.to_bytes();
                                     let streaming = head.uri.path() == "/stream";
+                                    let wait_headers = head.uri.path() == "/wait-headers";
                                     records.lock().unwrap_or_else(|p| p.into_inner()).push(Record { uri: head.uri.to_string(), headers: head.headers, body: body.clone() });
+                                    if wait_headers { release.cancelled().await; }
                                     let output: http_body_util::combinators::UnsyncBoxBody<Bytes, io::Error> = if streaming {
                                         http_body_util::StreamBody::new(futures_util::stream::unfold((0, release), |(step, release)| async move {
                                             match step {
@@ -1363,6 +1365,127 @@ async fn incremental_responses_arrive_before_backend_completion() -> Result {
         let mut tail = String::new();
         tokio::time::timeout(Duration::from_secs(2), socket.read_to_string(&mut tail)).await??;
         assert!(tail.contains("data: second"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_reset_releases_stalled_upstream_and_preserves_connection() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+
+    for unix in [false, true] {
+        for before_headers in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server = Server::start_timeouts(
+                &scratch,
+                &backend.endpoint,
+                "connections = 1\nidle_connections = 1",
+                true,
+                10,
+                2,
+            )?;
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+                scratch.path().join("tls.pem"),
+            )?)?)?;
+            let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            tls.alpn_protocols = vec![b"h2".to_vec()];
+            let socket = tokio_rustls::TlsConnector::from(Arc::new(tls))
+                .connect(
+                    ServerName::try_from("public.test")?,
+                    tokio::net::TcpStream::connect(server.address).await?,
+                )
+                .await?;
+            let (mut client, connection) = h2::client::handshake(socket).await?;
+            let connection = tokio::spawn(connection);
+            let path = if before_headers {
+                "/wait-headers"
+            } else {
+                "/stream"
+            };
+            let (response, mut request) = client.send_request(
+                http::Request::builder()
+                    .uri(format!("https://public.test{path}"))
+                    .body(())?,
+                true,
+            )?;
+            let mut stalled_body = None;
+            if before_headers {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while backend
+                    .requests
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_empty()
+                {
+                    assert!(Instant::now() < deadline, "backend did not receive request");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } else {
+                let response = tokio::time::timeout(Duration::from_secs(2), response).await??;
+                assert_eq!(response.status(), 200);
+                let mut body = response.into_body();
+                let first = tokio::time::timeout(Duration::from_secs(2), body.data())
+                    .await?
+                    .ok_or("response ended before first event")??;
+                assert_eq!(first, "data: first\n\n");
+                body.flow_control().release_capacity(first.len())?;
+                stalled_body = Some(body);
+            }
+            assert!(!backend.release_stream.is_cancelled());
+            request.send_reset(h2::Reason::CANCEL);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                let status = zubio::server::control(&server.config, false)?;
+                if status["active_requests"] == 0 && status["upstream_connections"] == 0 {
+                    assert_eq!(status["partial"], 1);
+                    assert_eq!(status["completed"], 0);
+                    assert_eq!(status["pools"][0]["waiting"], 0);
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "HTTP/2 reset retained stalled upstream: {status}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!backend.release_stream.is_cancelled());
+            drop(stalled_body);
+            let (response, _) = client.send_request(
+                http::Request::builder()
+                    .uri("https://public.test/ok")
+                    .body(())?,
+                true,
+            )?;
+            let response = tokio::time::timeout(Duration::from_secs(2), response).await??;
+            assert_eq!(response.status(), 200);
+            let mut body = response.into_body();
+            let mut result = Vec::new();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(data) = body.data().await {
+                    let data = data?;
+                    result.extend_from_slice(&data);
+                    body.flow_control().release_capacity(data.len())?;
+                }
+                Ok::<_, h2::Error>(())
+            })
+            .await??;
+            assert_eq!(result, b"backend response");
+            assert_eq!(backend.accepted.load(Ordering::Relaxed), 2);
+            let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+            assert_eq!(
+                records.iter().map(|r| r.uri.as_str()).collect::<Vec<_>>(),
+                [path, "/ok"]
+            );
+            drop(records);
+            connection.abort();
+        }
     }
     Ok(())
 }

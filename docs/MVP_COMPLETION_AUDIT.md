@@ -1,17 +1,21 @@
 # MVP completion audit
 
-Date: 27 October 2026. **B1 and B2 are implemented and validated. A reproduced
-aborted-upload defect is also fixed. The MVP is feature-complete for user
-acceptance testing; acceptance and production qualification remain open.**
+Date: 27 October 2026. **B1/B2 and the reproduced aborted-upload defect are fixed.
+Later UAT reproduced H2 cancellation defect B3, now fixed and regression-tested.
+The fixed MVP is feature-complete for UAT; candidate qualification and production
+acceptance remain open. Older `c77e42a` artifacts contain B3.**
 
 ## Current decision
 
 Rechecked committed candidate `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
 against the original functional requirements and retained validation evidence.
+The later [B3 fix and actual-build repeat](MVP_UAT_H2_CANCELLATION.md) supersede
+that executable for release acceptance. Frozen packages/results retain their
+historical identities; they do not automatically qualify the changed candidate.
 
 | Remaining work | Decision |
 |---|---|
-| **1. MVP blockers** | **None currently established.** Logging controls, site upload caps and the reproduced aborted-upload defect are closed. No further implementation is required to offer this candidate for UAT. |
+| **1. MVP blockers** | **None currently unresolved in the fixed source.** Logging controls, site upload caps, aborted-upload integrity and the later reproduced H2 cancellation defect B3 are closed. The old `c77e42a` executable contains B3 and is superseded for release acceptance. |
 | **2. Acceptance and release qualification** | Still required: reviewed application configurations and actual workflows, agreed load/resource budgets and measurements, security review, service/certificate validation and rollback/cutover rehearsal. Candidate application checks, same-host reproducibility and actual CI now have the bounded evidence recorded below. These are not missing server features. |
 | **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
 
@@ -23,10 +27,11 @@ importer expansion is needed. A documented unsupported rule remains blocking;
 use reviewed native policy or explicit whole-site Apache fallback rather than
 claiming that rule was converted.
 
-This recheck changes documentation only. It verifies all 136 files in the pinned
-UAT source archive against the checkout, the candidate executable hash and the
-retained passing validation record. It does not rerun or claim completion of
-actual application acceptance. The ordinary UAT executable and the separately
+The original documentation-only recheck verified all 136 files in the pinned
+UAT source archive against that checkout, the candidate executable hash and the
+retained passing validation record. It did not rerun or establish completion of
+actual application acceptance. B3's later source change and validation are
+recorded separately below. The ordinary UAT executable and the separately
 reproduced executable have different build recipes and identities; prior test
 results retain their recorded artifact identity.
 
@@ -127,7 +132,17 @@ negative controls, strict Clippy, optimized build, formatting and dependency
 checks. The new multi-workload UAT template passes schema validation; its actual
 staging resources still require full preflight. See [MVP_UAT.md](MVP_UAT.md).
 
-No functional blocker remains established by this audit and its closure checks.
+**B3 — H2 cancellation during a stalled upstream response: fixed.** Actual-build
+UAT reproduces retention after a client `CANCEL`. A failing repository regression
+localizes missing reset polling before headers and while waiting for body data.
+The runtime now cancels those waits through the dependency's safe APIs. The
+regression passes TCP/Unix, before/after headers, bounded cleanup and same-H2-
+connection recovery with exact no-replay counts. The fixed ordinary build passes
+213 Rust/41 Python tests and twelve actual Next.js delivery/cancellation/recovery
+cases. [Exact evidence and limits](MVP_UAT_H2_CANCELLATION.md) include both retained
+original failures. This is required cancellation behavior, not a new feature.
+
+No functional blocker remains unresolved by these closure checks.
 That is not a guarantee that UAT will find none. A newly reproduced
 failure of an original required feature becomes a blocker with its failing case.
 The observed Next.js invalid-range 500 originates upstream and is preserved by

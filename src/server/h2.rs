@@ -109,10 +109,12 @@ async fn stream(
         let body_limit = context.body_limit;
         let outcome = {
             let output = async {
-                let representation = context
-                    .representation(Some(upload))
-                    .await
-                    .unwrap_or_else(empty);
+                let representation = tokio::select! {
+                    _ = poll_fn(|cx| response.poll_reset(cx)) => {
+                        return Err(failure("HTTP/2 stream closed"));
+                    }
+                    representation = context.representation(Some(upload)) => representation.unwrap_or_else(empty),
+                };
                 send_response(&mut context, &mut response, &state, representation).await
             };
             let input = read_payload(&mut body, &state, body_limit, Some(sender));
@@ -137,7 +139,12 @@ async fn stream(
         }
     } else {
         let representation = match read_payload(&mut body, &state, context.body_limit, None).await {
-            Ok(_) => context.representation(None).await.unwrap_or_else(empty),
+            Ok(_) => tokio::select! {
+                _ = poll_fn(|cx| response.poll_reset(cx)) => {
+                    return Err(failure("HTTP/2 stream closed"));
+                }
+                representation = context.representation(None) => representation.unwrap_or_else(empty),
+            },
             Err(status) => empty(status),
         };
         send_response(&mut context, &mut response, &state, representation).await?;
@@ -210,13 +217,16 @@ async fn send_response(
         &mut representation.payload,
         crate::streaming::Payload::Empty,
     );
-    let mut body = match payload
-        .prepare(
+    let prepared = tokio::select! {
+        _ = poll_fn(|cx| response.poll_reset(cx)) => {
+            return Err(failure("HTTP/2 stream closed"));
+        }
+        prepared = payload.prepare(
             state.limits.stream_buffer_bytes as usize,
             seconds(state.limits.progress_timeout_seconds),
-        )
-        .await
-    {
+        ) => prepared,
+    };
+    let mut body = match prepared {
         Ok(body) => body,
         Err(_) => {
             representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
@@ -244,10 +254,14 @@ async fn send_response(
         .send_response(head, no_body)
         .map_err(io::Error::other)?;
     if !no_body {
-        while let Some(frame) =
-            tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.frame())
-                .await?
-        {
+        loop {
+            let frame = tokio::select! {
+                _ = poll_fn(|cx| send.poll_reset(cx)) => {
+                    return Err(failure("HTTP/2 stream closed"));
+                }
+                frame = tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.frame()) => frame?,
+            };
+            let Some(frame) = frame else { break };
             let frame = match frame {
                 Ok(frame) => frame,
                 Err(error) => {

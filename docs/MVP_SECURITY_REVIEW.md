@@ -1,5 +1,10 @@
 # MVP independent security review packet
 
+**Historical baseline:** the pinned `c77e42a` source/executable below contains
+the later reproduced H2 cancellation defect [B3](MVP_UAT_H2_CANCELLATION.md).
+Review the fix and updated final-candidate evidence before release acceptance.
+This frozen packet is not an updated review bundle or approval for the fix.
+
 27 October 2026. **Prepared for review; no independent review or public-release
 approval has been obtained.** The MVP is feature-complete for UAT under the
 [completion audit](MVP_COMPLETION_AUDIT.md). This packet scopes the existing
@@ -17,8 +22,10 @@ release gate; it adds no feature or migration-compatibility prerequisite.
 
 The [93-file inventory](MVP_SECURITY_REVIEW_FILES.csv) hashes all non-`docs/`
 files from the source archive. All 136 archive files match their Git objects.
-Current non-documentation files also match, except the explicitly historical
-CI workflow; use the separately supplied repaired workflow for CI inspection.
+At packet creation, non-documentation files also matched, except the explicitly
+historical CI workflow; use the separately supplied repaired workflow for CI
+inspection. The later B3 milestone changes the H2 runtime and its regression
+test, so the frozen inventory does not describe the fixed source.
 Current documentation and later acceptance results are supplements, not edits
 to the pinned source archive. The separate MIME research worktree is excluded.
 

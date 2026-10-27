@@ -3214,3 +3214,40 @@ eight observation/status rows. Remove only the need to invent a Server Action
 workflow for this pinned build. Keep provider accounts/sessions/subscription/
 comments, incremental timing, final policy/capacity/review/deployment gates open.
 No server feature, existing test, dependency or security invariant changes.
+
+## MVP blocker B3 — H2 reset while upstream delivery is stalled
+
+An actual Next.js RSC wire-delay fixture passes its twelve TCP/Unix declared/
+chunked relay controls and H1 cases, then fails H2 cancellation on the unchanged
+c77e42a binary. Preserve that first failure. A second diagnostic reproduces it:
+client stream 3 sends CANCEL after the exact 1,024-byte prefix, but forty samples
+over four seconds retain one active request/upstream connection and 524,288
+buffer bytes. The gate remains closed; no upstream disconnect is observed.
+
+Localize the missing reset polling in the H2 response path. A repository
+regression fails before the fix. Race safe SendResponse reset notifications
+against representation/body preparation before headers, and SendStream reset
+notifications against body-frame waits afterward. Preserve framing, deadlines,
+flow control, ownership and partial-response accounting. No unsafe Rust,
+dependency, importer expansion or weakened original test.
+
+The regression passes TCP/Unix, stalls before headers and mid-body, cleanup
+within one second against a ten-second progress limit, and same-H2-connection
+recovery with exact backend counts. Full validation passes 202 ordinary Rust
+tests plus all eleven enabled external fixtures, 41 Python tests, compiler unsafe
+negative controls, formatting, strict Clippy and optimized build.
+
+The fixed ordinary executable then passes all twelve actual-build H1/H2 cases
+over TCP/Unix: eight exact complete RSC bodies and four exact incomplete prefixes,
+normal early delivery, cancellation and recovery. H2 streams 1/3/5 share one TLS
+session; stream 3 resets CANCEL and stream 5 completes. Twelve relay controls
+still pass. Each native transport records six requests/four complete/two partial,
+three connects/three reuses, zero active/spool/waiters and one idle connection/
+196,608 buffer bytes until shutdown. Source/build guards and fresh cleanup pass.
+
+Publish [B3's closure and limits](MVP_UAT_H2_CANCELLATION.md) with two redacted
+exports. Controlled wire timing is not natural Suspense/capacity acceptance.
+Mark the older immutable UAT/review packages superseded for release acceptance;
+their passes do not qualify the changed executable. Updated candidate evidence,
+packaging/reproducibility, owner application/load decisions, independent review
+and final deployment remain open. Production stays unchanged.

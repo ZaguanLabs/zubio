@@ -1,0 +1,13 @@
+transport,framing,control,passed,prefix_observed_before_release,whole_wire_exact,cancellation_observed
+tcp,length,prefix,True,True,False,False
+tcp,length,whole-wire,True,False,True,False
+tcp,length,cancel,True,False,False,True
+unix,length,prefix,True,True,False,False
+unix,length,whole-wire,True,False,True,False
+unix,length,cancel,True,False,False,True
+tcp,chunked,prefix,True,True,False,False
+tcp,chunked,whole-wire,True,False,True,False
+tcp,chunked,cancel,True,False,False,True
+unix,chunked,prefix,True,True,False,False
+unix,chunked,whole-wire,True,False,True,False
+unix,chunked,cancel,True,False,False,True
