@@ -1,5 +1,9 @@
 # Actual Next.js browser workflows over HTTPS and HTTP/2
 
+**Artifact note:** the initial observations below belong to `c77e42a`. A separate
+[fixed-executable repeat](#fixed-executable-repeat) now passes the unchanged
+workflow and certificate controls, with its own measurements and limits.
+
 27 October 2026. **Nine browser workflow checks pass through Zubio using TLS 1.3
 and HTTP/2, alongside nine direct-origin HTTP/1.1 controls.** All 88 recorded
 native responses have secure browser state, TLS 1.3 and protocol `h2`. Ten search
@@ -94,3 +98,82 @@ This qualifies the selected desktop HTTPS/H2 workflows, not the final public
 certificate/service arrangement, renewal, wider client matrix, integrations,
 applicable authentication/forms/upgrades, incremental delivery timing or accepted
 production capacity. Independent review and deployment acceptance remain open.
+
+## Fixed-executable repeat
+
+27 October 2026. **All eighteen browser workflow checks, ten exact API-object
+checks and four fresh certificate controls pass on the reproduced fixed binary.**
+Application source: `72d2562c914f1d1e72a3ba03de685cfa5f44be85`.
+Executable SHA-256:
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+See the [candidate record](MVP_FIXED_CANDIDATE.md).
+
+The managed browser reports no connected backend. Use the unchanged qualified
+fresh-profile Chrome harness, with matching Chrome 156.0.8078.4 build metadata
+and Node 24.20.0. Verify original controller, worker, UI, case, certificate and
+support sources before execution. Only the outer runner's repository/binary
+paths and pinned executable identity change. No workflow assertion, fixture
+restriction, certificate validation or browser sandbox setting changes.
+
+Four independent fresh profiles retain the untrusted-before, trusted-valid,
+trusted-wrong-name and untrusted-after results. Their
+[four new certificate rows](MVP_FIXED_BROWSER_CERTIFICATE_CONTROLS.csv) record
+normal authority/name rejection and successful isolated CA trust. These control
+servers use H1; the separate native endpoint handshake pins its generated leaf
+and verifies TLS 1.3/ALPN H2. All private key roots, browser profiles and trust
+stores are removed; system/user trust and existing profiles remain untouched.
+
+The actual copied Next.js 16.3.4 build retains the same source/index and nine
+workflow assertions per direct/native flow. The direct control uses plain H1;
+native browser responses use checked TLS 1.3/H2. Root/search navigation,
+positive/Unicode/no-result/short/repeated queries, article/back and deep-link
+checks pass with trusted input. All ten search responses match complete expected
+objects. [Eighteen UI rows](MVP_FIXED_NEXTJS_BROWSER_RESULTS.csv) and
+[ten API rows](MVP_FIXED_NEXTJS_BROWSER_API_RESULTS.csv) retain those scopes.
+
+The [resource groups](MVP_FIXED_NEXTJS_BROWSER_RESOURCES.csv) record **93 direct
+and 84 native browser responses**. All 84 native observations have secure
+state/TLS 1.3/H2, observed scripts/styles succeed and shared resource statuses
+agree. Both flows have zero uncaught page exceptions. Preserve 24 observed
+native Fetch 403s outside the explicit allowlist, four direct/six native manifest
+404s and eighteen fenced page requests. No prefetch-header attribution or
+third-party integration success is inferred.
+
+Native accounting separately records **64 admitted/completed requests, 26
+rejections, zero partials, nineteen connects and 45 reuses**. Pool completion
+and connect/reuse totals reconcile; connect failures and queue outcomes/waits
+are zero. Browser response listeners end before tab closure, while native
+counters settle afterward. The records do not identify the six additional native
+responses individually. Keep both scopes and their differences; this is not
+a complete per-request wire capture. Historical counts remain unchanged.
+
+Active requests, spool and waiters settle to zero. Nine idle upstream connections
+and 1,769,472 buffer bytes remain before shutdown. Across 158 snapshots, observed
+maxima are ten upstream connections, 2,818,048 buffer bytes and three active
+requests. These finite observations establish no production capacity budget.
+
+All 55 selected source records, the extra public asset, all 354 copied build
+files/17,173,228 bytes and three dependency links match before/after and the
+historical build capture. Browser and Zubio exit zero, the owned app terminates
+as expected, relays/tunnels stop and generated keys are removed. Fresh checks
+confirm all five browser profiles, generated key roots and remote fixture
+tree/workers are gone. Production applications, services, configuration and permissions
+remain unchanged; no real credentials or model inference are used.
+
+Protected plans, tool snapshots, results/screenshots, source guards, projections,
+cleanup and acceptance ledger are under ignored
+`private/mvp-acceptance-72d2562/nextjs-browser/`. A projection-only CSV null/blank
+comparison error is retained and corrected without rerunning the workloads or
+altering any browser assertion. All published fields match the raw receipts.
+
+| Result | SHA-256 |
+|---|---|
+| Application | `44613a97c8aa5cf5644bcae8a61a3953993aad8fd476f49a05c03346474c63e5` |
+| Certificate controls | `3ba8471942a0ed8c4f594cd3e8af5f06a5401a0d5999045eef96ea0313ec5060` |
+
+This supplements the unchanged [sealed handoff](MVP_FIXED_CANDIDATE_PACKAGE.md).
+Earlier findings remain, including the live Unix/H2 assertion and upstream
+range/manifest observations. External accounts/providers, applicable auth/forms/
+upgrades, broader clients, natural streaming timing, accepted load budgets,
+independent review and final service/certificate/renewal/cutover remain open.
+No implementation, existing test, dependency, importer or security-policy change.

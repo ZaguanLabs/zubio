@@ -3493,3 +3493,35 @@ ledger. Current inherited policy, public names/browser behavior, final file/key
 access/renewal, accepted load, independent review and authorized cutover remain
 open. No implementation, existing test, dependency, importer or security change;
 production remains untouched.
+
+## Fixed-candidate Next.js browser — normal TLS/H2 workflow repeat
+
+Discover no connected managed browser, then use the unchanged qualified fresh-
+profile Chrome fallback. Match browser build metadata and verify all original
+UI/controller/worker/case/certificate/support sources. Adapt only outer-runner
+repository/binary paths and current executable identity. Repeat the four fresh
+CA/name controls and existing actual Next.js HTTPS/H2 workflows against source
+72d2562 executable 11d8558d; no certificate or sandbox bypass.
+
+All eighteen UI assertions and ten complete API-object checks pass. Four
+certificate controls pass. Preserve 84 native browser observations, all secure
+TLS 1.3/H2, including 24 observed Fetch 403s; native counters separately record
+64 completed/26 rejected/zero partials, nineteen connects/45 reuses and no
+connect/queue failures. Collection stops before tab closure, so no complete
+wire-capture or attribution of the six unmatched native responses is claimed.
+Keep four direct/six native manifest 404s and eighteen fenced page requests.
+
+Source 55-record/extra-asset guards, copied 354-file build and three dependency
+links match before/after and the earlier capture. All owned app/browser/native/
+relay/tunnel actors stop, private keys/trust stores disappear and fresh checks
+confirm all five profiles and remote fixture workers are gone. Nine idle upstream connections/
+1,769,472 buffers remain only until native shutdown. Correct a projection-only
+CSV null/blank mismatch, retaining its failed checker and without rerunning
+workloads or changing assertions.
+
+Publish [the fixed browser supplement](MVP_UAT_NEXTJS_HTTPS.md#fixed-executable-repeat)
+and separate UI/API/resource/certificate exports. Verify each projected field,
+source identities and unchanged sealed package; retain the updated private
+ledger. Earlier findings, integrations, accepted budgets, independent review
+and final service/renewal/cutover remain open. No implementation, existing test,
+dependency, importer or security-policy change; production stays untouched.

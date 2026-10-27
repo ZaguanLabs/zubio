@@ -1,0 +1,5 @@
+case,trusted_test_ca,navigation_succeeded,navigation_error,security_state,tls_version,http_protocol,passed
+untrusted-before,False,False,net::ERR_CERT_AUTHORITY_INVALID,,,,True
+trusted-valid,True,True,,secure,TLS 1.3,http/1.1,True
+trusted-wrong-name,True,False,net::ERR_CERT_COMMON_NAME_INVALID,,,,True
+untrusted-after,False,False,net::ERR_CERT_AUTHORITY_INVALID,,,,True

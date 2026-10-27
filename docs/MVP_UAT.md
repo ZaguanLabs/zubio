@@ -165,6 +165,13 @@ identities, resource drain and fresh cleanup. It uses the captured native
 allowlist profile; it does not refresh or qualify current production policy,
 public names or final service/content/certificate access.
 
+Its [actual Next.js browser repeat](MVP_UAT_NEXTJS_HTTPS.md#fixed-executable-repeat)
+passes eighteen unchanged UI/ten exact API-object checks and four fresh CA/name
+controls. All 84 recorded native browser responses use normal verified TLS
+1.3/H2. Source/build guards and fresh cleanup pass; observed denials, manifest
+404s and the browser/native counter-scope difference stay recorded. Wider
+integrations, full-site acceptance and final deployment remain open.
+
 **Historical validation:** the ordinary UAT executable SHA-256
 `054f436bbe832c832153e33672c00cc3fda1a36257fb4060852c53074e8e2adc`
 passed 212 Rust tests including eleven enabled external fixtures and 41 Python

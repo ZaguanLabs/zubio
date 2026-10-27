@@ -102,6 +102,14 @@ resource drain and fresh cleanup pass. No new production baseline is queried;
 current whole-site policy, public names and final file/certificate access remain
 unqualified.
 
+The [actual Next.js browser repeat](MVP_UAT_NEXTJS_HTTPS.md#fixed-executable-repeat)
+also passes eighteen UI/ten complete API-object checks and four fresh certificate
+controls. All 84 observed native browser responses use validated TLS 1.3/H2;
+64 native completions and 26 rejections retain their distinct counter scope.
+Original workflow assertions, source/build guards and fresh cleanup pass.
+Unselected Fetch denials, manifest 404s, incomplete wire-capture scope and wider
+application/deployment gates remain explicit.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under
