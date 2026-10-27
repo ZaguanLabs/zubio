@@ -19,6 +19,14 @@ physical snapshot directory preserves the fingerprint. Local-file mode includes
 its actual logical/local file names. Changes to inputs or include expansion
 require a new binding and review.
 
+For independently reviewed module observations, the optional Apache
+[`--apache-modules` evidence input](MIGRATION.md#source-bound-observed-apache-modules)
+can resolve qualified positive-symbol conditions. It produces a different final
+fingerprint, binds active MIME/include inputs and preserves original discovery
+parents. Rebind the deployment using that report and pass the same evidence to
+dry-run. Unknown module/condition behavior is not waived; the inspector never
+executes the observed server or DSO.
+
 Create a private deployment contract, using
 [migration.example.toml](../config/migration.example.toml) only as a schema example:
 

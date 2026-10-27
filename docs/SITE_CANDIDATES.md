@@ -16,11 +16,21 @@ source fingerprint is
 
 Capture the declared MIME asset separately: **67,454 bytes**, SHA-256
 `c602d2152b37b3b29b1c3145a1ce298ecb7689163b693023db820ca6993d18d3`.
-Its TypesConfig declaration is inside an unresolved IfModule. Inspection
-therefore correctly keeps `mime_files` empty: merely providing that file does
+Without module evidence, its TypesConfig guard remains unresolved. Ordinary
+inspection correctly keeps `mime_files` empty: merely providing that file does
 **not** resolve the condition or bind its bytes into this source fingerprint.
 Do not call the asset translated, active or compiler-qualified until that gate
 is resolved. The private asset receipt binds the captured file independently.
+
+Checkpoint 33 adds optional [source-bound module observations](ADR_APACHE_MODULES.md).
+A fresh installed-binary `httpd -M` query reports 94 modules; all original hashes/
+alias targets match before and after it. Positive-symbol/source-order evidence
+resolves **11 true conditions** and binds the MIME asset in the evidence-aware
+fingerprint `722b654a0d19d561147c52c90316897ac919ed258f3a9e59ee1ec1ea88eede5e`.
+That mode retains 136 files/2,324 rules, one MIME asset and no syntax diagnostics.
+No target condition is proved false. Ordinary inspection without evidence still
+has the unresolved fingerprint above. The observation describes the installed
+binary's query, not the running master's cached DSO byte identity.
 
 The private navigation index groups directives by actual parent occurrence IDs.
 Its argument extraction is heuristic and explicitly marked for navigation only;
@@ -80,6 +90,21 @@ Final optimized binary SHA-256:
 Private final replay report SHA-256:
 `80d92825a5d49641b9eec8dcaba6276e6a5b001b6e9cc0523294c214c013f532`.
 
+With checkpoint 33's final evidence-aware converter, the old deployment binding
+is rejected. Rebinding explicitly to the new fingerprint retains **245** findings:
+20 host-selection, 173 unmapped-rule, 48 conditional, three variable and one
+site-name finding. Previously conditional children now expose their own
+unresolved behavior; proving a guard does not waive that policy. No runnable
+file is emitted. Filename aliases, unsupported behavior, wildcard names and
+inherited/static requirements remain open.
+
+Checkpoint-33 optimized binary SHA-256:
+`c8400ad552a1ca8801fcf07c0cd75cccd1e0cdfd4341133cf44567d7d552c06d`.
+Private final proposal report SHA-256:
+`058046d5eb23ae59dbf7ecc786a34590c5894c8c0ba5d28125b00fd6ca769744`.
+Evidence JSON SHA-256:
+`1f1a0c6c74bc522adfc6c54a1b4251a7da13f0401cf39b9450fc9ef670c6f632`.
+
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches
 the same Apache VirtualHost as its configured address. See
@@ -126,13 +151,20 @@ files 0600. They are not release artifacts and must not be committed.
   checkpoint-32 optimized binary, blocked export/provenance and issue summary.
   Earlier `static-candidate32/` output belongs to an intermediate implementation
   and is retained as development evidence, not the final result.
+- `module-observation33-controller.py.txt`, `module-observation33.json`,
+  `module-evidence33.json`: read-only collector, fresh module/binary observation,
+  before/after source checks and bounded source-bound fact file.
+- `discovery33.json`, `static-candidate33-stale/`, `static-candidate33-final/`:
+  final evidence-aware inspection, rejected stale binding and explicitly rebound
+  blocked proposal. Earlier `discovery33-debug.*` files are development evidence.
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains
   its process-metadata PermissionError; only the separate owner check completes
   that part of the evidence.
 
-No target files were written or temporary actors started in this checkpoint.
-The only HTTP requests were five known public static reads and one public
-Nextcloud status read. Accepted workload budgets and full M0/M2–M6 release gates
-remain open.
+No target files were written or temporary serving listeners started in these
+inventory/replay checkpoints. The only production HTTP requests were five known
+public static reads and one public Nextcloud status read in checkpoint 31;
+checkpoint 33 adds only the read-only configuration/module query. Accepted
+workload budgets and full M0/M2–M6 release gates remain open.

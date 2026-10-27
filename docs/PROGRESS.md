@@ -1570,3 +1570,67 @@ This advances M5's real-source selection handling. Actual static/wildcard/module
 inheritance qualification, selected application/custom-PHP suites, budgets and
 remaining deployment/recovery/review/authorized-cutover gates remain open.
 No production request or target-host mutation occurs in this checkpoint.
+
+## Checkpoint 33 — source-bound positive module conditions
+
+Inspection confirms zero `${...}` references/Define declarations in the real
+capture; runtime rewrite/log/header expressions cannot be resolved by literal
+substitution. Implement an explicit observed-module path instead. New optional
+`migrate apache --apache-modules FILE` accepts bounded strict source-bound JSON,
+not arbitrary boolean condition decisions. It never invokes Apache/a DSO.
+
+Resolve only an observed positive symbol with an earlier eligible literal global
+LoadModule. No absence, source-filename alias, late/local load, static-only or
+unknown outer-context assumption. Negating a proved-present symbol can establish
+a false branch; skip its children/includes while binding the complete enclosing
+file hash. Discovery preserves original parents/include chains. Compilation
+uses a separate effective view, retaining active auth/unknown policy mapping
+requirements. LoadModule behavior gets no new native-equivalence mapping.
+
+Validate schema/digests/unique symbols and the exact fresh unresolved source
+fingerprint; reject diagnostics/stale input before resolution. Both bounded
+passes check common source/MIME identities/hashes. Final binding includes exact
+evidence bytes, condition/load links and active MIME/include inputs. Reports/
+Debug omit raw facts/source/MIME values. The evidence is trusted operator input:
+server/observation hashes are audit references, not remote attestation or proof
+of observation truth. [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md) and
+[MIGRATION.md](MIGRATION.md#source-bound-observed-apache-modules) define this
+boundary, input format and limitations.
+
+Five new tests cover source/asset/hash/provenance binding, stale/oversized/
+duplicate/override rejection, no absence/alias/order/context guessing, inactive
+includes, CLI redaction/namespace checks and effective policy ownership. Extend
+the reviewed real Apache fallback test to obtain its own disposable module
+observation and compare guarded behavior plus the existing ten file/auth/client-IP
+cases. No production configuration or data is used by that test.
+
+Final validation passes **182 Rust tests with all nine external-runtime tests
+enabled**, ten owned roots/unsafe compiler negative control, strict Clippy,
+formatting, optimized build and **19 Python tests**. Audit checks 170 pinned
+packages against 1,378 advisories at RustSec revision
+`3279c99911354c400e1d41e47c7d60e39258b147`, with no findings/warnings.
+Cargo-deny passes advisory/ban/license/source checks with the same six expected
+duplicate-version warnings. Dependency graph/features are unchanged; all owned
+Rust continues to forbid unsafe code. Remote CI remains unverified.
+
+A fresh read-only installed-binary module query reports **94 modules**, with all
+137 captured config hashes/alias targets verified before and after. Its source-
+bound facts resolve **11 true conditions**, capture/fingerprint the 67,454-byte
+MIME asset, and retain 136 config files/2,324 rules with no syntax diagnostics.
+No actual target false condition is proved. The ordinary unresolved fingerprint
+remains unchanged; evidence-aware inspection has a distinct fingerprint.
+
+The optimized converter rejects the old deployment binding. An explicitly
+rebound replay still emits **no runnable file**, retaining **245** applicable
+static findings: 20 host, 173 unmapped, 48 conditional, three variable and one
+site-name. Active children expose their own unresolved behavior rather than
+silently gaining support. [SITE_CANDIDATES.md](SITE_CANDIDATES.md) records exact
+binary/evidence/report identities and separate debug/stale/final evidence.
+No production HTTP request, persistent service/configuration/permission change
+or application-code execution occurs; only the administrative module query is added.
+
+This advances M0/M5 module evidence, active MIME binding and effective-scope
+handling. Filename aliases, other conditions/module defaults, inherited/static
+and application policy, accepted budgets and remaining release/cutover gates
+remain open. These observations do not identify the running master's cached DSO
+bytes or qualify the complete production deployment.

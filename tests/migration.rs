@@ -1911,6 +1911,80 @@ fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
 }
 
 #[test]
+fn observed_module_guards_use_effective_scope_without_waiving_application_policy() -> Result {
+    let scratch = common::Scratch::new()?;
+    let text = format!(
+        "LoadModule fixture_module modules/not-executed.so\n<IfModule fixture_module>\n{}\n</IfModule>\n<IfModule !fixture_module>\n<VirtualHost 18080>\nServerName *.test\n</VirtualHost>\n</IfModule>\n",
+        apache("Require valid-user")
+    );
+    let base = inspect(&scratch, SourceKind::Apache, &text)?;
+    let evidence = serde_json::to_vec(&serde_json::json!({"schema_version":1,
+        "source_sha256":base.source_sha256, "server_sha256":"b".repeat(64),
+        "observation_sha256":"c".repeat(64), "loaded_modules":["fixture_module"]}))?;
+    let source = discovery::inspect_with_modules(
+        Options {
+            kind: SourceKind::Apache,
+            source: scratch.path().join("source/server.conf"),
+            root: Some(scratch.path().join("source")),
+            snapshot_root: None,
+            server_root: None,
+            budgets: Budgets::default(),
+        },
+        &evidence,
+    )?;
+    let scope = scopes(&source)[0];
+    let original_parent = source.rules[scope - 1].parent;
+    assert!(original_parent.is_some());
+    assert_eq!(scopes(&source).len(), 1);
+    let native_profile = deployment(&source, scratch.path(), &[(scope, "http://public.test")]);
+    let native = migration::compile(source.clone(), native_profile.as_bytes());
+    assert!(native.candidate().is_none());
+    let auth = source
+        .rules
+        .iter()
+        .find(|r| r.directive == "Require")
+        .ok_or("missing auth")?
+        .id;
+    assert!(
+        native
+            .report
+            .issues
+            .iter()
+            .any(|i| i.rule == Some(auth) && i.scope == Some(scope))
+    );
+    let profile = fallback_deployment(
+        &source,
+        scratch.path(),
+        scope,
+        "transport='tcp'\naddress='127.0.0.1:28080'",
+    );
+    let fallback = migration::compile(source, profile.as_bytes());
+    assert!(fallback.report.candidate_ready, "{fallback:?}");
+    assert_eq!(
+        fallback.report.source.rules[scope - 1].parent,
+        original_parent
+    );
+    assert!(fallback.report.sites[0].retained_rule_ids.contains(&auth));
+    assert!(
+        fallback
+            .report
+            .rules
+            .iter()
+            .find(|r| r.rule == auth)
+            .ok_or("missing auth mapping")?
+            .generated
+            .is_empty()
+    );
+    assert!(
+        !fallback
+            .candidate()
+            .ok_or("missing fallback")?
+            .contains("fixture_module")
+    );
+    Ok(())
+}
+
+#[test]
 fn source_binding_and_complete_host_ownership_prevent_stale_or_ambiguous_selection() -> Result {
     let scratch = common::Scratch::new()?;
     let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;

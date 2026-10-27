@@ -300,19 +300,12 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     let text = format!(
         "Listen {baseline}\n<VirtualHost {baseline}>\nServerName public.test\nServerAlias alias.test\nDocumentRoot {document:?}\nRemoteIPHeader X-Forwarded-For\nRemoteIPInternalProxy 127.0.0.1\nHeader always set X-Fixture-Policy retained\n<Directory {document:?}>\nAllowOverride None\nRequire all granted\n</Directory>\n<Files config.php>\nRequire all denied\n</Files>\n<Location /only-client>\nRequire ip 127.0.0.2\n</Location>\n<Location /denied-client>\nRequire ip 127.0.0.3\n</Location>\n<Location /authenticated>\nAuthType Basic\nAuthName fixture\nAuthBasicProvider file\nAuthUserFile {password_file:?}\nRequire valid-user\n</Location>\n</VirtualHost>\n"
     );
-    let source = inspect(&scratch, SourceKind::Apache, &text)?;
-    let contract = super::fallback_deployment(
-        &source,
-        scratch.path(),
-        scopes(&source)[0],
-        &format!("transport='tcp'\naddress='{baseline}'"),
-    )
-    .replace("127.0.0.1:19090", &candidate.to_string());
-    let compiled = migration::compile(source, contract.as_bytes());
-    assert!(compiled.report.compatible, "{compiled:?}");
-    let output = scratch.path().join("export");
-    compiled.write_output(&output)?;
-    let mut command = Command::new(httpd);
+    let text = format!(
+        "LoadModule headers_module {:?}\n<IfModule headers_module>\n{text}</IfModule>\n<IfModule !headers_module>\n<VirtualHost {baseline}>\nServerName *.test\n</VirtualHost>\n</IfModule>\n",
+        modules.join("mod_headers.so")
+    );
+    let unresolved = inspect(&scratch, SourceKind::Apache, &text)?;
+    let mut command = Command::new(&httpd);
     command
         .arg("-X")
         .arg("-d")
@@ -344,6 +337,54 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     ] {
         command.arg("-C").arg(directive);
     }
+    // Ask only the owned fixture configuration for its module list. No source
+    // server or DSO is ever executed by Zubio's inspector itself.
+    let observation = Command::new(&httpd)
+        .args(command.get_args())
+        .arg("-M")
+        .output()?;
+    assert!(observation.status.success());
+    assert!(observation.stdout.len() <= 65_536);
+    assert!(
+        std::str::from_utf8(&observation.stdout)?
+            .lines()
+            .any(|line| line.trim() == "headers_module (shared)")
+    );
+    use sha2::{Digest, Sha256};
+    let hash = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let evidence = serde_json::to_vec(&serde_json::json!({
+        "schema_version":1,"source_sha256":unresolved.source_sha256,
+        "server_sha256":hash(&fs::read(&httpd)?),"observation_sha256":hash(&observation.stdout),
+        "loaded_modules":["headers_module"],
+    }))?;
+    let source = zubio::discovery::inspect_with_modules(
+        zubio::discovery::Options {
+            kind: SourceKind::Apache,
+            source: scratch.path().join("source/server.conf"),
+            root: Some(scratch.path().join("source")),
+            snapshot_root: None,
+            server_root: None,
+            budgets: zubio::discovery::Budgets::default(),
+        },
+        &evidence,
+    )?;
+    assert_eq!(scopes(&source).len(), 1);
+    let contract = super::fallback_deployment(
+        &source,
+        scratch.path(),
+        scopes(&source)[0],
+        &format!("transport='tcp'\naddress='{baseline}'"),
+    )
+    .replace("127.0.0.1:19090", &candidate.to_string());
+    let compiled = migration::compile(source, contract.as_bytes());
+    assert!(compiled.report.compatible, "{compiled:?}");
+    let output = scratch.path().join("export");
+    compiled.write_output(&output)?;
     drop(baseline_reservation);
     let mut apache = Process::start(command, &scratch, "apache-fallback", &launch)?;
     apache.ready(baseline)?;

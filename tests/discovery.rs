@@ -2,6 +2,213 @@
 
 mod common;
 
+fn observed_modules(source: &discovery::Report, loaded: &[&str]) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&serde_json::json!({
+        "schema_version":1, "source_sha256":source.source_sha256,
+        "server_sha256":"b".repeat(64), "observation_sha256":"c".repeat(64),
+        "loaded_modules":loaded,
+    }))
+}
+
+#[test]
+fn observed_module_conditions_bind_assets_and_keep_original_provenance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let first = common::Scratch::new()?;
+    let second = common::Scratch::new()?;
+    let mut hashes = vec![];
+    for s in [&first, &second] {
+        s.write("etc/httpd/httpd.conf", "ServerRoot /etc/httpd\nLoadModule fixture_module modules/not-executed.so\n<IfModule fixture_module>\nTypesConfig mime.types\nInclude child.conf\n</IfModule>\n<IfModule !fixture_module>\nInclude /must-not-be-read.conf\nRequire private-inactive-value\n</IfModule>\n<IfModule missing_module>\nInclude /still-unresolved.conf\n</IfModule>\n<IfModule mod_fixture.c>\nRequire valid-user\n</IfModule>\n")?;
+        s.write(
+            "etc/httpd/mime.types",
+            "application/x-private-observed-type txt\n",
+        )?;
+        s.write(
+            "etc/httpd/child.conf",
+            "Header always set X-Observed private-value\n",
+        )?;
+        let opts = snapshot(s, "etc/httpd/httpd.conf", SourceKind::Apache);
+        let base = discovery::inspect(opts.clone())?;
+        assert_eq!(base.files.len(), 1);
+        assert!(base.mime_files.is_empty() && base.module_resolution.is_none());
+        let evidence = observed_modules(&base, &["fixture_module"])?;
+        let resolved = discovery::inspect_with_modules(opts.clone(), &evidence)?;
+        assert!(resolved.diagnostics.is_empty());
+        assert_eq!(resolved.files.len(), 2);
+        assert_eq!(resolved.mime_files.len(), 1);
+        let resolution = resolved
+            .module_resolution
+            .as_ref()
+            .ok_or("missing module resolution")?;
+        assert_eq!(resolution.observed_module_count, 1);
+        assert_eq!(
+            resolution
+                .conditions
+                .iter()
+                .map(|c| c.result)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(resolution.conditions.iter().all(|c| c.loaded_by < c.rule));
+        let condition = resolution.conditions[0].rule;
+        let header = resolved
+            .rules
+            .iter()
+            .find(|r| r.directive == "Header")
+            .ok_or("missing included rule")?;
+        assert_eq!(header.parent, Some(condition));
+        assert_eq!(header.include_chain.len(), 1);
+        assert_eq!(
+            resolved
+                .rules
+                .iter()
+                .filter(|r| r.code == "E_CONDITIONAL" && r.block)
+                .count(),
+            2
+        );
+        assert!(!resolved.rules.iter().any(|r| r.code == "E_INCLUDE_MISSING"));
+        assert_ne!(base.source_sha256, resolved.source_sha256);
+        let json = serde_json::to_string(&resolved)?;
+        let debug = format!("{resolved:?}");
+        for private in [
+            "fixture_module",
+            "private-inactive-value",
+            "private-value",
+            "application/x-private-observed-type",
+        ] {
+            assert!(!json.contains(private) && !debug.contains(private));
+        }
+        hashes.push(resolved.source_sha256.clone());
+        s.write("etc/httpd/mime.types", "text/plain txt\n")?;
+        assert_ne!(
+            resolved.source_sha256,
+            discovery::inspect_with_modules(opts, &evidence)?.source_sha256
+        );
+    }
+    assert_eq!(hashes[0], hashes[1]);
+    Ok(())
+}
+
+#[test]
+fn observed_modules_never_infer_absence_late_loads_or_unknown_contexts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    s.write("input.conf", "<IfModule fixture_module>\nInclude missing-before.conf\n</IfModule>\n<IfModule !absent_module>\nRequire all granted\n</IfModule>\n<Directory /private>\nLoadModule scoped_module not-executed.so\n</Directory>\n<IfModule scoped_module>\nInclude missing-scoped.conf\n</IfModule>\nLoadModule fixture_module not-executed.so\n<IfDefine UNKNOWN>\n<IfModule fixture_module>\nRequire valid-user\n</IfModule>\n</IfDefine>\n<IfModule fixture_module>\nHeader always set X-Known observed\n</IfModule>\n")?;
+    let opts = options(&s, "input.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts.clone())?;
+    let evidence = observed_modules(&base, &["fixture_module", "scoped_module"])?;
+    let resolved = discovery::inspect_with_modules(opts, &evidence)?;
+    assert_eq!(
+        resolved
+            .module_resolution
+            .as_ref()
+            .ok_or("missing resolution")?
+            .conditions
+            .len(),
+        1
+    );
+    assert_eq!(
+        resolved
+            .rules
+            .iter()
+            .filter(|r| r.code == "E_CONDITIONAL" && r.block)
+            .count(),
+        5
+    );
+    assert!(
+        !resolved
+            .rules
+            .iter()
+            .any(|r| r.code.starts_with("E_INCLUDE_"))
+    );
+    assert_eq!(
+        resolved
+            .rules
+            .iter()
+            .find(|r| r.directive == "Header")
+            .ok_or("missing known header")?
+            .code,
+        "R_BEHAVIOR"
+    );
+    Ok(())
+}
+
+#[test]
+fn module_evidence_rejects_stale_oversized_duplicate_and_override_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    s.write("input.conf", "LoadModule fixture_module not-executed.so\n<IfModule fixture_module>\nRequire all denied\n</IfModule>\n")?;
+    let opts = options(&s, "input.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts.clone())?;
+    let valid = observed_modules(&base, &["fixture_module"])?;
+    let mut duplicate: serde_json::Value = serde_json::from_slice(&valid)?;
+    duplicate["loaded_modules"] = serde_json::json!(["fixture_module", "fixture_module"]);
+    let mut override_input: serde_json::Value = serde_json::from_slice(&valid)?;
+    override_input["ignore_conditions"] = true.into();
+    let mut alias: serde_json::Value = serde_json::from_slice(&valid)?;
+    alias["loaded_modules"] = serde_json::json!(["mod_fixture.c"]);
+    let mut count: serde_json::Value = serde_json::from_slice(&valid)?;
+    count["loaded_modules"] = (0..257)
+        .map(|i| format!("test{i}_module"))
+        .collect::<Vec<_>>()
+        .into();
+    for bytes in [
+        vec![b' '; 65_537],
+        serde_json::to_vec(&duplicate)?,
+        serde_json::to_vec(&override_input)?,
+        serde_json::to_vec(&alias)?,
+        serde_json::to_vec(&count)?,
+    ] {
+        assert!(discovery::inspect_with_modules(opts.clone(), &bytes).is_err());
+    }
+    s.write("input.conf", "LoadModule fixture_module changed.so\n")?;
+    assert!(discovery::inspect_with_modules(opts.clone(), &valid).is_err());
+    let mut nginx = opts;
+    nginx.kind = SourceKind::Nginx;
+    assert!(discovery::inspect_with_modules(nginx, &valid).is_err());
+    Ok(())
+}
+
+#[test]
+fn module_evidence_cli_is_explicit_redacted_and_preserves_namespace_confinement()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::Command;
+    let s = common::Scratch::new()?;
+    s.write("etc/httpd/httpd.conf", "ServerRoot /etc/httpd\nLoadModule fixture_module not-executed.so\n<IfModule fixture_module>\nTypesConfig /missing/outside.types\n</IfModule>\n")?;
+    let opts = snapshot(&s, "etc/httpd/httpd.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts)?;
+    let evidence = observed_modules(&base, &["fixture_module"])?;
+    let path = s.write("modules.json", std::str::from_utf8(&evidence)?)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_zubio"))
+        .args(["migrate", "apache", "--inspect", "--source"])
+        .arg(s.path().join("etc/httpd/httpd.conf"))
+        .arg("--snapshot-root")
+        .arg(s.path())
+        .arg("--apache-modules")
+        .arg(&path)
+        .arg("--json")
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(data["module_resolution"]["conditions"][0]["result"], true);
+    assert!(
+        data["rules"]
+            .as_array()
+            .ok_or("missing rules")?
+            .iter()
+            .any(|r| r["code"] == "E_MIME_SOURCE")
+    );
+    assert!(!String::from_utf8(output.stdout)?.contains("fixture_module"));
+    let output = Command::new(env!("CARGO_BIN_EXE_zubio"))
+        .args(["migrate", "nginx", "--inspect", "--source"])
+        .arg(s.path().join("does-not-exist.conf"))
+        .arg("--apache-modules")
+        .arg(path)
+        .output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr)?.contains("E_ARGUMENT"));
+    Ok(())
+}
+
 #[test]
 fn apache_mime_assets_bind_snapshot_bytes_without_disclosing_or_executing_data()
 -> Result<(), Box<dyn std::error::Error>> {

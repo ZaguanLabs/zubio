@@ -1,7 +1,10 @@
 //! Read-only, source-aware discovery. No conversion or equivalence is claimed.
 
+mod modules;
 mod paths;
 mod syntax;
+pub use modules::{Condition as ModuleCondition, Resolution as ModuleResolution};
+pub use modules::{inspect as inspect_with_modules, inspect_file as inspect_with_module_file};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,7 +53,7 @@ pub enum Intent {
     Unknown,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Rule {
     pub id: usize,
     /// Owning block occurrence; include expansion keeps the caller's scope.
@@ -66,7 +69,7 @@ pub struct Rule {
     pub include_chain: Vec<Location>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SourceFile {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,7 +79,7 @@ pub struct SourceFile {
     pub sha256: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Report {
     pub report_version: u32,
     pub source_sha256: String,
@@ -85,6 +88,8 @@ pub struct Report {
     pub files: Vec<SourceFile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mime_files: Vec<MimeFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_resolution: Option<ModuleResolution>,
     pub rules: Vec<Rule>,
     pub diagnostics: Vec<Diagnostic>,
     pub limitations: Vec<&'static str>,
@@ -98,12 +103,13 @@ pub struct Report {
     pub(crate) boundary: PathBuf,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct MimeFile {
     pub rule: usize,
     pub source: SourceFile,
 }
 
+#[derive(Clone)]
 pub(crate) struct MimeData(pub String);
 impl std::fmt::Debug for MimeData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,6 +118,60 @@ impl std::fmt::Debug for MimeData {
 }
 
 impl Report {
+    /// Compiler-only view. Serialized discovery keeps original parent provenance.
+    pub(crate) fn effective(&self) -> Option<Self> {
+        let transparent: BTreeSet<_> = self
+            .module_resolution
+            .as_ref()
+            .into_iter()
+            .flat_map(|resolution| &resolution.conditions)
+            .filter(|condition| condition.result)
+            .map(|condition| condition.rule)
+            .collect();
+        let mut result = self.clone();
+        for rule in &mut result.rules {
+            let mut parent = rule.parent;
+            for _ in 0..syntax::MAX_DEPTH {
+                let Some(id) = parent else {
+                    break;
+                };
+                if id >= rule.id {
+                    return None;
+                }
+                if !transparent.contains(&id) {
+                    break;
+                }
+                parent = self.rules.get(id.checked_sub(1)?)?.parent;
+            }
+            rule.parent = parent;
+        }
+        for index in 0..result.rules.len() {
+            let mut context = vec![];
+            let mut parent = result.rules[index].parent;
+            for _ in 0..syntax::MAX_DEPTH {
+                let Some(id) = parent else {
+                    break;
+                };
+                if id >= result.rules[index].id {
+                    return None;
+                }
+                let rule = result.rules.get(id.checked_sub(1)?)?;
+                context.push(if self.source_kind == SourceKind::Apache {
+                    rule.directive.to_ascii_lowercase()
+                } else {
+                    rule.directive.clone()
+                });
+                parent = rule.parent;
+            }
+            if parent.is_some() {
+                return None;
+            }
+            context.reverse();
+            result.rules[index].context = context;
+        }
+        Some(result)
+    }
+
     /// Bind logical source bytes and expanded occurrence order without exposing values.
     fn fingerprint(&self) -> String {
         let mut hash = Sha256::new();
@@ -148,6 +208,15 @@ impl Report {
                 part(asset.source.sha256.as_bytes());
             }
         }
+        if let Some(resolution) = &self.module_resolution {
+            part(b"zubio-apache-module-evidence-v1");
+            part(resolution.evidence_sha256.as_bytes());
+            for condition in &resolution.conditions {
+                part(&(condition.rule as u64).to_be_bytes());
+                part(&(condition.loaded_by as u64).to_be_bytes());
+                part(&[u8::from(condition.result)]);
+            }
+        }
         hash.finalize()
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -156,6 +225,7 @@ impl Report {
 }
 
 /// Argument values remain process-local; Debug and serialized reports redact them.
+#[derive(Clone)]
 pub(crate) struct Captured {
     pub id: usize,
     pub directive: String,
@@ -197,7 +267,7 @@ impl Default for Budgets {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Options {
     pub kind: SourceKind,
     pub source: PathBuf,
@@ -214,6 +284,10 @@ pub struct Options {
 /// Inspect supplied files only. Never invoke a server, shell, module or directive.
 /// An unavailable initial source/root is an I/O error; nested failures are blocking findings.
 pub fn inspect(options: Options) -> io::Result<Report> {
+    inspect_inner(options, None)
+}
+
+fn inspect_inner(options: Options, module_facts: Option<modules::Facts>) -> io::Result<Report> {
     if options.root.is_some() && options.snapshot_root.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -301,6 +375,9 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         identities: BTreeMap::new(),
         files: BTreeMap::new(),
         pending_mime: vec![],
+        module_facts,
+        loaded_before: BTreeMap::new(),
+        transparent: BTreeSet::new(),
         report: Report {
             report_version: 2,
             source_sha256: String::new(),
@@ -308,6 +385,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
             deployable: false,
             files: vec![],
             mime_files: vec![],
+            module_resolution: None,
             rules: vec![],
             diagnostics: vec![],
             limitations: vec![
@@ -332,6 +410,7 @@ pub fn inspect(options: Options) -> io::Result<Report> {
         discovery.mime_file(index, &operand);
     }
     discovery.report.files = discovery.files.into_values().collect();
+    discovery.report.module_resolution = discovery.module_facts.map(|facts| facts.resolution);
     discovery.report.source_sha256 = discovery.report.fingerprint();
     if discovery.report.rules.is_empty() && discovery.report.diagnostics.is_empty() {
         discovery.report.diagnostics.push(Diagnostic::new(
@@ -360,10 +439,50 @@ struct Discovery {
     identities: BTreeMap<PathBuf, String>,
     files: BTreeMap<PathBuf, SourceFile>,
     pending_mime: Vec<(usize, String)>,
+    module_facts: Option<modules::Facts>,
+    loaded_before: BTreeMap<String, usize>,
+    transparent: BTreeSet<usize>,
     report: Report,
 }
 
 impl Discovery {
+    fn effective_parent(&self, mut parent: Option<usize>) -> Option<usize> {
+        while let Some(id) = parent {
+            if !self.transparent.contains(&id) {
+                return parent;
+            }
+            parent = self
+                .report
+                .rules
+                .get(id.checked_sub(1)?)
+                .and_then(|r| r.parent);
+        }
+        None
+    }
+
+    fn conditional_context(&self, mut parent: Option<usize>) -> bool {
+        while let Some(id) = parent {
+            let Some(rule) = id.checked_sub(1).and_then(|i| self.report.rules.get(i)) else {
+                return true;
+            };
+            let name = if self.kind == SourceKind::Apache {
+                rule.directive.to_ascii_lowercase()
+            } else {
+                rule.directive.clone()
+            };
+            if !self.transparent.contains(&id)
+                && (matches!(
+                    name.as_str(),
+                    "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
+                ) || matches!(classify(&name, self.kind, true), Intent::Unknown))
+            {
+                return true;
+            }
+            parent = rule.parent;
+        }
+        false
+    }
+
     fn mime_file(&mut self, index: usize, operand: &str) {
         let loaded = (|| -> io::Result<_> {
             let operand = Path::new(operand);
@@ -533,12 +652,7 @@ impl Discovery {
                 SourceKind::Nginx => node.name.clone(),
             };
             let intent = classify(&name, self.kind, node.block);
-            let conditional = context.iter().any(|s| {
-                matches!(
-                    s.as_str(),
-                    "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
-                ) || matches!(classify(s, self.kind, true), Intent::Unknown)
-            });
+            let conditional = self.conditional_context(parent);
             let variable = node.arguments.iter().any(|value| match self.kind {
                 SourceKind::Apache => value.contains("${") || value.contains("%{"),
                 SourceKind::Nginx => value.as_bytes().windows(2).any(|pair| {
@@ -546,12 +660,41 @@ impl Discovery {
                         && (pair[1].is_ascii_alphanumeric() || matches!(pair[1], b'_' | b'{'))
                 }),
             });
+            let module_proof = if self.kind == SourceKind::Apache
+                && node.block
+                && name == "ifmodule"
+                && !conditional
+                && !variable
+                && !node.section_suffix
+                && node.arguments.len() == 1
+            {
+                let operand = &node.arguments[0];
+                let (negated, symbol) = operand
+                    .strip_prefix('!')
+                    .map_or((false, operand.as_str()), |s| (true, s));
+                self.module_facts
+                    .as_ref()
+                    .filter(|facts| facts.loaded.contains(symbol))
+                    .and_then(|_| self.loaded_before.get(symbol).map(|load| (!negated, *load)))
+            } else {
+                None
+            };
             let include = matches!(intent, Intent::Include);
             let (disposition, code, reason) = if conditional {
                 (
                     Disposition::Blocking,
                     "E_CONDITIONAL",
                     "effective conditional/macro context is unresolved; nested includes are not executed",
+                )
+            } else if let Some((result, _)) = module_proof {
+                (
+                    Disposition::Supported,
+                    if result {
+                        "S_MODULE_TRUE"
+                    } else {
+                        "S_MODULE_FALSE"
+                    },
+                    "source-bound observed module symbol and an earlier unconditional LoadModule establish this condition; absent modules and source-name aliases are not inferred",
                 )
             } else if variable {
                 (
@@ -620,9 +763,37 @@ impl Discovery {
                 arguments: node.arguments.clone(),
                 block: node.block,
             });
+            if let Some((result, loaded_by)) = module_proof {
+                if let Some(facts) = &mut self.module_facts {
+                    facts.resolution.conditions.push(ModuleCondition {
+                        rule: index + 1,
+                        loaded_by,
+                        result,
+                    });
+                }
+                if result {
+                    self.transparent.insert(index + 1);
+                }
+            }
+            if self.kind == SourceKind::Apache
+                && name == "loadmodule"
+                && !node.block
+                && !conditional
+                && !variable
+                && node.arguments.len() == 2
+                && self.effective_parent(parent).is_none()
+                && self
+                    .module_facts
+                    .as_ref()
+                    .is_some_and(|facts| facts.loaded.contains(&node.arguments[0]))
+            {
+                self.loaded_before
+                    .entry(node.arguments[0].clone())
+                    .or_insert(index + 1);
+            }
             if self.kind == SourceKind::Apache && name == "typesconfig" && !conditional && !variable
             {
-                if node.arguments.len() == 1 && context.is_empty() {
+                if node.arguments.len() == 1 && self.effective_parent(parent).is_none() {
                     self.pending_mime.push((index, node.arguments[0].clone()));
                 } else {
                     self.block_rule(
@@ -634,7 +805,7 @@ impl Discovery {
             }
             if self.kind == SourceKind::Apache && name == "serverroot" && !conditional && !variable
             {
-                if !context.is_empty() {
+                if self.effective_parent(parent).is_some() {
                     self.block_rule(
                         index,
                         "E_SERVER_ROOT_CONTEXT",
@@ -711,7 +882,7 @@ impl Discovery {
                     }
                 }
             }
-            if node.block {
+            if node.block && module_proof.is_none_or(|(result, _)| result) {
                 let mut nested = context.to_vec();
                 nested.push(name);
                 self.walk(path, text, &node.children, &nested, chain, Some(index + 1));

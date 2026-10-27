@@ -3,6 +3,12 @@
 Status: initial Apache/nginx static conversion implemented. Actual site,
 application and full M5 qualification remain open.
 
+Qualified observed-symbol module guards may now make a global TypesConfig
+available through the explicit [Apache evidence path](ADR_APACHE_MODULES.md).
+The active file hash enters the final binding; original parent provenance stays
+in discovery while effective scope is used for conversion. This neither maps
+unknown module defaults nor relaxes the file/access/override contracts below.
+
 ## Explicit target and representation contract
 
 A selected native site with file-serving declarations requires this additional

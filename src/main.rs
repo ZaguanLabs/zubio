@@ -94,6 +94,9 @@ enum Command {
         /// Actual Apache ServerRoot for relative includes when not declared literally.
         #[arg(long)]
         server_root: Option<PathBuf>,
+        /// Source-bound observed module symbols; never infer absence or execute a server.
+        #[arg(long)]
+        apache_modules: Option<PathBuf>,
         #[arg(long, required_unless_present = "dry_run", conflicts_with = "dry_run")]
         inspect: bool,
         /// Write resolved staging candidates, provenance and reports to a new directory.
@@ -245,6 +248,7 @@ fn execute(command: Command) -> io::Result<u8> {
             root,
             snapshot_root,
             server_root,
+            apache_modules,
             inspect: _,
             dry_run,
             output,
@@ -252,14 +256,16 @@ fn execute(command: Command) -> io::Result<u8> {
             report,
             json,
         } => {
-            if matches!(server, Server::Nginx) && server_root.is_some() {
+            if matches!(server, Server::Nginx)
+                && (server_root.is_some() || apache_modules.is_some())
+            {
                 writeln!(
                     io::stderr().lock(),
-                    "E_ARGUMENT: --server-root is only valid for Apache"
+                    "E_ARGUMENT: --server-root/--apache-modules are only valid for Apache"
                 )?;
                 return Ok(2);
             }
-            let report_data = discovery::inspect(Options {
+            let options = Options {
                 kind: match server {
                     Server::Apache => SourceKind::Apache,
                     Server::Nginx => SourceKind::Nginx,
@@ -269,7 +275,12 @@ fn execute(command: Command) -> io::Result<u8> {
                 snapshot_root,
                 server_root,
                 budgets: Budgets::default(),
-            })?;
+            };
+            let report_data = if let Some(path) = apache_modules {
+                discovery::inspect_with_module_file(options, &path)?
+            } else {
+                discovery::inspect(options)?
+            };
             if dry_run {
                 let (Some(deployment), Some(output)) = (deployment, output) else {
                     return Ok(2);

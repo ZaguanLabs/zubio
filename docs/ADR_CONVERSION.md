@@ -38,6 +38,12 @@ in [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md). Explicit whole-site Apa
 fallback retains source application policy without calling it translated; its contract and trust boundary
 are in [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback).
 
+Qualified observed-symbol module guards now have an explicit source-bound
+evidence path, described in [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
+Discovery retains original parents; conversion uses a separate effective view.
+This does not qualify LoadModule defaults, filename aliases or arbitrary
+conditions, and active security/application policy keeps its own mapping gate.
+
 Literal response-header table/inheritance semantics and real-source comparison
 are recorded in [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md).
 Literal redirect targets, phase/order checks and static/proxy coexistence are in

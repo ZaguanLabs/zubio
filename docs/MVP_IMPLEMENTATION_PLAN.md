@@ -374,6 +374,13 @@ Both HTTP/HTTPS selections pass the independent regression suite; the unchanged
 real static proposal remains blocked by its unresolved alias/inherited policy.
 See [SITE_CANDIDATES.md](SITE_CANDIDATES.md) and [CONVERSION.md](CONVERSION.md).
 
+Checkpoint 33 adds explicit source-bound positive module-symbol observations,
+ordered LoadModule proof, preserved source provenance/effective compilation scope
+and active MIME-byte binding. The actual evidence resolves 11 conditions; the
+rebound real static proposal still has 245 findings and no runnable output.
+Source filename aliases, other conditions/module behavior and actual site
+qualification remain open; see [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
+
 ### M6 — Qualify the release and perform progressive cutover
 
 **Depends on:** M0–M5 release gates and actual deployment authorization when implementation reaches this stage.

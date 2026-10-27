@@ -249,7 +249,16 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         result.problem("E_DEPLOYMENT_BINDING", None, None, "require schema/profile 1, exact source fingerprint, explicit runtime/listener and 1..1024 selections");
         return result;
     }
-    let source = &result.report.source;
+    let Some(effective) = result.report.source.effective() else {
+        result.problem(
+            "E_SOURCE_STRUCTURE",
+            None,
+            None,
+            "invalid source parent structure",
+        );
+        return result;
+    };
+    let source = &effective;
     let mut scopes = BTreeSet::new();
     for rule in &source.rules {
         let name = if source.source_kind == SourceKind::Apache {
@@ -285,7 +294,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             return result;
         }
     }
-    let source = &result.report.source;
+    let source = &effective;
     let mut owners = BTreeMap::new();
     let mut affiliations = 0usize;
     for rule in &source.rules {
@@ -340,7 +349,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     let mut host_owners = BTreeMap::new();
     let all_scopes: Vec<_> = result.report.sites.iter().map(|s| s.scope).collect();
     for scope in all_scopes {
-        match (proxy::ownership_port(&result.report.source, scope), proxy::names(&result.report.source, scope)) {
+        match (proxy::ownership_port(&effective, scope), proxy::names(&effective, scope)) {
             (Some(port), Ok(names)) => for name in names {
                 if host_owners.insert((port, name), scope).is_some() {
                     result.problem("E_HOST_SELECTION", None, Some(scope), "same-port source name ownership requires address/first/default-host resolution; no partial selection can bypass that ambiguity");
@@ -349,7 +358,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             _ => result.problem("E_HOST_SELECTION", None, Some(scope), "unresolved names or listener identity in any source site can overlap selected sites; resolve the complete source identity set"),
         }
     }
-    for issue in proxy::structure(&result.report.source) {
+    for issue in proxy::structure(&effective) {
         result.problem(issue.code, issue.scope, issue.rule, issue.reason);
     }
     if !result.report.source.diagnostics.is_empty() {
@@ -362,7 +371,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     }
     // Retention is explicit and separate from translation. Unreadable/ambiguous
     // identity, include and frontend TLS policy cannot be waived by fallback.
-    let retained = proxy::retained_rules(&result.report.source);
+    let retained = proxy::retained_rules(&effective);
     for evaluation in &mut result.report.rules {
         if retained.contains(&evaluation.rule) {
             for scope in &evaluation.affected_scopes {
@@ -415,7 +424,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             .unwrap_or_default();
         let plan = match selection.mode {
             Mode::Native => proxy::plan(
-                &result.report.source,
+                &effective,
                 scope,
                 &ids,
                 selection.public_origin,
@@ -424,13 +433,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 selection.php,
             ),
             Mode::ApacheFallback => match selection.fallback {
-                Some(fallback) => proxy::fallback_plan(
-                    &result.report.source,
-                    scope,
-                    &ids,
-                    selection.public_origin,
-                    fallback,
-                ),
+                Some(fallback) => {
+                    proxy::fallback_plan(&effective, scope, &ids, selection.public_origin, fallback)
+                }
                 None => Err(vec![Issue {
                     code: "E_FALLBACK_CONTRACT",
                     scope: Some(scope),

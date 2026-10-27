@@ -63,8 +63,11 @@ retain only a redacted evidence index here.
 
 Static qualification needs the effective global Apache TypesConfig
 asset in the protected logical snapshot namespace. The 67,454-byte asset is now
-captured read-only, but its IfModule remains unresolved, so inspection does not
-activate/fingerprint it as a MIME input. For supported unconditional sources, inspection captures its data
+captured read-only. Ordinary inspection keeps its IfModule unresolved. Explicit
+source-bound observed-module evidence now resolves that symbol condition and
+binds the asset into the evidence-aware fingerprint; source filename aliases,
+other unknown conditions and native module behavior remain blocking. See
+[ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md). For qualified sources, inspection captures its data
 separately and binds its hash into source_sha256; missing assets do not fall back
 to local host files. The existing configuration-capture counts above do not prove
 that MIME assets or application trees have been captured/qualified. See

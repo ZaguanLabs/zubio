@@ -140,6 +140,9 @@ fn parent_name(source: &Report, r: &Rule) -> Option<String> {
 }
 
 pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str, &'static str) {
+    if matches!(r.code, "S_MODULE_TRUE" | "S_MODULE_FALSE") {
+        return (Disposition::Supported, r.code, r.reason);
+    }
     if matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED" | "E_VARIABLE") && php::supports(source, r) {
         return (
             Disposition::Supported,

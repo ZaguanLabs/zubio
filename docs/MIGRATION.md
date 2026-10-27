@@ -95,11 +95,56 @@ their source file/line/hash are identical. Follow IDs when analyzing inheritance
 context-name strings alone cannot distinguish sibling sites. Do not deduplicate
 rules by source location and accidentally merge those policies.
 
+Optional `module_resolution` records source-bound evidence/server/observation
+hashes, observed count and condition/load occurrence links. Without explicit
+evidence it is absent and condition handling remains conservative. Original
+parents/include provenance remain even when compilation uses effective scope.
+
 Argument values remain private in-memory data for conversion. JSON
 and Debug reports omit them. Paths/directive names/hashes remain infrastructure
 metadata, so keep reports protected. Explicit report writes create 0600 files
 and never overwrite. Inspection neither binds/dials sockets, executes directives,
 loads modules nor changes source files/services.
+
+## Source-bound observed Apache modules
+
+First inspect **without** evidence and retain its source fingerprint.
+Independently collect/review the corresponding module observation and binary
+identity. Create private JSON; these placeholder hashes must be replaced:
+
+```json
+{
+  "schema_version": 1,
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "server_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "observation_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "loaded_modules": ["mime_module"]
+}
+```
+
+This is trusted configuration input backed by the preserved observation. The
+tool validates shape/source binding, not remote attestation or provenance truth.
+It never executes a server/DSO. See the [exact trust boundary](ADR_APACHE_MODULES.md).
+
+```console
+zubio migrate apache --inspect \
+  --source /protected/snapshot/etc/httpd/conf/httpd.conf \
+  --snapshot-root /protected/snapshot \
+  --apache-modules /protected/observed-modules.json \
+  --json --report /protected/new-module-aware-report.json
+```
+
+Only an observed positive symbol with an earlier qualifying literal global
+LoadModule can resolve IfModule. Unknown/absent/static-only/late/local symbols,
+filename aliases and other conditions are not guessed. Negating a proved-present
+symbol can establish a false branch; enclosing file hashes bind skipped bytes.
+Active declarations retain original source parents/include chains.
+
+Use the **new** fingerprint/current scope IDs for a deployment contract, and pass
+the same `--apache-modules` file to `--dry-run`. IDs can change when branches are
+omitted or includes expand. Old bindings are rejected. This Apache-only option
+accepts at most 64 KiB/256 symbols and uses two separately bounded passes.
+Native/fallback policy gates remain mandatory; there is no unresolved-rule override.
 
 ## Source syntax is version-sensitive
 
