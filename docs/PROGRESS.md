@@ -3418,3 +3418,30 @@ The earlier unclassified live Unix/H2 assertion stays open. Accepted demand,
 final socket/service permissions, independent review and authorized deployment
 remain qualification gates. No implementation, existing test, dependency or
 security invariant changes; no new MVP feature requirement.
+
+## Fixed-candidate framing — backend isolation; performance preflight deferred
+
+Stage the existing three-way CoreX benchmark for the reproduced fixed binary,
+verifying the original short-root controller/harness/fixture and support hashes.
+The unchanged target preflight rejects CPU use above its 15% gate before any
+benchmark launches. Four read-only follow-up samples remain 66–97% busy; there
+is no owned benchmark namespace. Preserve the failed preflight and observation
+receipts. Defer comparison until a fresh passing preflight; do not weaken the
+gate or claim new measurements from the older artifact.
+
+Meanwhile repeat the existing seeded framing campaign locally with only its
+binary path/identity changed. The exact 576-case corpus matches. All 1,152
+TCP/Unix malformed requests are fully sent and receive exactly one empty 400
+and EOF; no rejected request or trailing sentinel starts at either backend.
+All 44 proxied/eight direct control responses pass exact opaque-body/pipeline
+assertions. Per native instance, retain 576 rejections/22 completions, one
+upstream connect/21 reuses and one idle connection/139,264 reserved buffer bytes
+before shutdown. Both processes exit zero, all owned threads stop and fresh
+cleanup finds no runtime or matching worker.
+
+Publish [the fixed framing supplement](MVP_UAT_HTTP1_FRAMING.md#fixed-executable-repeat)
+and eighteen new group rows, alongside the explicit deferred-benchmark record.
+Verify source/export/cleanup identities and preserve the sealed package and
+all prior findings. No implementation, existing test, dependency, security-policy
+or production-service change. Benchmark, accepted load budgets, application/
+deployment decisions and independent review remain open.

@@ -1,5 +1,9 @@
 # Controlled CoreX comparison — reproduced MVP artifact
 
+**Artifact note:** the measured cohort below belongs to `c77e42a`. A fixed-
+executable repeat is [deferred at host preflight](#fixed-executable-repeat--host-preflight);
+these measurements do not automatically qualify the later artifact.
+
 27 October 2026. The reproduced `c77e42a` executable passes **54 trials,
 42,898 measured requests and 216 warmups**, with zero response failures or
 unexpected provider requests on fidelity. This repeats the existing three-way
@@ -135,3 +139,25 @@ final service/cgroup allocation remain open. The existing
 [operational rehearsals](MVP_OPERATIONS_QUALIFICATION.md) cover bounded failure
 and recovery separately. Broader application UAT, security review and approved
 public cutover remain required. This record does not expand MVP feature scope.
+
+## Fixed-executable repeat — host preflight
+
+27 October 2026. Prepare the same short-root controller, harness, fixture,
+preflight and evidence transfer/cleanup tools for source `72d2562` and reproduced
+executable SHA-256
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+Verify all tool bytes against the historical evidence manifest. Retain the
+54-trial, one-client, two-second, three-repeat methodology and all assertions.
+
+**The original preflight rejects the host before any benchmark service launches:**
+one-second aggregate CPU use exceeds its existing 15% gate. Exact CoreX,
+Apache/module identities and memory/tmpfs checks pass before that assertion.
+The rejected sample's precise CPU value is not emitted by the unchanged probe.
+Four subsequent read-only one-second observations record 86.125%, 66.0625%,
+95.5625% and 97.4375% aggregate use. No owned benchmark namespace exists.
+
+Preserve the preflight failure, aggregate observations and launch classification
+under ignored `private/mvp-acceptance-72d2562/performance/`. Do not relax the gate,
+stop unrelated work, relabel old measurements, or claim a new performance result.
+The comparison remains unexecuted pending a fresh passing host preflight.
+Production services, configuration, permissions and data remain unchanged.

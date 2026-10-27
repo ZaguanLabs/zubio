@@ -143,6 +143,12 @@ cleanup pass; the earlier live Unix/H2 finding remains unclassified. These
 controlled-provider tests make zero real model calls and do not establish
 representative production demand or final cross-account socket access.
 
+The fixed executable's [seeded H1 framing repeat](MVP_UAT_HTTP1_FRAMING.md#fixed-executable-repeat)
+passes 1,152 malformed connections and 52 control responses with exact backend
+start/completion isolation. Its [three-way benchmark repeat](MVP_UAT_COREX_BENCHMARK.md#fixed-executable-repeat--host-preflight)
+remains unexecuted because fidelity fails the original host-CPU preflight;
+older performance results are not relabeled as fixed-artifact qualification.
+
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
 evidence. Its SHA-256 is

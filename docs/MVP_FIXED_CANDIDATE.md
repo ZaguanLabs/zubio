@@ -84,6 +84,17 @@ Causal delivery gates, persistent health, same-endpoint rebind, counters and
 fresh cleanup pass with zero real inferences. This does not clear the earlier
 unclassified live Unix/H2 finding or qualify final service/load conditions.
 
+The [seeded plain-H1 framing repeat](MVP_UAT_HTTP1_FRAMING.md#fixed-executable-repeat)
+also passes on this executable: 1,152 complete malformed connections each receive
+one empty 400 and EOF without backend request/sentinel admission. All 44 proxied
+and eight direct control responses pass; original corpus/oracles, counters and
+fresh cleanup match. This is finite header/pipeline evidence, not exhaustive
+fuzzing or security review.
+
+Its [three-way CoreX benchmark repeat](MVP_UAT_COREX_BENCHMARK.md#fixed-executable-repeat--host-preflight)
+has not started: fidelity fails the unchanged low-CPU host preflight. No new
+performance result is claimed and the earlier cohort retains its own identity.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under

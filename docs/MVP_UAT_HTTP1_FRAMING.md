@@ -1,5 +1,9 @@
 # Seeded HTTP/1 framing and pipeline isolation
 
+**Artifact note:** the initial result below belongs to `c77e42a`. Its separate
+[fixed-executable repeat](#fixed-executable-repeat) now passes the identical
+corpus. Historical results retain their original identities.
+
 27 October 2026. **All 1,152 malformed connections are rejected with exactly
 one empty 400 response and EOF; no unwanted backend request starts.** Recovery
 controls pass. No server, existing test, dependency or security-policy change
@@ -96,3 +100,47 @@ coverage-guided fuzzing, concurrency or sustained resource pressure. Those
 boundaries retain their separate existing tests and remaining qualification.
 Independent review, the initial live Unix H2 finding, actual application/profile
 acceptance and production release gates remain open.
+
+## Fixed-executable repeat
+
+27 October 2026. **All 1,152 malformed connections and all 52 control responses
+pass against the reproduced fixed executable.** Application source:
+`72d2562c914f1d1e72a3ba03de685cfa5f44be85`; executable SHA-256:
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+The [candidate record](MVP_FIXED_CANDIDATE.md) identifies the build.
+
+Adapt only the original third-cohort campaign's binary path and pinned identity.
+All generation, oracle controls, backend request-line/completed-body observers,
+framing assertions, recovery checks and resource/cleanup assertions remain
+unchanged. The generated 576-case corpus is byte-identical, SHA-256
+`d5ed83e126f32eaa434f329ce5e96e458b66194d4c45efaa2d15ac62dcedffb1`.
+Run locally at nice 10 with owned loopback TCP/Unix endpoints and private runtime;
+this cohort makes no fidelity/production request or model call.
+
+All malformed requests, including their pipelined sentinels, are fully sent.
+Every response is exactly one empty 400 followed by clean EOF. Neither rejected
+request nor sentinel starts at a backend. The
+[18 current groups](MVP_FIXED_HTTP1_FRAMING_RESULTS.csv) preserve all nine
+families over both transports, 32 whole/four-write variants per family, and
+recovery results. Write calls still do not imply TCP packet/read boundaries.
+
+All 44 proxied and eight direct control responses pass their exact method,
+path, opaque-body length/hash and pipeline assertions. Each backend observes
+exactly 26 started/completed control requests. Per native instance, accounting
+remains 587 connections, 576 rejections, 22 admitted/completed requests, zero
+partials, one upstream connect and 21 reuses. Active requests, spool and waiters
+settle to zero; one idle upstream/139,264 buffer bytes remains until shutdown.
+
+Both native processes exit zero; all owned listener/handler threads stop and
+the temporary tree is removed. A fresh read-only local check finds no runtime
+root or matching process. Binary/source/dependency identities remain unchanged.
+Raw result SHA-256:
+`87f08a4d349addb971b64d76bf9018788336dcb77ca832e7022cd02428338238`.
+Protected inputs, exact corpus, observers, full results, export verification and
+cleanup are under ignored `private/mvp-acceptance-72d2562/seeded-h1-framing/`.
+
+This supplements the unchanged [sealed handoff](MVP_FIXED_CANDIDATE_PACKAGE.md).
+It qualifies the same finite plain-H1/header/pipeline scope, not TLS/H2,
+malformed-body transitions, exhaustive fuzzing or independent security review.
+No implementation, existing test, dependency, importer behavior or security
+invariant changes. Earlier live findings and release gates remain open.
