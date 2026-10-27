@@ -9,7 +9,10 @@ the deployment sequence. Its current root HTTPS baselines are separate from
 the fixture results below. The first site's [persistent private canary](MVP_FIRST_PRIVATE_CANARY.md)
 is now active after the approved Apache reload, with passing bounded direct-origin
 and browser checks. Owner acceptance, wider workflows and public rollout remain
-open; this does not deploy the other selected sites.
+open. The [actual Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) is also now active,
+with passing build/browser checks through Apache fallback. Its unrepresented
+native policy is reported explicitly; this does not deploy the remaining three
+profiles or add conversion requirements to the source MVP.
 
 **Candidate update:** later actual-build UAT reproduced H2 cancellation defect
 [B3, now fixed](MVP_UAT_H2_CANCELLATION.md). The fixed ordinary executable passes

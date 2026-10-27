@@ -3680,3 +3680,46 @@ manifest remains unchanged. Publish [the scoped result](MVP_PRIVATE_CANARY_TLS.m
 and clarify persistent-connection retirement in the operator guide. Real renewal
 ownership/alerting, final production identity, restart interruption, complete
 backend/listener inverse and the remaining acceptance/release gates stay open.
+
+## Actual Astro profile — second persistent private canary
+
+Recheck the selected Astro TLS source and actual build: 104 regular files,
+20,452,656 bytes, no symlinks/special files/observed .htaccess files. Its plain
+redirect vhost points to a different older root. Read inherited policy without
+modification; native filename protection does not express every original suffix
+denial, and directory listings/global aliases are not native static equivalents.
+Report the gap, retain whole-site Apache fallback and add no runtime/importer
+feature or source-MVP blocker for complete fidelity compatibility.
+
+Prepare a separate fixed-binary private unit/backend/test leaf, with both source
+names, canonical HTTPS origin and original application/access body. Apache's
+already loaded remoteip module accepts regenerated forwarding only from loopback.
+Validate schema, both certificate names, all six final installed hashes, native
+check/doctor, systemd and full Apache syntax/include context. Continue the selected
+private-canary deployment under the existing Apache reload approval; activate the
+new loopback backend and new disabled-at-boot non-root unit with one graceful
+Apache reload. Preserve all 142 previous include hashes/master identity and the
+existing blog's installed files, generation, readiness and actual root body.
+
+Controlled checks verify effective forwarded client identity and removal of
+spoofed forwarding input. The actual build corpus passes 312 H1/H2 observations/
+622 HTTP requests/86,317,612 checked body bytes, including all source file hashes,
+full video/ranges, directory routes/listings, alias Host/SNI, MIME/validators and
+inherited filename denials. All 104 build identities remain unchanged afterward.
+
+Three fresh-profile browser trust controls and four observed-link trusted clicks
+pass with normal private TLS 1.3/H2. Preserve an initial failed browser helper
+that expects the Linux download landing page to remain open; its pinned HTML
+immediately refreshes to an external release page. The corrected fourth check
+requires that exact handoff and blocks it before external fetch. Media/external
+browser resources remain fenced; separate HTTP video checks retain their scope.
+Inspect the actual controlled root screenshot. No application/existing test edit.
+
+Wrong-site SNI fails in both directions. Verify all 2,506 exported files/
+87,666,413 bytes, remove the remote staging/test-key copy and owned local browser
+profiles/tunnels, then confirm both canaries stay ready. Seal protected current
+config/results and verify earlier blog/TLS evidence manifests unchanged. Publish
+[the Astro handoff](MVP_ASTRO_PRIVATE_CANARY.md). No original vhost/key/public
+listener/DNS change, public switch or new implementation feature occurs. Owner
+acceptance, the remaining three profiles, final public trust/identity/renewal,
+budgets, independent review and complete inverse/rollout remain open.

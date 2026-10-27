@@ -1,13 +1,15 @@
-# First private canary on fidelity
+# Private canaries on fidelity
 
 27 October 2026. The owner has selected five real test sites: static HTML,
 Astro static HTML, Next.js, Nextcloud and PHP. Their domain mapping and current
 configuration observations stay in protected
 `private/mvp-acceptance-72d2562/production-canary/`.
 
-**Current state: the first site's persistent private canary is running on
-fidelity; no public switch.** [Actual activation and checks](MVP_FIRST_PRIVATE_CANARY.md)
-supersede the preparation-only state below.
+**Current state: two persistent private canaries are running on fidelity:
+static HTML and Astro, both through Apache fallback; no public switch.**
+[First-site activation](MVP_FIRST_PRIVATE_CANARY.md) and
+[actual Astro qualification](MVP_ASTRO_PRIVATE_CANARY.md) supersede their
+preparation-only states.
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
 the redirect or supplying credentials. [Five redacted observations](MVP_CANARY_BASELINE.csv)
@@ -25,7 +27,7 @@ endpoint before the first Zubio → Apache deployment.
 | Order | Workload | Acceptance focus |
 |---|---|---|
 | 1 | Static HTML | Root/assets, MIME/cache/validators/ranges, redirects and protected paths; first native-handler candidate after the proxy canary |
-| 2 | Astro HTML | Generated routes/assets, links and error behavior; second native static candidate |
+| 2 | Astro HTML | Generated routes/assets, links and error behavior; private fallback qualified, native policy gaps remain explicit before accepting a native static deployment |
 | 3 | Next.js | Real navigation/assets/API/auth and applicable streaming/upgrades; bind this target's actual backend before native proxy acceptance |
 | 4 | PHP | Identify approved entry points and actual workflow; validate forms/session/uploads with disposable data before native FPM acceptance |
 | 5 | Nextcloud | Keep Apache as the application backend; validate login/DAV/uploads, merged trust and relevant clients with an isolated account/data set |
@@ -108,4 +110,7 @@ launcher, current protected configuration/inverse identities and remaining
 qualification. The unit stays active, disabled at boot; temporary staging and
 local browser/tunnel actors are removed. The complete inverse includes an Apache
 reload when removing the new backend and remains unrehearsed. No public switch
-or original vhost edit occurs. Owner acceptance and other sites follow separately.
+or original vhost edit occurs. The second site's
+[private Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) subsequently passes its actual
+build/browser corpus while preserving unsupported native policy through Apache.
+Owner acceptance and the other three selected sites follow separately.
