@@ -574,6 +574,221 @@ fn configure_validated_authority(server: &Server) -> Result {
     Ok(())
 }
 
+fn configure_body_caps(server: &Server) -> Result {
+    let text = std::fs::read_to_string(&server.config)?;
+    let (prefix, site) = text.split_once("[[sites]]\n").ok_or("site missing")?;
+    let large = site.replace("public.test", "alias.test");
+    std::fs::write(
+        &server.config,
+        format!(
+            "{prefix}[[sites]]\nlimits={{body_bytes=4}}\n{site}\n[[sites]]\nlimits={{body_bytes=12}}\n{large}"
+        ),
+    )?;
+    assert_eq!(
+        zubio::server::control(&server.config, true)?["reloaded"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn site_body_caps_apply_to_proxy_lengths_chunks_and_inflight_reload() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        configure_body_caps(&server)?;
+        for (host, path, payload, known, expected) in [
+            ("public.test", "/small-equal", "1234", true, 200),
+            ("alias.test", "/large-known", "12345678", true, 200),
+            (
+                "public.test",
+                "/small-known-rejected",
+                "12345678",
+                true,
+                413,
+            ),
+            (
+                "public.test",
+                "/small-stream-rejected",
+                "12345678",
+                false,
+                413,
+            ),
+            ("alias.test", "/large-stream", "12345678", false, 200),
+            ("public.test", "/small-stream", "1234", false, 200),
+            (
+                "alias.test",
+                "/large-known-rejected",
+                "1234567890123",
+                true,
+                413,
+            ),
+        ] {
+            let framing = if known {
+                format!("Content-Length: {}\r\n", payload.len())
+            } else {
+                "Transfer-Encoding: chunked\r\n".to_owned()
+            };
+            let expect = if known && expected == 413 {
+                "Expect: 100-continue\r\n"
+            } else {
+                ""
+            };
+            let body = if !expect.is_empty() {
+                String::new()
+            } else if known {
+                payload.to_owned()
+            } else {
+                format!("{:x}\r\n{payload}\r\n0\r\n\r\n", payload.len())
+            };
+            let response=server.raw(format!("POST {path} HTTP/1.1\r\nHost: {host}\r\n{framing}{expect}Connection: close\r\n\r\n{body}").as_bytes()).await?;
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                "{path}: {response}"
+            );
+            if !expect.is_empty() {
+                assert!(!response.contains("100 Continue"));
+            }
+            if expected == 200 {
+                assert_eq!(
+                    response.split_once("\r\n\r\n").ok_or("body missing")?.1,
+                    payload
+                );
+            }
+        }
+        {
+            let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+            assert_eq!(
+                records.iter().map(|r| r.uri.as_str()).collect::<Vec<_>>(),
+                [
+                    "/small-equal",
+                    "/large-known",
+                    "/large-stream",
+                    "/small-stream"
+                ]
+            );
+        }
+        let mut pending = tokio::net::TcpStream::connect(server.address).await?;
+        pending.write_all(b"POST /old-cap HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\n1234\r\n").await?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let state = zubio::server::control(&server.config, false)?;
+            if state["active_requests"] == 1
+                && state["pools"][0]["connections"] == 1
+                && state["pools"][0]["idle"] == 0
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owned upload never became active"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let text = std::fs::read_to_string(&server.config)?.replacen(
+            "limits={body_bytes=4}",
+            "limits={body_bytes=2}",
+            1,
+        );
+        std::fs::write(&server.config, text)?;
+        assert_eq!(
+            zubio::server::control(&server.config, true)?["reloaded"],
+            true
+        );
+        pending.write_all(b"0\r\n\r\n").await?;
+        let mut response = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            pending.read_to_string(&mut response),
+        )
+        .await??;
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        let rejected=server.raw(b"POST /new-cap HTTP/1.1\r\nHost: public.test\r\nContent-Length: 4\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").await?;
+        assert!(rejected.starts_with("HTTP/1.1 413 "));
+        assert!(!rejected.contains("100 Continue"));
+        let accepted=server.raw(b"POST /unaffected HTTP/1.1\r\nHost: alias.test\r\nContent-Length: 8\r\nConnection: close\r\n\r\n12345678").await?;
+        assert!(accepted.starts_with("HTTP/1.1 200 "));
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 6);
+        assert_eq!(records[4].body, Bytes::from_static(b"1234"));
+        assert_eq!(records[5].body, Bytes::from_static(b"12345678"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tls_http2_proxy_caps_use_the_selected_site_for_declared_and_streamed_data() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
+        configure_body_caps(&server)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+            scratch.path().join("tls.pem"),
+        )?)?)?;
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        for host in ["public.test", "alias.test"] {
+            let socket = connector
+                .connect(
+                    ServerName::try_from(host)?,
+                    tokio::net::TcpStream::connect(server.address).await?,
+                )
+                .await?;
+            let (mut client, connection) = h2::client::handshake(socket).await?;
+            let task = tokio::spawn(connection);
+            for (known, payload) in [
+                (true, b"1234".as_slice()),
+                (true, b"12345678".as_slice()),
+                (false, b"12345678".as_slice()),
+            ] {
+                let expected = if host == "public.test" && payload.len() > 4 {
+                    413
+                } else {
+                    200
+                };
+                let mut request = http::Request::builder()
+                    .method("POST")
+                    .uri(format!("https://{host}/body-cap"));
+                if known {
+                    request = request.header("content-length", payload.len().to_string());
+                }
+                let (response, mut upload) = client.send_request(request.body(())?, false)?;
+                upload.send_data(Bytes::copy_from_slice(payload), true)?;
+                let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+                assert_eq!(response.status(), expected);
+                let mut body = response.into_body();
+                let mut output = Vec::new();
+                while let Some(data) = body.data().await {
+                    let data = data?;
+                    output.extend_from_slice(&data);
+                    body.flow_control().release_capacity(data.len())?;
+                }
+                if expected == 200 {
+                    assert_eq!(output, payload);
+                }
+            }
+            task.abort();
+        }
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 4);
+        assert_eq!(
+            records.iter().map(|r| r.body.len()).collect::<Vec<_>>(),
+            [4, 4, 8, 8]
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_validated_authority_preserves_aliases_with_reuse_and_keeps_namespace_guards()
 -> Result {

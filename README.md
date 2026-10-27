@@ -12,9 +12,10 @@ are available, with explicit disposable mode for deterministic uploads/WebDAV.
 Initial conversion supports static files, literal redirects, approved PHP entries
 and fixed-root HTTP proxies from Apache and nginx,
 including the literal IP/response-header subsets, plus explicit whole-site Apache
-fallback. Access logging is configurable without disabling diagnostics. The
-[MVP completion audit](docs/MVP_COMPLETION_AUDIT.md) leaves per-site upload caps
-as the remaining functional gap. Broader conversion is post-MVP; application
+fallback. Access logging and per-site upload caps are implemented. The
+[MVP completion audit](docs/MVP_COMPLETION_AUDIT.md) now establishes a feature-
+complete candidate for [user acceptance testing](docs/MVP_UAT.md), with 212 Rust
+tests and 41 Python tests passing. Broader conversion is post-MVP; application
 acceptance and production qualification remain separate required work.
 No production services have been changed.
 

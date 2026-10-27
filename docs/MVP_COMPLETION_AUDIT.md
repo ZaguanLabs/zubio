@@ -1,8 +1,8 @@
 # MVP completion audit
 
-Date: 27 October 2026. **The audit identified two functional gaps. Access-log
-control (B1) is now implemented; per-site upload caps (B2) remain before
-feature-complete UAT. Production qualification is separate and incomplete.**
+Date: 27 October 2026. **B1 and B2 are implemented and validated. A reproduced
+aborted-upload defect is also fixed. The MVP is feature-complete for user
+acceptance testing; acceptance and production qualification remain open.**
 
 ## Basis and evidence
 
@@ -39,7 +39,7 @@ the validation record. Evidence is retained under ignored
 | PHP-FPM (§3.4) | TCP/Unix FastCGI, approved scripts, explicit PATH_INFO/authorization, CGI metadata, duplex I/O, bounded anonymous spooling, stderr/framing/terminal validation. [FPM tests](../tests/fpm.rs) include real FPM forms, sessions, uploads and failures. | Identify/test the actual custom PHP application: category 2. |
 | TLS (§3.5) | Rustls, TLS 1.2/1.3, SNI/ALPN, certificate/key checks, atomic replacement/reload and expiry diagnostics. Runtime/configuration/doctor tests cover these boundaries. | Target certificate access and renewal rehearsal: category 2. Native ACME: category 3. |
 | Configuration, CLI, operations (§3.6) | Strict TOML/preflight; check/run/reload/status/doctor/migrate/verify; private control; structured bounded redacted events; non-root [systemd unit](../deploy/systemd/zubio.service) and operating/rollback guides. Access-log control now closes B1. | Actual service qualification: category 2. |
-| Security and limits (§3.7) | Owned unsafe forbidden; reviewed pinned dependencies; strict framing; bounded global/per-peer/per-pool resources; confined files; no request-derived shell execution; protected keys/control; adversarial and bounded arbitrary-input tests. | Site-specific upload caps: **B2**. Further security/fuzz/stress review and final artifact checks: category 2. |
+| Security and limits (§3.7) | Owned unsafe forbidden; reviewed pinned dependencies; strict framing; bounded global/per-peer/per-pool resources; confined files; no request-derived shell execution; protected keys/control; adversarial and bounded arbitrary-input tests. Site upload caps close B2; cancellation cannot signal successful unknown-length upload completion. | Further security/fuzz/stress review and final artifact checks: category 2. |
 | Discovery/conversion (§§4.1–4.3) | Both syntaxes, bounded includes/contexts, source locations, deterministic documented subset, private create-new output and explicit findings. [Migration tests](../tests/migration.rs) and independent real Apache/nginx fixtures verify supported behavior and rejection of unknown security semantics. | Broader syntax/module/compatibility coverage: category 3. No complete fidelity conversion requirement. |
 | Verification and Apache fallback (§4.4, §5) | Manifest comparisons, explicit disposable mutations, TLS/Host controls, no implicit retry or error fallthrough, explicit whole-site Apache fallback. [Verifier tests](../tests/verify.rs) reject matching-but-wrong results. Controlled Nextcloud evidence covers 268 H1/H2 cases. | Deployed Nextcloud trust, real clients/uploads and rollback: category 2. Native Nextcloud: category 3. |
 | Performance and real deployment (§§8–9, §12) | Bounded async runtime, counters and controlled three-way CoreX comparisons exist. Native configuration does not depend on automatic source conversion. | Expected-load budgets, final measurements, operational rehearsals and progressive cutover: category 2. |
@@ -66,11 +66,12 @@ changing the working policy. Admitted requests retain their generation's policy;
 pre-admission rejections use the current policy. See
 [CONFIGURATION.md](CONFIGURATION.md) and the progress ledger for validation.
 
-**B2 — Independent per-site upload caps are missing.** The original §7 calls for
+**B2 — Independent per-site upload caps: implemented.** The original §7 calls for
 appropriate per-site limits, explicitly distinguishing Nextcloud uploads from an
-unsuitable shared body limit. `Site` has no body-limit setting. Admission, H1/H2
-body counting and FPM spool admission use global `state.limits.body_bytes`.
-Raising that value for one application raises it for every site.
+unsuitable shared body limit. At audit time `Site` had no body-limit setting and
+raising the global cap for one application raised it for every site. Native
+`limits = { body_bytes = N }` now optionally caps an individual site below or at
+the global ceiling; omission retains the default.
 
 Minimum closure: an optional site request-body cap inheriting the global default
 and bounded by the global ceiling. Enforce it for declared and streamed lengths,
@@ -79,19 +80,40 @@ sites with different caps on both frontend protocols and applicable transports;
 rejections must retain cleanup, framing and no-replay guarantees. A general
 per-site override for every runtime limit is not required.
 
-No other missing mandatory capability or reproducible Zubio defect is established
-by this audit. That is not a guarantee that UAT will find none. A newly reproduced
+Closure evidence: H1/H2 tests exercise streaming and nonstreaming handlers,
+TCP/Unix proxies and FPM, known/unknown lengths, pre-continue rejection, per-site
+spool reservations, cleanup and cap changes while an old request remains active.
+Both sites' behavior and backend request counts are asserted; existing tests
+remain intact. Global ceilings and aggregate quotas remain mandatory.
+
+Full validation exposed a real cancellation defect: dropping an unknown-length
+upload producer could be mistaken for a valid terminal frame, occasionally
+delivering an empty/truncated request successfully upstream. A deterministic
+regression failed before the fix. Producers now explicitly confirm validated
+body/trailer completion; premature closure becomes an error. Both the regression
+and the original strict backend-count test pass. This was an original-feature
+integrity fix, not compatibility expansion.
+
+The combined clean candidate passes **212 Rust tests**, all eleven external-
+runtime fixtures enabled and zero ignored, and **41 Python tests**, plus unsafe
+negative controls, strict Clippy, optimized build, formatting and dependency
+checks. The new multi-workload UAT template passes schema validation; its actual
+staging resources still require full preflight. See [MVP_UAT.md](MVP_UAT.md).
+
+No functional blocker remains established by this audit and its closure checks.
+That is not a guarantee that UAT will find none. A newly reproduced
 failure of an original required feature becomes a blocker with its failing case.
 The observed Next.js invalid-range 500 originates upstream and is preserved by
 both frontends; it is not evidence of a missing Zubio range implementation.
 
 ## 2. Acceptance and release qualification
 
-- Produce a clean, pinned UAT candidate after B1/B2, keeping the frozen MIME
-  prototype outside it. Run the existing required checks and new focused tests;
-  retain exact source/binary/configuration identities and limitations.
-- Prepare reviewed native UAT profiles for static serving, Next.js/CoreX,
-  PHP-FPM and whole-site Nextcloud fallback. Use controlled/disposable data for
+- The clean B1/B2 candidate, workload template and [UAT checklist](MVP_UAT.md)
+  are delivered separately from the frozen MIME prototype. Retain exact
+  source/binary/configuration identities and limitations for each UAT run.
+- Replace the template's illustrative values with reviewed staging profiles for
+  static serving, Next.js/CoreX, PHP-FPM and whole-site Nextcloud fallback.
+  Use controlled/disposable data for
   mutations. Handwritten native configuration is valid; it does not declare an
   unsupported source rule translated or authorize dropping security policy.
 - Finish actual application tests: Next.js navigation/hydration/incremental
@@ -124,7 +146,7 @@ adding speculative server features or expanding the importer.
   administration/plugin frameworks remain outside the agreed initial scope.
 
 Unsupported rules remain **unsupported/blocking** in reports. Keep all existing
-security invariants and tests. The current 218 selected Next.js findings are
+security invariants and tests. Checkpoint 42's 218 selected Next.js findings are
 compatibility outcomes, not 218 tasks that must be implemented to finish the
 MVP. For a real site, explicitly review native policy or keep the complete site
 on Apache fallback; never delete captured rules or mark an unresolved import
@@ -132,8 +154,8 @@ compatible to obtain a green result.
 
 ## Minimum delivery path
 
-Freeze compatibility expansion → close B1 and B2 → validate/package a clean
-candidate → deliver the four workload UAT profiles and acceptance checklist.
-That is the minimum route to a **feature-complete MVP for user acceptance
-testing**. Passing the category-2 workload/release gates is a later, separate
-claim. The full project goal remains open.
+Compatibility expansion remains frozen. B1/B2, regression closure and candidate
+validation complete the functional work identified here. The workload template
+and acceptance checklist define the handoff for **feature-complete MVP UAT**.
+Passing category-2 workload/release gates is a separate claim. The full project
+goal remains open.

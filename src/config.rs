@@ -181,6 +181,8 @@ pub struct Site {
     pub names: Vec<String>,
     pub public_origin: String,
     #[serde(default)]
+    pub limits: SiteLimits,
+    #[serde(default)]
     pub merge_slashes: bool,
     pub tls: Option<Tls>,
     #[serde(default)]
@@ -190,6 +192,12 @@ pub struct Site {
     #[serde(default)]
     pub response_headers: Vec<ResponseHeader>,
     pub routes: Vec<Spanned<Route>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct SiteLimits {
+    pub body_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -883,6 +891,17 @@ impl ValidatedConfig {
         let mut host_owners = BTreeSet::new();
         for entry in &d.sites {
             let site = entry.get_ref();
+            if site
+                .limits
+                .body_bytes
+                .is_some_and(|bytes| bytes == 0 || bytes > l.body_bytes)
+            {
+                add(
+                    "E_SITE_BODY_LIMIT",
+                    "site body_bytes must be positive and no greater than the global body_bytes ceiling",
+                    entry.span(),
+                );
+            }
             if !response_headers_valid(site.response_headers.iter(), &d.limits) {
                 add(
                     "E_RESPONSE_HEADERS",

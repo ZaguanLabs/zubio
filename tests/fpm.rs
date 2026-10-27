@@ -269,7 +269,7 @@ impl Server {
                         "-subj",
                         "/CN=php.test",
                         "-addext",
-                        "subjectAltName=DNS:php.test",
+                        "subjectAltName=DNS:php.test,DNS:large.php.test",
                         "-addext",
                         "basicConstraints=critical,CA:FALSE",
                         "-keyout"
@@ -411,6 +411,183 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn site_caps_bound_fpm_uploads_and_spool_reservations_across_protocols() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for unix in [false, true] {
+        for tls in [false, true] {
+            for buffered in [false, true] {
+                let scratch = common::Scratch::new()?;
+                let backend = Backend::start(unix, &scratch, Mode::Echo)?;
+                let server = Server::start(
+                    &scratch,
+                    &backend,
+                    "body_bytes=16",
+                    &format!("request_buffering={buffered}"),
+                    tls,
+                )?;
+                let text = std::fs::read_to_string(&server.config)?;
+                let (prefix, site) = text.split_once("[[sites]]\n").ok_or("site missing")?;
+                let large = site.replace("php.test", "large.php.test");
+                std::fs::write(
+                    &server.config,
+                    format!(
+                        "{prefix}[[sites]]\nlimits={{body_bytes=4}}\n{site}\n[[sites]]\nlimits={{body_bytes=12}}\n{large}"
+                    ),
+                )?;
+                assert_eq!(
+                    zubio::server::control(&server.config, true)?["reloaded"],
+                    true
+                );
+                for (host, payload, known, expected) in [
+                    ("php.test", "abcdefgh", true, 413),
+                    ("large.php.test", "abcdefghijklm", true, 413),
+                    ("php.test", "abcd", true, 200),
+                    ("large.php.test", "abcdefgh", true, 200),
+                    ("php.test", "abcdefgh", false, 413),
+                    ("large.php.test", "abcdefgh", false, 200),
+                ] {
+                    if tls {
+                        let mut roots = rustls::RootCertStore::empty();
+                        roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+                            scratch.path().join("tls.pem"),
+                        )?)?)?;
+                        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                            rustls::crypto::ring::default_provider(),
+                        ))
+                        .with_safe_default_protocol_versions()?
+                        .with_root_certificates(roots)
+                        .with_no_client_auth();
+                        config.alpn_protocols = vec![b"h2".to_vec()];
+                        let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+                            .connect(
+                                ServerName::try_from(host)?,
+                                tokio::net::TcpStream::connect(server.address).await?,
+                            )
+                            .await?;
+                        let (mut client, connection) = h2::client::handshake(socket).await?;
+                        let task = tokio::spawn(connection);
+                        let mut request = http::Request::builder()
+                            .method("POST")
+                            .uri(format!("https://{host}/index.php"));
+                        if known {
+                            request = request.header("content-length", payload.len().to_string());
+                        }
+                        let (response, mut upload) =
+                            client.send_request(request.body(())?, false)?;
+                        upload
+                            .send_data(bytes::Bytes::copy_from_slice(payload.as_bytes()), true)?;
+                        let response =
+                            tokio::time::timeout(Duration::from_secs(3), response).await??;
+                        assert_eq!(response.status(), expected);
+                        let mut body = response.into_body();
+                        let mut output = Vec::new();
+                        while let Some(data) = body.data().await {
+                            let data = data?;
+                            output.extend_from_slice(&data);
+                            body.flow_control().release_capacity(data.len())?;
+                        }
+                        if expected == 200 {
+                            assert_eq!(output, payload.as_bytes());
+                        }
+                        task.abort();
+                    } else {
+                        let framing = if known {
+                            format!("Content-Length: {}\r\n", payload.len())
+                        } else {
+                            "Transfer-Encoding: chunked\r\n".to_owned()
+                        };
+                        let expect = if known && expected == 413 {
+                            "Expect: 100-continue\r\n"
+                        } else {
+                            ""
+                        };
+                        let body = if !expect.is_empty() {
+                            String::new()
+                        } else if known {
+                            payload.to_owned()
+                        } else {
+                            format!("{:x}\r\n{payload}\r\n0\r\n\r\n", payload.len())
+                        };
+                        let response=server.raw(format!("POST /index.php HTTP/1.1\r\nHost: {host}\r\n{framing}{expect}Connection: close\r\n\r\n{body}").as_bytes()).await?;
+                        assert!(
+                            response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                            "{response}"
+                        );
+                        if !expect.is_empty() {
+                            assert!(!response.contains("100 Continue"));
+                        }
+                        if expected == 200 {
+                            assert!(
+                                response
+                                    .split_once("\r\n\r\n")
+                                    .ok_or("body missing")?
+                                    .1
+                                    .contains(payload)
+                            );
+                        }
+                    }
+                    server.released().await?;
+                    assert_eq!(
+                        zubio::server::control(&server.config, false)?["spool_reserved_bytes"],
+                        0
+                    );
+                }
+                assert_eq!(backend.accepted.load(Ordering::Relaxed), 3);
+                {
+                    let records = backend.records.lock().unwrap_or_else(|p| p.into_inner());
+                    assert_eq!(
+                        records.iter().map(|r| r.body.len()).collect::<Vec<_>>(),
+                        [4, 8, 8]
+                    );
+                }
+                if !tls {
+                    for (host, payload, cap) in
+                        [("php.test", "abcd", 4), ("large.php.test", "abcdefgh", 12)]
+                    {
+                        let mut socket = tokio::net::TcpStream::connect(server.address).await?;
+                        socket.write_all(format!("POST /index.php HTTP/1.1\r\nHost: {host}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n").as_bytes()).await?;
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        loop {
+                            let state = zubio::server::control(&server.config, false)?;
+                            if state["spool_uploads_active"] == 1
+                                && state["spool_reserved_bytes"] == cap
+                            {
+                                break;
+                            }
+                            assert!(
+                                Instant::now() < deadline,
+                                "site spool reservation did not match its cap"
+                            );
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        socket
+                            .write_all(
+                                format!(
+                                    "{:x}\r\n{}\r\n0\r\n\r\n",
+                                    payload.len() - 1,
+                                    &payload[1..]
+                                )
+                                .as_bytes(),
+                            )
+                            .await?;
+                        let mut response = String::new();
+                        tokio::time::timeout(
+                            Duration::from_secs(3),
+                            socket.read_to_string(&mut response),
+                        )
+                        .await??;
+                        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+                        server.released().await?;
+                    }
+                    assert_eq!(backend.accepted.load(Ordering::Relaxed), 5);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

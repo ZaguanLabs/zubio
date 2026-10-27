@@ -439,6 +439,7 @@ struct SocketIdentity {
 
 struct RequestContext {
     endpoints: SocketIdentity,
+    body_limit: u64,
     response_headers_applied: bool,
     generation: Arc<Generation>,
     site: usize,
@@ -514,6 +515,7 @@ impl RequestContext {
             .sites()
             .nth(site_index)
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let body_limit = site.limits.body_bytes.unwrap_or(limits.body_bytes);
         if !site.access.permits(peer) {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -587,7 +589,7 @@ impl RequestContext {
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
                 .ok_or(StatusCode::BAD_REQUEST)?;
-            if length > limits.body_bytes {
+            if length > body_limit {
                 return Err(StatusCode::PAYLOAD_TOO_LARGE);
             }
         }
@@ -629,6 +631,7 @@ impl RequestContext {
         };
         let mut context = Self {
             endpoints,
+            body_limit,
             response_headers_applied: false,
             validated_authority,
             generation,

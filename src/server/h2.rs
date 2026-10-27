@@ -106,6 +106,7 @@ async fn stream(
             .or_else(|| body.is_end_stream().then_some(0));
         let (sender, upload) = super::proxy::Upload::channel(length);
         let committed = context.lease.committed.clone();
+        let body_limit = context.body_limit;
         let outcome = {
             let output = async {
                 let representation = context
@@ -114,7 +115,7 @@ async fn stream(
                     .unwrap_or_else(empty);
                 send_response(&mut context, &mut response, &state, representation).await
             };
-            let input = read_payload(&mut body, &state, Some(sender));
+            let input = read_payload(&mut body, &state, body_limit, Some(sender));
             tokio::pin!(output);
             tokio::pin!(input);
             tokio::select! {
@@ -135,7 +136,7 @@ async fn stream(
             }
         }
     } else {
-        let representation = match read_payload(&mut body, &state, None).await {
+        let representation = match read_payload(&mut body, &state, context.body_limit, None).await {
             Ok(_) => context.representation(None).await.unwrap_or_else(empty),
             Err(status) => empty(status),
         };
@@ -148,7 +149,8 @@ async fn stream(
 async fn read_payload(
     body: &mut ::h2::RecvStream,
     state: &State,
-    sender: Option<tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>>,
+    body_limit: u64,
+    sender: Option<super::proxy::UploadSender>,
 ) -> Result<bool, StatusCode> {
     let mut total = 0u64;
     let mut progress = tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
@@ -161,7 +163,7 @@ async fn read_payload(
                 total = total
                     .checked_add(data.len() as u64)
                     .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
-                if total > state.limits.body_bytes {
+                if total > body_limit {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 let count = data.len();
@@ -188,7 +190,12 @@ async fn read_payload(
         Ok(Ok(Some(trailers))) if trailers.len() > state.limits.header_count as usize => {
             Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
         }
-        Ok(Ok(_)) => Ok(true),
+        Ok(Ok(_)) => {
+            if let Some(sender) = &sender {
+                sender.finish();
+            }
+            Ok(true)
+        }
         _ => Err(StatusCode::BAD_REQUEST),
     }
 }

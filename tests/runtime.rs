@@ -347,6 +347,90 @@ fn reset_connections_do_not_stop_listeners_or_prevent_later_requests() -> Result
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn site_body_caps_cover_nonstreaming_handlers_in_both_frontend_protocols() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for tls in [false, true] {
+        let server = Server::new(tls, "body_bytes=16")?;
+        let text = server
+            .text
+            .replace("well_known =", "limits={body_bytes=4}\nwell_known =")
+            .replace(
+                &format!(
+                    "public_origin = \"{}://two.test\"",
+                    if tls { "https" } else { "http" }
+                ),
+                &format!(
+                    "public_origin = \"{}://two.test\"\nlimits={{body_bytes=12}}",
+                    if tls { "https" } else { "http" }
+                ),
+            );
+        fs::write(&server.config, text)?;
+        assert!(server.reload()?);
+        for known in [false, true] {
+            for (host, payload, expected) in [
+                ("one.test", "abcdefgh", 413),
+                ("alias.test", "abcdefgh", 413),
+                ("two.test", "abcdefgh", 308),
+                ("one.test", "abcd", 200),
+                ("two.test", "abcdefghijklm", 413),
+            ] {
+                if tls {
+                    let mut roots = rustls::RootCertStore::empty();
+                    roots.add(CertificateDer::from_pem_slice(&fs::read(
+                        server.scratch.path().join("tls.pem"),
+                    )?)?)?;
+                    let mut config = rustls::ClientConfig::builder_with_provider(
+                        std::sync::Arc::new(rustls::crypto::ring::default_provider()),
+                    )
+                    .with_safe_default_protocol_versions()?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+                    config.alpn_protocols = vec![b"h2".to_vec()];
+                    let socket = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+                        .connect(
+                            ServerName::try_from(host)?,
+                            tokio::net::TcpStream::connect(server.address).await?,
+                        )
+                        .await?;
+                    let (mut client, connection) = h2::client::handshake(socket).await?;
+                    let task = tokio::spawn(connection);
+                    let mut request = http::Request::builder()
+                        .method("GET")
+                        .uri(format!("https://{host}/data.txt"));
+                    if known {
+                        request = request.header("content-length", payload.len().to_string());
+                    }
+                    let (response, mut upload) = client.send_request(request.body(())?, false)?;
+                    upload.send_data(bytes::Bytes::copy_from_slice(payload.as_bytes()), true)?;
+                    let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+                    assert_eq!(response.status(), expected);
+                    let mut body = response.into_body();
+                    while let Some(data) = body.data().await {
+                        let data = data?;
+                        body.flow_control().release_capacity(data.len())?;
+                    }
+                    task.abort();
+                } else {
+                    let framing = if known {
+                        format!("Content-Length: {}\r\n", payload.len())
+                    } else {
+                        "Transfer-Encoding: chunked\r\n".to_owned()
+                    };
+                    let body = if known {
+                        payload.to_owned()
+                    } else {
+                        format!("{:x}\r\n{payload}\r\n0\r\n\r\n", payload.len())
+                    };
+                    let response=server.raw(format!("GET /data.txt HTTP/1.1\r\nHost: {host}\r\n{framing}Connection: close\r\n\r\n{body}").as_bytes())?;
+                    status(&response, expected);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn descriptor_exhaustion_recovers_without_listener_exit_or_control_spin() -> Result {
     use rustix::process::{Pid, Resource, Rlimit, getrlimit, prlimit};

@@ -1,0 +1,132 @@
+# UAT template only. All names, paths, endpoints and caps are illustrative.
+# Replace them with reviewed staging values; do not install this in production.
+# `check --schema-only` validates the template without opening deployment files.
+schema_version = 1
+
+[runtime]
+directory = "/run/zubio-uat"
+
+[logging]
+access = true
+
+[limits]
+# Example upload ceiling, not a measured or accepted workload budget.
+body_bytes = 67108864
+
+[[listeners]]
+name = "uat-https"
+address = "127.0.0.1:8443"
+https = true
+
+[[upstreams]]
+name = "nextjs-uat"
+protocol = "http"
+authority = "nextjs.uat.test"
+[upstreams.endpoint]
+transport = "tcp"
+address = "127.0.0.1:13000"
+
+[[upstreams]]
+name = "corex-uat"
+protocol = "http"
+authority = "corex.uat.test"
+[upstreams.endpoint]
+transport = "unix"
+path = "/run/corex-uat/corex.sock"
+
+[[upstreams]]
+name = "php-uat"
+protocol = "fastcgi"
+[upstreams.endpoint]
+transport = "unix"
+path = "/run/php-fpm-uat/php.sock"
+[upstreams.pool]
+reuse = false
+idle_connections = 0
+
+[[upstreams]]
+name = "apache-nextcloud-uat"
+protocol = "http"
+authority = "nextcloud.uat.test"
+[upstreams.endpoint]
+transport = "tcp"
+address = "127.0.0.1:28080"
+[upstreams.pool]
+reuse = false
+idle_connections = 0
+
+# Native static workload.
+[[sites]]
+names = ["static.uat.test"]
+public_origin = "https://static.uat.test"
+limits = { body_bytes = 1024 }
+[sites.tls]
+certificate = "/etc/zubio/uat/static.crt"
+key = "/etc/zubio/uat/static.key"
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "static"
+root = "/srv/zubio-uat/static"
+utf8_text = true
+
+# HTTP application workload: Next.js over TCP and CoreX over Unix.
+[[sites]]
+names = ["nextjs.uat.test"]
+public_origin = "https://nextjs.uat.test"
+limits = { body_bytes = 1048576 }
+[sites.tls]
+certificate = "/etc/zubio/uat/nextjs.crt"
+key = "/etc/zubio/uat/nextjs.key"
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "nextjs-uat"
+websocket = false
+
+[[sites]]
+names = ["corex.uat.test"]
+public_origin = "https://corex.uat.test"
+limits = { body_bytes = 4194304 }
+[sites.tls]
+certificate = "/etc/zubio/uat/corex.crt"
+key = "/etc/zubio/uat/corex.key"
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "proxy"
+upstream = "corex-uat"
+websocket = false
+
+# PHP workload: only the approved entry point executes.
+[[sites]]
+names = ["php.uat.test"]
+public_origin = "https://php.uat.test"
+limits = { body_bytes = 16777216 }
+[sites.tls]
+certificate = "/etc/zubio/uat/php.crt"
+key = "/etc/zubio/uat/php.key"
+[[sites.routes]]
+exact = "/index.php"
+[sites.routes.handler]
+kind = "fastcgi"
+upstream = "php-uat"
+script = "/srv/zubio-uat/php/index.php"
+script_name = "/index.php"
+document_root = "/srv/zubio-uat/php"
+
+# Nextcloud workload: Apache retains the complete application policy.
+[[sites]]
+names = ["nextcloud.uat.test"]
+public_origin = "https://nextcloud.uat.test"
+limits = { body_bytes = 67108864 }
+[sites.tls]
+certificate = "/etc/zubio/uat/nextcloud.crt"
+key = "/etc/zubio/uat/nextcloud.key"
+[[sites.routes]]
+prefix = "/"
+[sites.routes.handler]
+kind = "apache_fallback"
+upstream = "apache-nextcloud-uat"
+websocket = false

@@ -52,7 +52,7 @@ pub(super) async fn disk<T: Send + 'static>(
 impl Spool {
     pub async fn collect(context: &RequestContext, mut upload: Upload) -> Result<Self, StatusCode> {
         let state = &context.lease.state;
-        let maximum = u64::from(state.limits.spool_file_bytes).min(state.limits.body_bytes);
+        let maximum = u64::from(state.limits.spool_file_bytes).min(context.body_limit);
         let disk_permit = state
             .spool_bytes
             .clone()

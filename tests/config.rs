@@ -8,6 +8,56 @@ use zubio::config;
 const EXAMPLE: &str = include_str!("../config/zubio.example.toml");
 
 #[test]
+fn site_body_caps_inherit_or_reduce_the_global_ceiling() -> Result<(), Box<dyn std::error::Error>> {
+    let baseline = config::parse(Path::new("default.toml"), EXAMPLE)
+        .map_err(|errors| format!("{errors:?}"))?;
+    assert!(
+        baseline
+            .sites()
+            .all(|site| site.limits.body_bytes.is_none())
+    );
+    for cap in [1, baseline.limits().body_bytes] {
+        let text = EXAMPLE.replacen(
+            "[[sites]]",
+            &format!("[[sites]]\nlimits={{body_bytes={cap}}}"),
+            1,
+        );
+        let config = config::parse(Path::new("site-limit.toml"), &text)
+            .map_err(|errors| format!("{errors:?}"))?;
+        assert_eq!(
+            config
+                .sites()
+                .next()
+                .ok_or("site missing")?
+                .limits
+                .body_bytes,
+            Some(cap)
+        );
+    }
+    for cap in [0, baseline.limits().body_bytes + 1, u64::MAX] {
+        rejected(
+            &EXAMPLE.replacen(
+                "[[sites]]",
+                &format!("[[sites]]\nlimits={{body_bytes={cap}}}"),
+                1,
+            ),
+            "E_SITE_BODY_LIMIT",
+        );
+    }
+    for policy in [
+        "body_bytes='1024'",
+        "body_bytes=-1",
+        "body_bytes=1,connections=1",
+    ] {
+        rejected(
+            &EXAMPLE.replacen("[[sites]]", &format!("[[sites]]\nlimits={{{policy}}}"), 1),
+            "E_TOML",
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn access_logging_defaults_on_and_accepts_only_a_known_boolean_policy()
 -> Result<(), Box<dyn std::error::Error>> {
     let config = config::parse(Path::new("default.toml"), EXAMPLE)

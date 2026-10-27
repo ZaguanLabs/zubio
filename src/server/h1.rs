@@ -226,7 +226,15 @@ where
             continue;
         }
         if message_type == MessageType::Payload
-            && let Err(status) = read_payload(&mut reader, &codec, &mut input, &state, None).await
+            && let Err(status) = read_payload(
+                &mut reader,
+                &codec,
+                &mut input,
+                &state,
+                context.body_limit,
+                None,
+            )
+            .await
         {
             context.lease.status = status.as_u16();
             send(
@@ -396,6 +404,7 @@ async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     let (sender, upload) = super::proxy::Upload::channel(length);
     let body_done = Arc::new(AtomicBool::new(false));
     let committed = context.lease.committed.clone();
+    let body_limit = context.body_limit;
     let outcome = {
         let output = async {
             let representation = context
@@ -410,8 +419,9 @@ async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         };
         let input = async {
             let result = if behavior.has_body {
-                read_payload(reader, codec, input, state, Some(sender)).await
+                read_payload(reader, codec, input, state, body_limit, Some(sender)).await
             } else {
+                sender.finish();
                 drop(sender);
                 Ok(true)
             };
@@ -460,7 +470,8 @@ async fn read_payload<T: AsyncRead + Unpin>(
     codec: &Codec,
     input: &mut BytesMut,
     state: &State,
-    sender: Option<tokio::sync::mpsc::Sender<Result<bytes::Bytes, io::Error>>>,
+    body_limit: u64,
+    sender: Option<super::proxy::UploadSender>,
 ) -> Result<bool, StatusCode> {
     let mut total = 0u64;
     let mut progress = tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
@@ -474,7 +485,7 @@ async fn read_payload<T: AsyncRead + Unpin>(
                 total = total
                     .checked_add(chunk.len() as u64)
                     .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
-                if total > state.limits.body_bytes {
+                if total > body_limit {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 if !chunk.is_empty() {
@@ -490,7 +501,12 @@ async fn read_payload<T: AsyncRead + Unpin>(
                     }
                 }
             }
-            Some(Message::Chunk(None)) => return Ok(true),
+            Some(Message::Chunk(None)) => {
+                if let Some(sender) = &sender {
+                    sender.finish();
+                }
+                return Ok(true);
+            }
             Some(Message::Item(_)) => return Err(StatusCode::BAD_REQUEST),
             None => {
                 if input.len() >= state.limits.stream_buffer_bytes as usize {

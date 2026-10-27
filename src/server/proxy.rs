@@ -37,6 +37,7 @@ pub(super) async fn respond(
 pub(super) async fn upgrade(context: &RequestContext) -> Result<Representation, http::StatusCode> {
     let negotiation = websocket::Negotiation::request(context)?;
     let (sender, upload) = Upload::channel(Some(0));
+    sender.finish();
     drop(sender);
     respond_with(context, upload, Some(&negotiation)).await
 }
@@ -303,22 +304,46 @@ pub(super) struct Upload {
 
 pub(super) struct UploadState {
     complete: AtomicBool,
+    framed: AtomicBool,
     ended: CancellationToken,
 }
 
+pub(super) struct UploadSender {
+    inner: mpsc::Sender<Result<Bytes, io::Error>>,
+    state: Arc<UploadState>,
+}
+
+impl UploadSender {
+    pub(super) async fn send(
+        &self,
+        data: Result<Bytes, io::Error>,
+    ) -> Result<(), mpsc::error::SendError<Result<Bytes, io::Error>>> {
+        self.inner.send(data).await
+    }
+
+    /// Called only after the frontend validates the complete body/trailers.
+    pub(super) fn finish(&self) {
+        self.state.framed.store(true, Ordering::Release);
+    }
+}
+
 impl Upload {
-    pub(super) fn channel(length: Option<u64>) -> (mpsc::Sender<Result<Bytes, io::Error>>, Self) {
+    pub(super) fn channel(length: Option<u64>) -> (UploadSender, Self) {
         let (sender, receiver) = mpsc::channel(1);
         let complete = length == Some(0);
         let state = Arc::new(UploadState {
             complete: AtomicBool::new(complete),
+            framed: AtomicBool::new(false),
             ended: CancellationToken::new(),
         });
         if complete {
             state.ended.cancel();
         }
         (
-            sender,
+            UploadSender {
+                inner: sender,
+                state: state.clone(),
+            },
             Self {
                 receiver,
                 remaining: length,
@@ -359,6 +384,10 @@ impl Body for Upload {
             None if self.remaining.is_some_and(|remaining| remaining > 0) => Some(Err(
                 io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete upload"),
             )),
+            None if !self.state.framed.load(Ordering::Acquire) => Some(Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "upload ended without validated frontend framing",
+            ))),
             None => {
                 self.state.complete.store(true, Ordering::Release);
                 self.state.ended.cancel();
@@ -380,5 +409,62 @@ impl Body for Upload {
 impl Drop for Upload {
     fn drop(&mut self) {
         self.state.ended.cancel();
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::{Bytes, Upload};
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn unknown_upload_cancellation_is_an_error_after_delivered_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (sender, mut upload) = Upload::channel(None);
+        sender.send(Ok(Bytes::from_static(b"partial"))).await?;
+        drop(sender);
+        assert_eq!(
+            upload
+                .frame()
+                .await
+                .ok_or("data missing")??
+                .into_data()
+                .map_err(|_| "data frame required")?,
+            Bytes::from_static(b"partial")
+        );
+        match upload.frame().await {
+            Some(Err(error)) => assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof),
+            _ => return Err("cancelled unknown upload became a successful end of body".into()),
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unknown_upload_requires_a_validated_end_for_empty_and_nonempty_bodies()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for data in [Bytes::new(), Bytes::from_static(b"complete")] {
+            let (sender, mut upload) = Upload::channel(None);
+            if !data.is_empty() {
+                sender.send(Ok(data.clone())).await?;
+            }
+            sender.finish();
+            drop(sender);
+            if !data.is_empty() {
+                assert_eq!(
+                    upload
+                        .frame()
+                        .await
+                        .ok_or("data missing")??
+                        .into_data()
+                        .map_err(|_| "data frame required")?,
+                    data
+                );
+            }
+            assert!(upload.frame().await.is_none());
+        }
+        let (sender, mut upload) = Upload::channel(None);
+        drop(sender);
+        assert!(matches!(upload.frame().await, Some(Err(_))));
+        Ok(())
     }
 }

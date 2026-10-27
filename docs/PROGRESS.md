@@ -2248,3 +2248,58 @@ binary SHA-256:
 No production query/change or additional importer semantics. Update the audit,
 plan, README and configuration guide. **B2, per-site request-body caps, remains
 the sole evidenced functional gap before the clean UAT candidate.**
+
+## MVP B2 — per-site upload caps and the UAT candidate
+
+Close the remaining audited functional gap with optional native
+`limits = { body_bytes = N }` on each site. Omission inherits the global ceiling;
+zero, above-global and unknown/ill-typed site policy fails validation. Capture
+the selected cap in the request generation, use it for declared-length admission
+before 100-continue/backend contact, count streamed H1/H2 bodies and cap FPM
+spool reservations by the smaller of the site cap and spool-file ceiling.
+Global aggregate quotas, framing, backpressure, timeouts and no-replay rules
+remain. Site-cap reloads affect new requests while admitted requests retain
+their previous cap; global limit changes still require restart. This adds no
+generalized per-site override system or importer compatibility rule.
+
+Tests assert different caps in one process, aliases, exact/oversized lengths,
+unknown-length chunks/data, pre-continue rejection, streaming/nonstreaming
+handlers, H1/H2, TCP/Unix HTTP and FPM, buffered/streamed known uploads, private
+spool reservations/cleanup and an old active upload across a cap reload.
+
+The first full run catches a real upstream-integrity defect: an aborted unknown-
+length upload can close its data channel as if a valid terminal frame had been
+received. A backend-count assertion observes five requests instead of four;
+keep that assertion unchanged. An isolated regression also fails deterministically
+before the fix. Give the upload producer an explicit validated-end signal after
+body/trailer checks; premature channel closure becomes UnexpectedEof instead of
+successful completion. Valid empty/nonempty bodies still complete normally.
+This fixes a reproduced original-feature defect without buffering whole bodies
+or adding retries. Retain both the failed first run and successful final run.
+
+Final serial validation passes **212 Rust tests**, all **eleven external-runtime
+fixtures enabled and zero ignored**, **41 Python tests**, ten owned roots/unsafe
+compiler negative control, strict Clippy, optimized build, formatting and locked
+offline fetch. Audit checks 170 packages against 1,378 advisories at RustSec
+revision `3279c99911354c400e1d41e47c7d60e39258b147`, zero findings/warnings;
+cargo-deny passes with the six existing duplicate-version warnings. No existing
+test is removed or relaxed; dependencies/features and unsafe-code policy remain.
+
+The [multi-workload UAT template](../config/zubio-uat.example.toml) passes the
+new optimized binary's schema check. It supplies native static, Next.js/TCP,
+CoreX/Unix, approved PHP-FPM and whole-site Nextcloud/Apache profiles with explicit
+illustrative site caps. Actual paths/endpoints/certificates/trust and workload
+budgets require review/full preflight. The [UAT guide](MVP_UAT.md) gives setup,
+public Host/SNI handling and the four-workload/control checklist, separating
+feature completeness from actual acceptance and production qualification.
+No source rule is waived or declared compatible; full fidelity conversion stays
+post-MVP. No production query/change is introduced.
+
+Optimized UAT binary SHA-256:
+`054f436bbe832c832153e33672c00cc3fda1a36257fb4060852c53074e8e2adc`.
+Retain exact source/artifact/validation identities and a protected candidate
+bundle, excluding the unchanged frozen MIME prototype. The audit's functional
+gaps are closed: **feature-complete for user acceptance testing**. Actual workload,
+load/security/final-release/operations/rollback/cutover gates remain open. Further
+implementation requires a reproduced original-feature defect or explicit scope
+change, not a desire for broader Apache compatibility.

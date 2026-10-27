@@ -116,6 +116,16 @@ global limit errors can point to the document start.
 - `public_origin`: http(s) origin with a hostname owned by this site, optional
   valid nonzero port, no userinfo/query/path beyond `/`. HTTPS requires TLS
   material; every site requires it if any configured listener enables HTTPS.
+- Optional `limits = { body_bytes = N }` selects a positive per-site request-body
+  cap in bytes, no greater than global `[limits].body_bytes`. Omission inherits
+  that global ceiling; unknown site-limit fields are errors. The selected cap
+  applies to declared lengths before 100-continue/backend admission and to
+  counted H1/H2 uploads for every handler. FPM spool reservation is the smaller
+  of this cap and `spool_file_bytes`; global aggregate quotas still apply.
+  Site-cap changes reload atomically, while admitted requests retain their
+  generation's cap. Global limit changes continue to require restart. These
+  caps do not limit ordinary streamed response bodies or add general per-site
+  timeout/concurrency overrides.
 - `tls`: distinct absolute `certificate` and `key` paths. Preflight parses bounded
   PEM inputs using Rustls/ring and X.509 validity parsing, checks key/certificate agreement and site DNS
   coverage. Private-key files must have no world permissions or group-write

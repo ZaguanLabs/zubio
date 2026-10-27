@@ -1,0 +1,99 @@
+# MVP user acceptance testing
+
+The MVP scope is fixed by [the completion audit](MVP_COMPLETION_AUDIT.md).
+UAT checks the implemented server against reviewed workloads. It does not
+require broader Apache/nginx conversion, and it is not production cutover.
+
+## Candidate and preparation
+
+Use a clean committed main revision containing B1 access-log control, B2 site
+upload caps and the aborted-upload completion fix. The frozen MIME prototype is
+excluded. Retain the executable hash, exact configuration and test receipts.
+An ordinary optimized UAT build is not a claim of final release reproducibility.
+
+Validated UAT binary SHA-256:
+`054f436bbe832c832153e33672c00cc3fda1a36257fb4060852c53074e8e2adc`.
+The candidate's manifest pins its committed revision and file identities. Full
+validation passes 212 Rust tests (eleven external-runtime fixtures, zero ignored)
+and 41 Python tests, plus unsafe-code, Clippy, build and dependency checks.
+
+[zubio-uat.example.toml](../config/zubio-uat.example.toml) supplies four workload
+profiles in one loopback-only instance: native static files; Next.js/TCP and
+CoreX/Unix HTTP proxies; approved PHP-FPM; and whole-site Nextcloud/Apache
+fallback. Every name, endpoint, path and cap is a placeholder. Its larger shared
+upload ceiling with lower site caps demonstrates B2; these numbers are not
+accepted fidelity capacity budgets.
+
+Copy the template outside git into protected staging storage. Replace values
+using actual reviewed application/security requirements. Use owned non-root
+directories and disposable data; provision application services separately.
+CoreX/FPM own their sockets. Zubio does not create, unlink or change them.
+Provide matching valid certificates with approved private-key permissions and
+trust their public certificates only in the explicit test clients. Keep runtime,
+keys, static roots and application data separate. Do not change production DNS,
+listeners, permissions or services for this test.
+
+Run in order, using the candidate executable:
+
+```console
+zubio --version
+zubio check --config /protected/uat.toml --schema-only --json
+zubio check --config /protected/uat.toml --json
+zubio doctor --config /protected/uat.toml --json
+zubio run --config /protected/uat.toml
+```
+
+The unedited template can pass only schema validation. Missing resource/permission
+diagnostics from full preflight must be resolved, not bypassed. `doctor` checks
+local deployment prerequisites; it does not establish backend health. Keep
+configuration, credentials, response captures and reports protected.
+
+Preserve public Host/SNI independently of the staging connection port. For the
+template static site, a client command is:
+
+```console
+curl --noproxy '*' --http2 --cacert /protected/uat-public-ca.pem \
+  --connect-to static.uat.test:443:127.0.0.1:8443 \
+  https://static.uat.test/
+```
+
+Use the reviewed staging names/ports/trust inputs. Do not disable TLS verification
+or put real credentials in command arguments. Confirm the negotiated protocol;
+the client must actually support HTTP/2. Use dedicated protected application
+checkers for authenticated workflows and SSE.
+
+## Acceptance checklist
+
+| Workload/control | Required observation |
+|---|---|
+| Static | Correct page/assets and MIME/cache metadata; GET/HEAD, 304 and single ranges; no body for HEAD; unknown host/path and protected/symlink/source-file probes fail as documented. |
+| Next.js | Actual navigation/hydration, assets, redirects, cookies and applicable auth/forms/APIs behave correctly; incremental responses arrive before completion. Use disposable state for mutations. Enable WebSockets only for reviewed application routes; generic TCP/Unix upgrade coverage remains in the existing test suite. |
+| CoreX | Correct health/auth behavior, persistent TCP/Unix requests and actual incremental SSE with the selected model; missing/refused sockets and owned backend restart produce bounded failures/recovery without replay or socket changes by Zubio. Keep credentials in protected inputs. |
+| PHP-FPM | Approved entry points, forms, sessions/cookies, binary uploads and redirects work. Other scripts/source files stay inaccessible. Failed FPM/spool operations release resources and never serve script source. |
+| Nextcloud fallback | Validate the private Apache endpoint and trusted proxy/HTTPS policy. On disposable staging data exercise login/logout, discovery, DAV, ordinary and resumable uploads, protected paths and relevant sync clients. Apache retains complete application policy. |
+| Upload separation | In one instance, a payload within the larger site's cap but beyond the smaller site's cap succeeds only on the larger site. Repeat declared and streamed lengths on H1/H2 and applicable TCP/Unix/FPM paths. Oversized declared bodies get 413 before 100-continue/backend admission. Rejected/aborted streams must not become successful truncated/empty backend requests. |
+| Logging | Disable/re-enable access logging by reload; request events follow policy while counters and lifecycle/error diagnostics remain. No credentials, query values, headers or body contents appear. |
+| Lifecycle | Valid reload publishes a complete generation; invalid config/cert reload preserves the working one. In-flight requests retain their selected upload/logging policy. Shutdown/drain is bounded and no owned temporary files/processes remain. |
+| Importer subset | Supported Apache/nginx fixtures convert and pass check/comparison. Adding unknown security policy blocks output. Actual unsupported source rules remain blocking; a handwritten UAT config is not a translated source certificate. |
+
+Record **pass/fail/not applicable/not tested** for each applicable workflow,
+with exact candidate/configuration identities, corpus, observations and cleanup.
+Not tested is not a pass. Any reproduced failure of an original required feature
+returns to the MVP blocker list with a failing case.
+
+Use [the verifier](VERIFICATION.md) for finite deterministic comparisons;
+[CoreX qualification](COREX_QUALIFICATION.md),
+[Next.js read-only evidence](NEXTJS_READONLY.md) and
+[Nextcloud fallback fixtures](NEXTCLOUD_FALLBACK.md) supply prior evidence and
+dedicated test boundaries. Earlier application results keep their recorded
+binary identities; they do not automatically qualify this candidate.
+
+## Release remains separate
+
+After functional UAT, accept measured workload/resource budgets and complete
+mixed-load/security/fuzz/CI checks, final-artifact reproducibility, restricted
+service/certificate/recovery rehearsals and approved progressive cutover with
+rollback/observation windows. No performance superiority or production readiness
+is claimed by delivering this UAT candidate. Broader migration compatibility
+remains post-MVP unless a reproduced original-feature defect requires a specific
+fix. Existing security invariants and tests remain mandatory.
