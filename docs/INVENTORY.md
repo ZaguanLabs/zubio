@@ -65,7 +65,7 @@ Static qualification needs the effective global Apache TypesConfig
 asset in the protected logical snapshot namespace. The 67,454-byte asset is now
 captured read-only. Ordinary inspection keeps its IfModule unresolved. Explicit
 source-bound observed-module evidence now resolves that symbol condition and
-binds the asset into the evidence-aware fingerprint; source filename aliases,
+binds the asset into the evidence-aware fingerprint; unobserved source filename aliases,
 other unknown conditions and native module behavior remain blocking. See
 [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md). For qualified sources, inspection captures its data
 separately and binds its hash into source_sha256; missing assets do not fall back
@@ -94,6 +94,20 @@ locations/include chains: selected static scope 1198 becomes 1218, Nextcloud
 1745 becomes 1765. The rebound static proposal remains blocked with 229 findings.
 See [ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md) and the current
 hashes/private evidence index in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+
+Checkpoint 36's five directly observed filename aliases resolve 34 additional
+guard occurrences, for **45 known guards (43 true/two false)**. Evidence-aware
+inspection now traverses **all 138 captured config paths**, with exact manifest
+set equality, 2,346 rules/125 VirtualHost occurrences and one MIME asset. The
+125 site source locations/multiplicities still match the parsed dump. Default
+inspection and schema-1 facts retain their earlier counts/fingerprints.
+The final full-invocation module observation verifies 146 paths (138 configs,
+MIME, executable, five target DSOs and one prerequisite DSO). All isolated
+non-serving probe namespaces are removed. Current source location mapping is
+static 1218 → 1212, Nextcloud 1765 → 1767. The static proposal remains blocked by
+215 findings. Unobserved identities/absence, active application policy, accepted
+budgets and complete deployment qualification remain open; see
+[ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
 
 For each actual site record:
 

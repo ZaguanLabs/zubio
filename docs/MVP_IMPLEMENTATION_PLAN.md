@@ -396,6 +396,13 @@ wildcard sites remain blocked. Analysis has a fixed wildcard comparison budget.
 See [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md) for the exact boundary. This does
 not clear actual site, application, resource or release gates.
 
+Checkpoint 36 adds explicitly probed filename-alias identity and exact earliest
+LoadModule-path binding. Five actual aliases resolve 34 additional guards, and
+all 138 captured config paths are now traversed. The old deployment binding is
+rejected; the rebound static proposal remains blocked with 215 findings. Schema-1
+fingerprints stay unchanged. No module absence or application-policy waiver is
+introduced; see [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
+
 ### M6 — Qualify the release and perform progressive cutover
 
 **Depends on:** M0–M5 release gates and actual deployment authorization when implementation reaches this stage.

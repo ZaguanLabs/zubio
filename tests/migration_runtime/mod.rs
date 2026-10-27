@@ -301,7 +301,7 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
         "Listen {baseline}\n<VirtualHost {baseline}>\nServerName http://public.test:80\nServerAlias alias.test\nDocumentRoot {document:?}\nRemoteIPHeader X-Forwarded-For\nRemoteIPInternalProxy 127.0.0.1\nHeader always set X-Fixture-Policy retained\n<Directory {document:?}>\nAllowOverride None\nRequire all granted\n</Directory>\n<Files config.php>\nRequire all denied\n</Files>\n<Location /only-client>\nRequire ip 127.0.0.2\n</Location>\n<Location /denied-client>\nRequire ip 127.0.0.3\n</Location>\n<Location /authenticated>\nAuthType Basic\nAuthName fixture\nAuthBasicProvider file\nAuthUserFile {password_file:?}\nRequire valid-user\n</Location>\n</VirtualHost>\n"
     );
     let text = format!(
-        "LoadModule headers_module {:?}\n<IfModule headers_module>\n{text}</IfModule>\n<IfModule !headers_module>\n<VirtualHost {baseline}>\nServerName *.test\n</VirtualHost>\n</IfModule>\n",
+        "LoadModule headers_module {:?}\n<IfModule mod_headers.c>\n{text}</IfModule>\n<IfModule !mod_headers.c>\n<VirtualHost {baseline}>\nServerName *.test\n</VirtualHost>\n</IfModule>\n",
         modules.join("mod_headers.so")
     );
     let unresolved = inspect(&scratch, SourceKind::Apache, &text)?;
@@ -357,10 +357,39 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     };
+    let spec = scratch.write("alias-spec.json", &serde_json::to_string(&serde_json::json!({
+        "schema_version":1, "source_sha256":unresolved.source_sha256,
+        "httpd":httpd, "source_name":"mod_headers.c", "symbol":"headers_module",
+        "load_path":modules.join("mod_headers.so"), "module":modules.join("mod_headers.so"),
+        "base_modules":[{"symbol":"mpm_event_module", "module":modules.join("mod_mpm_event.so")}],
+    }))?)?;
+    let alias_output = scratch.path().join("alias-proof");
+    let probe = Command::new("python3")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts/probe_apache_module_alias.py"),
+        )
+        .arg("--spec")
+        .arg(spec)
+        .arg("--output")
+        .arg(&alias_output)
+        .output()?;
+    assert!(probe.status.success(), "owned alias probe failed");
+    let alias: serde_json::Value =
+        serde_json::from_slice(&fs::read(alias_output.join("receipt.json"))?)?;
+    assert_eq!(
+        alias["source_sha256"].as_str(),
+        Some(unresolved.source_sha256.as_str())
+    );
+    assert_eq!(
+        alias["alias_fact"]["server_sha256"].as_str(),
+        Some(hash(&fs::read(&httpd)?).as_str())
+    );
     let evidence = serde_json::to_vec(&serde_json::json!({
-        "schema_version":1,"source_sha256":unresolved.source_sha256,
+        "schema_version":2,"source_sha256":unresolved.source_sha256,
         "server_sha256":hash(&fs::read(&httpd)?),"observation_sha256":hash(&observation.stdout),
         "loaded_modules":["headers_module"],
+        "module_aliases":[alias["alias_fact"]],
     }))?;
     let source = zubio::discovery::inspect_with_modules(
         zubio::discovery::Options {

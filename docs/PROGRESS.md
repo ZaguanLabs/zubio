@@ -1737,3 +1737,69 @@ Filename guards, selected site/application policy, accepted production budgets
 and full release/recovery/cutover qualification remain open. No production HTTP
 request, persistent service/configuration/permission change or target listener
 is introduced; SSH work is read-only configuration capture/diagnostic queries.
+
+## Checkpoint 36 — observed module filename identity
+
+Implement strict schema-2 alias facts while preserving schema-1 source
+fingerprints. Each filename alias needs an observed positive symbol, exact
+first eligible literal global LoadModule path, matching server identity and
+DSO/probe digests. Reject ambiguous/version-confused/unbound input; keep aliases,
+symbols and load values out of report/Debug output. Reports expose only counts
+and ordinal proof links. Actual source order, unknown outer contexts and active
+application/security rules retain their separate gates. There is no absence
+inference or arbitrary conditional override.
+
+Build an original isolated identity probe. With reviewed components and no
+production config/keys/application data, test both filename and exported symbol
+before and after exactly one target LoadModule. Both must transition from
+absent to present. Quote literal config paths, run unprivileged in syntax-test
+mode without Listen, bound spec/components/output/time, verify component bytes,
+reap/refuse remaining owned process groups and remove runtime storage. Output
+is private/create-new. Zubio's inspector never invokes a server or loads a DSO.
+No reference implementation/comments/examples/tests are copied.
+
+Three new Rust tests cover alias source-order/path/case/schema/provenance,
+binding and redaction. Five new Python tests cover both-polarity identity
+controls, injection, changed component bytes, namespace cleanup, output/deadline/
+descendant cleanup and diagnostic redaction. Extend the existing real Apache
+fallback test with its own observed alias proof; the same ten file/auth/client-IP
+cases pass. Full validation passes **190 Rust tests with all nine external-runtime
+tests enabled and zero ignored**, ten owned roots/unsafe compiler negative
+control, strict Clippy, optimized build, formatting and **29 Python tests** with
+resource warnings treated as errors. Audit checks 170 pinned packages against
+1,378 advisories at RustSec revision
+`3279c99911354c400e1d41e47c7d60e39258b147`, with zero findings/warnings.
+Cargo-deny passes with the same six duplicate-version warnings. Dependencies/
+features and HTTP runtime code are unchanged; owned Rust continues to forbid
+unsafe code. Remote CI remains unverified.
+
+On fidelity, the final SSL proof and four additional direct probes all pass.
+Candidate names only propose a measurement; no naming convention establishes
+identity. All disposable target namespaces are removed. The final full-config
+94-module query verifies **146 paths** before/after: 138 configs, MIME asset,
+Apache executable, five probed DSOs and one prerequisite DSO. Source bytes,
+installed executable and module-list hashes stay unchanged. This does not prove
+the running master's cached DSO identity or native-code safety.
+
+Replay the actual snapshot with the final optimized binary. Schema 1 retains
+its prior fingerprint. Five alias facts resolve **34 additional conditions**:
+45 total, **43 true/two false**. Traverse the formerly untraversed guarded config;
+all **138 logical config paths exactly match the manifest**. Discovery has
+2,346 rules/125 VirtualHost occurrences, one MIME asset and no diagnostics.
+The 125 source site locations/multiplicities still match the parsed dump.
+Enclosing file hashes bind the false branches' bytes.
+
+Map occurrences by source span/include chain (static 1218 → 1212, Nextcloud
+1765 → 1767). Reject the old deployment fingerprint, then rebind explicitly.
+The static proposal falls from 229 to **215 findings**: two host-selection,
+176 unmapped-rule, 33 conditional, three variable and one site-name. Newly active
+children expose three extra policy findings; they are not silently approved.
+No runnable file is emitted. Exact identities, final/intermediate evidence and
+remaining work are in [SITE_CANDIDATES.md](SITE_CANDIDATES.md) and
+[ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
+
+This advances M0/M5 identity/order and complete captured-file traversal. Remaining
+identity/absence/conditional policy, selected site/application qualification,
+accepted resource budgets and full release/recovery/cutover gates remain open.
+No production HTTP request, persistent service/configuration/permission change
+or target serving listener is introduced.

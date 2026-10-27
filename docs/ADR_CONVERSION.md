@@ -45,8 +45,11 @@ are in [CONVERSION.md](CONVERSION.md#explicit-whole-site-apache-fallback).
 Qualified observed-symbol module guards now have an explicit source-bound
 evidence path, described in [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
 Discovery retains original parents; conversion uses a separate effective view.
-This does not qualify LoadModule defaults, filename aliases or arbitrary
+This does not qualify LoadModule defaults, unobserved filename aliases or arbitrary
 conditions, and active security/application policy keeps its own mapping gate.
+Explicit schema-2 filename identity additionally requires a differential probe
+and the first eligible exact literal LoadModule path; it is not derived from
+DSO naming conventions or parsed-config file coverage.
 
 Literal response-header table/inheritance semantics and real-source comparison
 are recorded in [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md).

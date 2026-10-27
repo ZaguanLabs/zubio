@@ -215,6 +215,10 @@ impl Report {
                 part(&(condition.rule as u64).to_be_bytes());
                 part(&(condition.loaded_by as u64).to_be_bytes());
                 part(&[u8::from(condition.result)]);
+                if let Some(alias) = condition.alias {
+                    part(b"zubio-observed-source-alias-v1");
+                    part(&(alias as u64).to_be_bytes());
+                }
             }
         }
         hash.finalize()
@@ -440,7 +444,7 @@ struct Discovery {
     files: BTreeMap<PathBuf, SourceFile>,
     pending_mime: Vec<(usize, String)>,
     module_facts: Option<modules::Facts>,
-    loaded_before: BTreeMap<String, usize>,
+    loaded_before: BTreeMap<String, (usize, String)>,
     transparent: BTreeSet<usize>,
     report: Report,
 }
@@ -669,13 +673,13 @@ impl Discovery {
                 && node.arguments.len() == 1
             {
                 let operand = &node.arguments[0];
-                let (negated, symbol) = operand
+                let (negated, identity) = operand
                     .strip_prefix('!')
                     .map_or((false, operand.as_str()), |s| (true, s));
                 self.module_facts
                     .as_ref()
-                    .filter(|facts| facts.loaded.contains(symbol))
-                    .and_then(|_| self.loaded_before.get(symbol).map(|load| (!negated, *load)))
+                    .and_then(|facts| facts.proof(identity, &self.loaded_before))
+                    .map(|(load, alias)| (!negated, load, alias))
             } else {
                 None
             };
@@ -686,7 +690,7 @@ impl Discovery {
                     "E_CONDITIONAL",
                     "effective conditional/macro context is unresolved; nested includes are not executed",
                 )
-            } else if let Some((result, _)) = module_proof {
+            } else if let Some((result, _, _)) = module_proof {
                 (
                     Disposition::Supported,
                     if result {
@@ -694,7 +698,7 @@ impl Discovery {
                     } else {
                         "S_MODULE_FALSE"
                     },
-                    "source-bound observed module symbol and an earlier unconditional LoadModule establish this condition; absent modules and source-name aliases are not inferred",
+                    "source-bound observed module identity and an earlier eligible LoadModule establish this condition; source-name aliases need bound identity facts and absence is not inferred",
                 )
             } else if variable {
                 (
@@ -763,12 +767,13 @@ impl Discovery {
                 arguments: node.arguments.clone(),
                 block: node.block,
             });
-            if let Some((result, loaded_by)) = module_proof {
+            if let Some((result, loaded_by, alias)) = module_proof {
                 if let Some(facts) = &mut self.module_facts {
                     facts.resolution.conditions.push(ModuleCondition {
                         rule: index + 1,
                         loaded_by,
                         result,
+                        alias,
                     });
                 }
                 if result {
@@ -789,7 +794,7 @@ impl Discovery {
             {
                 self.loaded_before
                     .entry(node.arguments[0].clone())
-                    .or_insert(index + 1);
+                    .or_insert((index + 1, node.arguments[1].clone()));
             }
             if self.kind == SourceKind::Apache && name == "typesconfig" && !conditional && !variable
             {
@@ -882,7 +887,7 @@ impl Discovery {
                     }
                 }
             }
-            if node.block && module_proof.is_none_or(|(result, _)| result) {
+            if node.block && module_proof.is_none_or(|(result, _, _)| result) {
                 let mut nested = context.to_vec();
                 nested.push(name);
                 self.walk(path, text, &node.children, &nested, chain, Some(index + 1));

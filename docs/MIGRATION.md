@@ -107,6 +107,8 @@ Optional `module_resolution` records source-bound evidence/server/observation
 hashes, observed count and condition/load occurrence links. Without explicit
 evidence it is absent and condition handling remains conservative. Original
 parents/include provenance remain even when compilation uses effective scope.
+Schema-2 alias evidence adds an observed alias count and one-based alias evidence
+indices, while keeping raw alias identities/load operands out of reports/Debug.
 
 Argument values remain private in-memory data for conversion. JSON
 and Debug reports omit them. Paths/directive names/hashes remain infrastructure
@@ -142,16 +144,21 @@ zubio migrate apache --inspect \
   --json --report /protected/new-module-aware-report.json
 ```
 
-Only an observed positive symbol with an earlier qualifying literal global
-LoadModule can resolve IfModule. Unknown/absent/static-only/late/local symbols,
-filename aliases and other conditions are not guessed. Negating a proved-present
-symbol can establish a false branch; enclosing file hashes bind skipped bytes.
+An observed positive symbol with an earlier qualifying literal global LoadModule
+can resolve IfModule. Schema 2 additionally accepts explicit filename-alias
+identity facts tied to that symbol and its first eligible literal load path;
+the bounded isolated probe and exact fields are in
+[ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md#explicit-filename-aliases-schema-2).
+Unknown/absent/static-only/late/local identities and unobserved aliases/other
+conditions are not guessed. Negating proved presence can establish a false
+branch; enclosing file hashes bind skipped bytes.
 Active declarations retain original source parents/include chains.
 
 Use the **new** fingerprint/current scope IDs for a deployment contract, and pass
 the same `--apache-modules` file to `--dry-run`. IDs can change when branches are
 omitted or includes expand. Old bindings are rejected. This Apache-only option
-accepts at most 64 KiB/256 symbols and uses two separately bounded passes.
+accepts at most 64 KiB/256 symbols (and up to 256 schema-2 alias records within
+that same byte budget) and uses two separately bounded passes.
 Native/fallback policy gates remain mandatory; there is no unresolved-rule override.
 
 ## Source syntax is version-sensitive

@@ -10,6 +10,175 @@ fn observed_modules(source: &discovery::Report, loaded: &[&str]) -> serde_json::
     }))
 }
 
+fn alias_evidence(
+    source: &discovery::Report,
+    load_path: &str,
+) -> serde_json::Result<serde_json::Value> {
+    let mut evidence: serde_json::Value =
+        serde_json::from_slice(&observed_modules(source, &["fixture_module"])?)?;
+    evidence["schema_version"] = 2.into();
+    evidence["module_aliases"] = serde_json::json!([{
+        "source_name":"mod_fixture.c", "symbol":"fixture_module", "load_path":load_path,
+        "module_sha256":"d".repeat(64), "observation_sha256":"e".repeat(64),
+        "server_sha256":"b".repeat(64),
+    }]);
+    Ok(evidence)
+}
+
+#[test]
+fn bound_source_aliases_preserve_order_provenance_and_active_policy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    s.write("input.conf", "<IfModule !mod_fixture.c>\nRequire before-still-unknown\n</IfModule>\nLoadModule fixture_module modules/not-executed.so\n<IfModule mod_fixture.c>\nInclude child.conf\n</IfModule>\n<IfModule !mod_fixture.c>\nInclude must-not-read.conf\n</IfModule>\n<IfModule MOD_FIXTURE.c>\nRequire case-still-unknown\n</IfModule>\n")?;
+    s.write("child.conf", "Require valid-user\n")?;
+    let opts = options(&s, "input.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts.clone())?;
+    let evidence = alias_evidence(&base, "modules/not-executed.so")?;
+    let resolved = discovery::inspect_with_modules(opts, &serde_json::to_vec(&evidence)?)?;
+    assert!(resolved.diagnostics.is_empty());
+    assert_eq!(resolved.files.len(), 2);
+    let proof = resolved.module_resolution.as_ref().ok_or("missing proof")?;
+    assert_eq!(proof.observed_alias_count, Some(1));
+    assert_eq!(
+        proof
+            .conditions
+            .iter()
+            .map(|c| (c.result, c.alias))
+            .collect::<Vec<_>>(),
+        [(true, Some(1)), (false, Some(1))]
+    );
+    assert!(proof.conditions.iter().all(|c| c.loaded_by < c.rule));
+    assert_eq!(
+        resolved
+            .rules
+            .iter()
+            .filter(|r| r.block && r.code == "E_CONDITIONAL")
+            .count(),
+        2
+    );
+    let auth = resolved
+        .rules
+        .iter()
+        .find(|r| r.directive == "Require" && !r.include_chain.is_empty())
+        .ok_or("missing auth")?;
+    assert_eq!(auth.parent, Some(proof.conditions[0].rule));
+    assert_eq!(auth.code, "R_BEHAVIOR");
+    let json = serde_json::to_string(&resolved)?;
+    for value in [
+        "mod_fixture.c",
+        "fixture_module",
+        "modules/not-executed.so",
+        "valid-user",
+    ] {
+        assert!(!json.contains(value) && !format!("{resolved:?}").contains(value));
+    }
+    let mut changed = evidence;
+    changed["module_aliases"][0]["module_sha256"] = "f".repeat(64).into();
+    assert_ne!(
+        resolved.source_sha256,
+        discovery::inspect_with_modules(
+            options(&s, "input.conf", SourceKind::Apache),
+            &serde_json::to_vec(&changed)?
+        )?
+        .source_sha256
+    );
+    Ok(())
+}
+
+#[test]
+fn source_aliases_need_the_earliest_eligible_literal_load_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    for text in [
+        "LoadModule fixture_module other.so\nLoadModule fixture_module expected.so\n<IfModule mod_fixture.c>\nInclude missing.conf\n</IfModule>\n",
+        "<Directory /private>\nLoadModule fixture_module expected.so\n</Directory>\n<IfModule mod_fixture.c>\nInclude missing.conf\n</IfModule>\n",
+        "<IfDefine UNKNOWN>\nLoadModule fixture_module expected.so\n</IfDefine>\n<IfModule mod_fixture.c>\nInclude missing.conf\n</IfModule>\n",
+        "<IfModule mod_fixture.c>\nInclude missing.conf\n</IfModule>\nLoadModule fixture_module expected.so\n",
+        "<IfModule mod_fixture.c>\nInclude missing.conf\n</IfModule>\n",
+    ] {
+        s.write("input.conf", text)?;
+        let opts = options(&s, "input.conf", SourceKind::Apache);
+        let base = discovery::inspect(opts.clone())?;
+        let evidence = alias_evidence(&base, "expected.so")?;
+        let resolved = discovery::inspect_with_modules(opts, &serde_json::to_vec(&evidence)?)?;
+        assert!(
+            resolved
+                .module_resolution
+                .as_ref()
+                .ok_or("missing resolution")?
+                .conditions
+                .is_empty()
+        );
+        assert!(
+            !resolved
+                .rules
+                .iter()
+                .any(|r| r.code.starts_with("E_INCLUDE_"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn source_alias_schema_rejects_unbound_ambiguous_and_version_confused_facts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    s.write("input.conf","LoadModule fixture_module expected.so\n<IfModule mod_fixture.c>\nRequire valid-user\n</IfModule>\n")?;
+    let opts = options(&s, "input.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts.clone())?;
+    let valid = alias_evidence(&base, "expected.so")?;
+    let mut bad = vec![];
+    for (field, value) in [
+        ("source_name", serde_json::json!("../mod_fixture.c")),
+        ("symbol", serde_json::json!("unobserved_module")),
+        ("server_sha256", serde_json::json!("a".repeat(64))),
+        ("module_sha256", serde_json::json!("bad")),
+        ("observation_sha256", serde_json::json!("bad")),
+        ("load_path", serde_json::json!("${UNKNOWN}")),
+        ("load_path", serde_json::json!("bad\npath")),
+        ("load_path", serde_json::json!("")),
+        ("load_path", serde_json::json!("x".repeat(4097))),
+        ("override_condition", serde_json::json!(true)),
+    ] {
+        let mut v = valid.clone();
+        v["module_aliases"][0][field] = value;
+        bad.push(v);
+    }
+    let mut v = valid.clone();
+    v["schema_version"] = 1.into();
+    bad.push(v);
+    for value in [serde_json::Value::Null, serde_json::json!([])] {
+        let mut v = valid.clone();
+        v["module_aliases"] = value;
+        bad.push(v);
+    }
+    let mut v = valid.clone();
+    v["module_aliases"] =
+        serde_json::json!([valid["module_aliases"][0], valid["module_aliases"][0]]);
+    bad.push(v);
+    let mut v = valid.clone();
+    let mut other = v["module_aliases"][0].clone();
+    other["source_name"] = "mod_other.c".into();
+    v["module_aliases"]
+        .as_array_mut()
+        .ok_or("missing aliases")?
+        .push(other);
+    bad.push(v);
+    let mut v = valid.clone();
+    v["loaded_modules"] = serde_json::json!(["fixture_module", "other_module"]);
+    let mut other = v["module_aliases"][0].clone();
+    other["symbol"] = "other_module".into();
+    v["module_aliases"]
+        .as_array_mut()
+        .ok_or("missing aliases")?
+        .push(other);
+    bad.push(v);
+    for v in bad {
+        assert!(discovery::inspect_with_modules(opts.clone(), &serde_json::to_vec(&v)?).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn observed_module_conditions_bind_assets_and_keep_original_provenance()
 -> Result<(), Box<dyn std::error::Error>> {
