@@ -21,6 +21,8 @@ const MAX_MATERIAL_BYTES: u64 = 1_048_576;
 struct Document {
     schema_version: Spanned<u32>,
     runtime: Runtime,
+    #[serde(default)]
+    logging: Logging,
     listeners: Vec<Spanned<Listener>>,
     #[serde(default)]
     limits: Limits,
@@ -100,6 +102,18 @@ pub struct Runtime {
     pub directory: PathBuf,
     #[serde(default = "blocking_tasks")]
     pub blocking_tasks: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Logging {
+    pub access: bool,
+}
+
+impl Default for Logging {
+    fn default() -> Self {
+        Self { access: true }
+    }
 }
 
 fn blocking_tasks() -> u32 {
@@ -478,6 +492,9 @@ impl ValidatedConfig {
     }
     pub fn runtime(&self) -> &Runtime {
         &self.document.runtime
+    }
+    pub fn logging(&self) -> &Logging {
+        &self.document.logging
     }
 
     /// Check local resources without binding, dialing upstreams or modifying services.

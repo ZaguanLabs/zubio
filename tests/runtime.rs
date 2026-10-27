@@ -196,6 +196,134 @@ impl Drop for Server {
 }
 
 #[test]
+fn access_logging_reload_preserves_diagnostics_counters_and_redaction() -> Result {
+    fn event(value: &serde_json::Value) -> Option<&str> {
+        value["fields"]["event"].as_str()
+    }
+    fn wait_events(
+        server: &Server,
+        ready: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Result<Vec<serde_json::Value>> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let text = fs::read_to_string(&server.log)?;
+            let values = text
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(serde_json::from_str)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if ready(&values) {
+                return Ok(values);
+            }
+            if Instant::now() >= deadline {
+                return Err("owned log queue did not reach the expected event barrier".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let server = Server::new(false, "")?;
+    let request = || -> Result {
+        status(
+            &server.request(
+                "GET",
+                "/data.txt?token=query-log-secret",
+                "Authorization: Bearer header-log-secret\r\nCookie: secret=cookie-log-secret\r\n",
+            )?,
+            200,
+        );
+        Ok(())
+    };
+    let reject = || -> Result {
+        status(
+            &server.raw(b"GET /data.txt HTTP/1.1\r\nHost: one.test\r\nContent-Length: wrong\r\nConnection: close\r\n\r\n")?,
+            400,
+        );
+        Ok(())
+    };
+    let access_count = |events: &[serde_json::Value]| {
+        events
+            .iter()
+            .filter(|value| matches!(event(value), Some("request" | "request_rejected")))
+            .count()
+    };
+    request()?;
+    reject()?;
+    wait_events(&server, |events| access_count(events) == 2)?;
+    let off = server
+        .text
+        .replacen("[runtime]", "[logging]\naccess=false\n[runtime]", 1);
+    let on = off.replace("access=false", "access=true");
+    fs::write(&server.config, &off)?;
+    assert!(server.reload()?);
+    request()?;
+    reject()?;
+    fs::write(&server.config, &on)?;
+    assert!(server.reload()?);
+    let events = wait_events(&server, |events| {
+        events
+            .iter()
+            .any(|v| event(v) == Some("reloaded") && v["fields"]["generation"] == 3)
+    })?;
+    assert_eq!(access_count(&events), 2);
+    assert!(events.iter().any(|v| event(v) == Some("ready")));
+    assert!(
+        events
+            .iter()
+            .any(|v| event(v) == Some("reloaded") && v["fields"]["generation"] == 2)
+    );
+    request()?;
+    reject()?;
+    fs::write(
+        &server.config,
+        on.replace("access=true", "access='invalid'"),
+    )?;
+    assert!(server.reload().is_err());
+    let mut control =
+        std::os::unix::net::UnixStream::connect(server.scratch.path().join("control.sock"))?;
+    control.set_read_timeout(Some(Duration::from_secs(3)))?;
+    control.write_all(b"reload\n")?;
+    let mut reply = String::new();
+    control.read_to_string(&mut reply)?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply)?["reloaded"],
+        false
+    );
+    request()?;
+    fs::write(&server.config, on)?;
+    assert!(server.reload()?);
+    let events = wait_events(&server, |events| {
+        events
+            .iter()
+            .any(|v| event(v) == Some("reloaded") && v["fields"]["generation"] == 4)
+    })?;
+    assert_eq!(access_count(&events), 5);
+    let generations = events
+        .iter()
+        .filter(|v| event(v) == Some("request"))
+        .map(|v| {
+            v["fields"]["generation"]
+                .as_u64()
+                .ok_or("request generation missing")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(generations, [1, 3, 3]);
+    let state = zubio::server::control(&server.config, false)?;
+    assert_eq!(state["requests"], 4);
+    assert_eq!(state["completed"], 4);
+    assert_eq!(state["rejected"], 3);
+    let log = fs::read_to_string(&server.log)?;
+    for forbidden in [
+        "query-log-secret",
+        "header-log-secret",
+        "cookie-log-secret",
+        "/data.txt",
+    ] {
+        assert!(!log.contains(forbidden));
+    }
+    Ok(())
+}
+
+#[test]
 fn reset_connections_do_not_stop_listeners_or_prevent_later_requests() -> Result {
     // Leave admission capacity for the recovery request while reset tasks are
     // still releasing their leases; this test targets accept-error resilience.

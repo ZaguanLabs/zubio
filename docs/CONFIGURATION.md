@@ -75,7 +75,7 @@ resolve relevant warnings before release. It creates no files or connections.
 The full interpretation, service artifact and renewal workflow are in
 [OPERATIONS.md](OPERATIONS.md).
 
-Top-level fields are `schema_version = 1`, `runtime`, `listeners`, `limits`, `upstreams`
+Top-level fields are `schema_version = 1`, `runtime`, `logging`, `listeners`, `limits`, `upstreams`
 and `sites`. At least one listener/site is required. Maximums: 32 listeners,
 1024 sites/upstreams/routes per site, 100 names per site. Native documents must
 be UTF-8 regular files at most 1 MiB; reads remain bounded if a file grows.
@@ -421,6 +421,22 @@ produce bounded events with an ID/status/protocol and no raw field values. Reque
 request/generation/site IDs, status, elapsed time, completion and body bytes
 submitted to the protocol; that byte count is not proof of client receipt. Raw
 URLs, queries, headers, bodies, TLS keys and upstream debug logs are omitted.
+
+Optional native access-log control:
+
+```toml
+[logging]
+access = true
+```
+
+`access` defaults to true and accepts only a boolean. False suppresses `request`
+and `request_rejected` events while preserving counters and structured diagnostic/
+lifecycle events. Output remains bounded JSON on stderr, suitable for journald;
+there are no configurable field templates or extra log sinks. An admitted request
+retains the policy of its configuration generation until completion, including
+streams that span a reload. Rejections before admission use the current policy.
+Logging changes can reload atomically; an invalid logging table leaves the active
+configuration and its logging policy unchanged.
 
 This is an implementation checkpoint, not production qualification. HTTP/2
 broader control-frame/reset floods, active-stream reload/cancellation tests,

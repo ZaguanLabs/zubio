@@ -281,7 +281,9 @@ impl State {
             .request_ids
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
-        tracing::info!(target: "zubio", event = "request_rejected", request_id = id, status = status.as_u16(), protocol);
+        if self.generation().config.logging().access {
+            tracing::info!(target: "zubio", event = "request_rejected", request_id = id, status = status.as_u16(), protocol);
+        }
     }
     fn generation(&self) -> Arc<Generation> {
         self.generation
@@ -404,6 +406,7 @@ struct RequestLease {
     _buffer: OwnedSemaphorePermit,
     id: u64,
     generation: u64,
+    access_log: bool,
     site: usize,
     status: u16,
     bytes: Arc<AtomicU64>,
@@ -420,9 +423,11 @@ impl Drop for RequestLease {
             &self.state.stats.partial
         };
         counter.fetch_add(1, Ordering::Relaxed);
-        tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
-            site = self.site, status = self.status, body_bytes_submitted = self.bytes.load(Ordering::Relaxed), complete = self.complete,
-            elapsed_us = self.started.elapsed().as_micros() as u64);
+        if self.access_log {
+            tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
+                site = self.site, status = self.status, body_bytes_submitted = self.bytes.load(Ordering::Relaxed), complete = self.complete,
+                elapsed_us = self.started.elapsed().as_micros() as u64);
+        }
     }
 }
 
@@ -614,6 +619,7 @@ impl RequestContext {
             _buffer: buffer,
             id,
             generation: generation.id,
+            access_log: generation.config.logging().access,
             site: site_index,
             status: 500,
             bytes: Arc::new(AtomicU64::new(0)),

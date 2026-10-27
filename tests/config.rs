@@ -8,6 +8,31 @@ use zubio::config;
 const EXAMPLE: &str = include_str!("../config/zubio.example.toml");
 
 #[test]
+fn access_logging_defaults_on_and_accepts_only_a_known_boolean_policy()
+-> Result<(), Box<dyn std::error::Error>> {
+    let config = config::parse(Path::new("default.toml"), EXAMPLE)
+        .map_err(|errors| format!("{errors:?}"))?;
+    assert!(config.logging().access);
+    for enabled in [true, false] {
+        let text = EXAMPLE.replacen(
+            "[runtime]",
+            &format!("[logging]\naccess={enabled}\n[runtime]"),
+            1,
+        );
+        let config = config::parse(Path::new("logging.toml"), &text)
+            .map_err(|errors| format!("{errors:?}"))?;
+        assert_eq!(config.logging().access, enabled);
+    }
+    for policy in ["access='false'", "access=0", "access=false\nunknown=true"] {
+        rejected(
+            &EXAMPLE.replacen("[runtime]", &format!("[logging]\n{policy}\n[runtime]"), 1),
+            "E_TOML",
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn fastcgi_document_roots_are_explicit_accessible_directories()
 -> Result<(), Box<dyn std::error::Error>> {
     let scratch = common::Scratch::new()?;

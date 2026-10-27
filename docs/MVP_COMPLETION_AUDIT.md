@@ -1,8 +1,8 @@
 # MVP completion audit
 
-Date: 27 October 2026. **Core server implemented; two functional gaps remain
-before feature-complete user acceptance testing. Production qualification is
-separate and incomplete.**
+Date: 27 October 2026. **The audit identified two functional gaps. Access-log
+control (B1) is now implemented; per-site upload caps (B2) remain before
+feature-complete UAT. Production qualification is separate and incomplete.**
 
 ## Basis and evidence
 
@@ -38,7 +38,7 @@ the validation record. Evidence is retained under ignored
 | Reverse proxy and CoreX (§3.3) | One fixed-target proxy over TCP/Unix, isolated bounded pools, persistence, duplex uploads/responses, SSE, H1 WebSockets, cookies, forwarding/header policy, failures, cancellation and no replay. [Proxy tests](../tests/proxy.rs) observe early stream delivery, connection counts and restart behavior. [CoreX evidence](COREX_QUALIFICATION.md) includes live TCP/Unix persistence and model SSE. | Wider application and lifecycle/load acceptance: category 2. |
 | PHP-FPM (§3.4) | TCP/Unix FastCGI, approved scripts, explicit PATH_INFO/authorization, CGI metadata, duplex I/O, bounded anonymous spooling, stderr/framing/terminal validation. [FPM tests](../tests/fpm.rs) include real FPM forms, sessions, uploads and failures. | Identify/test the actual custom PHP application: category 2. |
 | TLS (§3.5) | Rustls, TLS 1.2/1.3, SNI/ALPN, certificate/key checks, atomic replacement/reload and expiry diagnostics. Runtime/configuration/doctor tests cover these boundaries. | Target certificate access and renewal rehearsal: category 2. Native ACME: category 3. |
-| Configuration, CLI, operations (§3.6) | Strict TOML/preflight; check/run/reload/status/doctor/migrate/verify; private control; structured bounded redacted events; non-root [systemd unit](../deploy/systemd/zubio.service) and operating/rollback guides. | Configurable access logging: **B1**. Actual service qualification: category 2. |
+| Configuration, CLI, operations (§3.6) | Strict TOML/preflight; check/run/reload/status/doctor/migrate/verify; private control; structured bounded redacted events; non-root [systemd unit](../deploy/systemd/zubio.service) and operating/rollback guides. Access-log control now closes B1. | Actual service qualification: category 2. |
 | Security and limits (§3.7) | Owned unsafe forbidden; reviewed pinned dependencies; strict framing; bounded global/per-peer/per-pool resources; confined files; no request-derived shell execution; protected keys/control; adversarial and bounded arbitrary-input tests. | Site-specific upload caps: **B2**. Further security/fuzz/stress review and final artifact checks: category 2. |
 | Discovery/conversion (§§4.1–4.3) | Both syntaxes, bounded includes/contexts, source locations, deterministic documented subset, private create-new output and explicit findings. [Migration tests](../tests/migration.rs) and independent real Apache/nginx fixtures verify supported behavior and rejection of unknown security semantics. | Broader syntax/module/compatibility coverage: category 3. No complete fidelity conversion requirement. |
 | Verification and Apache fallback (§4.4, §5) | Manifest comparisons, explicit disposable mutations, TLS/Host controls, no implicit retry or error fallthrough, explicit whole-site Apache fallback. [Verifier tests](../tests/verify.rs) reject matching-but-wrong results. Controlled Nextcloud evidence covers 268 H1/H2 cases. | Deployed Nextcloud trust, real clients/uploads and rollback: category 2. Native Nextcloud: category 3. |
@@ -49,16 +49,22 @@ every deployment, application or adversarial condition has been qualified.
 
 ## 1. MVP blockers
 
-**B1 — Configurable access logging is missing.** The original §3.6 requires it.
-Native configuration has no logging policy; `server::run` hard-codes JSON stderr
-and its filter, while request events are always emitted. The existing queue,
-redaction and structured diagnostic events are useful but do not provide that
-configuration control.
+**B1 — Configurable access logging: implemented.** The original §3.6 requires it.
+At audit time native configuration had no logging policy and request events were
+always emitted. B1 adds strict `[logging] access = true|false`, defaulting to
+true, without changing JSON stderr, the bounded queue or diagnostic logging.
 
 Minimum closure: explicit validated access-log enable/disable control, with
 documented defaults and reload behavior. Keep the bounded JSON/journal path and
 diagnostic logging. Verify the toggle, redaction and unchanged request behavior.
 No custom log language, extra sinks or observability framework is required.
+
+Closure evidence: configuration typing/default tests and an owned runtime test
+verify enable/disable/re-enable, diagnostic events while disabled, unaffected
+counters, redaction and rejection of invalid CLI/direct control reloads without
+changing the working policy. Admitted requests retain their generation's policy;
+pre-admission rejections use the current policy. See
+[CONFIGURATION.md](CONFIGURATION.md) and the progress ledger for validation.
 
 **B2 — Independent per-site upload caps are missing.** The original §7 calls for
 appropriate per-site limits, explicitly distinguishing Nextcloud uploads from an

@@ -1,7 +1,7 @@
 # Zubio MVP implementation plan
 
 **Date:** 25 October 2026\
-**Status:** MVP scope frozen by the 27 October [completion audit](MVP_COMPLETION_AUDIT.md). Core server capabilities are implemented; configurable access logging and per-site request-body caps remain functional gaps. User acceptance and production qualification are separate, open gates.\
+**Status:** MVP scope frozen by the 27 October [completion audit](MVP_COMPLETION_AUDIT.md). Core capabilities and configurable access logging are implemented; per-site request-body caps remain the functional gap. User acceptance and production qualification are separate, open gates.\
 **Requirements baseline:** [ZUBIO_PROJECT_SPEC.md](ZUBIO_PROJECT_SPEC.md). Zubio-owned Rust must forbid unsafe code; third-party dependencies may contain unsafe internals under the dependency policy below. This replaces the earlier blanket dependency ban.
 
 ## 1. The result we are building

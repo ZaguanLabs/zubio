@@ -2216,3 +2216,35 @@ Next delivery path: close the two functional gaps, package a clean checked UAT
 candidate without the frozen prototype, and supply reviewed native/fallback
 workload profiles and an acceptance checklist. The complete project goal and
 production qualification remain open.
+
+## MVP B1 — configurable access logging
+
+Close the audit's first original functional gap with strict optional native
+`[logging] access = true|false`, default true. False suppresses only admitted/
+rejected request events; counters, IDs, bounded JSON stderr and lifecycle/error
+diagnostics remain. Admitted requests retain the policy of their configuration
+generation; pre-admission rejects consult the current policy. Logging changes
+reload atomically without changing listener/runtime/limit rules. Invalid policy
+is rejected by both the CLI and running control channel while the old generation
+continues to serve. No new logging sinks, templates or dependencies.
+
+New schema and owned runtime tests verify defaults/typing/unknown fields,
+disable/re-enable, lifecycle diagnostics while disabled, unchanged counters,
+redaction and failed reload preservation. No existing test is removed or relaxed.
+Full serial validation passes **205 Rust tests**, all **eleven external-runtime
+fixtures enabled and zero ignored**, **41 Python tests**, ten owned roots/unsafe
+compiler negative control, strict Clippy, optimized build, formatting and locked
+offline fetch. Audit checks 170 packages against 1,378 advisories at RustSec
+revision `3279c99911354c400e1d41e47c7d60e39258b147` with no findings/warnings;
+cargo-deny passes with the six existing duplicate-version warnings. Remote CI
+and production qualification remain separate open gates.
+
+Work on a clean main worktree, preserving the original checkout's nine prototype
+files byte-for-byte on `research/proxy-representation-frozen`. The unvalidated
+MIME/charset prototype is excluded from this milestone. Keep the prior optimized
+baseline and this tested artifact/validation/manifest privately. New optimized
+binary SHA-256:
+`12adcbae8a207c8ec92d70ea5c449acd6add9e8d829dcb9f5f83db21a179e0a2`.
+No production query/change or additional importer semantics. Update the audit,
+plan, README and configuration guide. **B2, per-site request-body caps, remains
+the sole evidenced functional gap before the clean UAT candidate.**
