@@ -295,6 +295,23 @@ CI tests and an owned TLS deadline fixture complement authorized live-model
 checks through both transports. No production key is part of CI, a command
 argument, fixture or report. See [COREX_QUALIFICATION.md](COREX_QUALIFICATION.md).
 
+The CI Rust job now explicitly selects
+`ghcr.io/catthehacker/ubuntu:act-24.04` at index digest
+`sha256:62d572b92f9f32d3427b6d220ad1f9dca9c7b6ffad37d295425037dbff78abaf`.
+This closes the observed environment-selection gap: the runner's `ubuntu-latest`
+label alone did not supply an OS supported by setup-python. The
+[act runner documentation](https://nektosact.com/usage/runners.html) identifies
+this maintained image family for action compatibility. Review the
+[image source at its recorded revision](https://github.com/catthehacker/docker_images/blob/e2f8efe464c82732f78e967ee709c00b6af53643/linux/ubuntu/Dockerfile)
+and installer: Ubuntu 24.04, Node and build tools are CI inputs, not Zubio runtime
+dependencies. Registry index, linux/amd64 manifest and config digests verify;
+the config records image creation on 15 August 2026. Publisher labels are
+metadata, not signature/source attestation or an independent image audit.
+The existing action/toolchain pins and all check commands remain. Compilation
+uses two jobs. No host package installation or runner/service setting change is
+required. Retain the registry metadata privately; review/refresh the image pin
+with CI updates. A successful real workflow run is still required.
+
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),
 [h2 advisories](https://github.com/hyperium/h2/security/advisories),
