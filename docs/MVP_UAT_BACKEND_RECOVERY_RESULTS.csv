@@ -1,0 +1,13 @@
+transport,protocol,status,elapsed_ms,backend_request_delta,all_reservations_released
+tcp,1.1,200,2.278,1,True
+tcp,2,200,13.448,1,True
+tcp,1.1,502,2.529,0,True
+tcp,2,502,13.226,0,True
+tcp,1.1,200,2.577,1,True
+tcp,2,200,13.559,1,True
+unix,1.1,200,2.5,1,True
+unix,2,200,13.689,1,True
+unix,1.1,502,1.84,0,True
+unix,2,502,12.601,0,True
+unix,1.1,200,2.42,1,True
+unix,2,200,14.006,1,True

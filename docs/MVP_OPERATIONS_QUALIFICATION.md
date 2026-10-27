@@ -56,6 +56,30 @@ attempts' resources are confirmed absent.
 
 ## Evidence and remaining gates
 
+A subsequent rehearsal adds expired-certificate and owned HTTP-backend failure
+checks under the same service sandbox and candidate identity. Generate a matching
+fixture certificate with explicit validity dates of 1–2 January 2020; verify
+those dates without changing the host clock. Its reload is rejected, with the
+same active generation and valid certificate/body C still served over H1/H2.
+Restore valid files on disk before rollback.
+
+For each TCP/Unix backend, H1/H2 requests succeed, return 502 while the owned
+backend is stopped, and succeed after rebinding the same endpoint. The
+[twelve observations](MVP_UAT_BACKEND_RECOVERY_RESULTS.csv) include exact response
+and backend-count assertions. Each route records six connection attempts, four
+connections/complete responses and two classified failures: TCP `refused`, Unix
+`not_found`. There is one attempt per request, no implicit replay and no idle
+pool reuse in this fixture. Every observation settles with zero active requests,
+upstream connections and spool reservations; both pools finish with no
+connections or waiters. Failed responses complete in 1.840–13.226 ms including
+the local client. This is failure recovery evidence, not a capacity benchmark.
+
+The extended run also passes its inherited lifecycle/rollback checks and all
+three sandbox preflights. Both owned backend threads stop, the service unloads
+and resources are removed; a fresh target query verifies cleanup. Result SHA-256:
+`067a4e0b9adc78aae59e489fcb9114e4019851e680c9cd1385ba5a35c461d95c`.
+No server code, production backend or upstream socket is changed.
+
 Protected evidence lives under ignored
 `private/mvp-acceptance-c77e42a/operations/`. Each attempt preserves its exact
 controller/helpers, input hashes, preflight, command failures, bounded journal,
@@ -65,8 +89,8 @@ No private fixture paths, account details, journal contents or key material are
 published here.
 
 Still qualify the final service account and actual certificate/backend access,
-real certificate-renewal integration, expired certificates, backend/FPM/spool
-failure and recovery under the service sandbox, agreed load/resource budgets,
+real certificate-renewal integration, FPM/Apache/spool failure and recovery under
+the service sandbox, agreed load/resource budgets,
 actual application workflows, security review and the specific public listener
 switch and inverse. Earlier runtime fixtures retain their own scope and identity.
 This rehearsal does not complete those gates or authorize production changes.

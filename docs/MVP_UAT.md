@@ -140,6 +140,11 @@ and cleanup. [The operational record](MVP_OPERATIONS_QUALIFICATION.md) pins
 artifacts, observations and remaining limits. It uses a disposable service under
 the existing unprivileged account; final account/access, failure/load acceptance
 and public cutover remain unqualified.
+An extended run verifies expired-certificate rejection and disposable TCP/Unix
+HTTP-backend stop/rebind recovery over H1/H2. All twelve
+[backend observations](MVP_UAT_BACKEND_RECOVERY_RESULTS.csv) pass with exact
+connection counts and released reservations. FPM/Apache/storage failure under
+the service sandbox and actual renewal integration still require qualification.
 
 After functional UAT, accept measured workload/resource budgets and complete
 mixed-load/security/fuzz/CI checks, final-artifact reproducibility, restricted

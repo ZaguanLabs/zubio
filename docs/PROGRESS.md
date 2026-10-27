@@ -2463,3 +2463,28 @@ final account/access, real renewal integration, expired certificates, sandboxed
 backend/storage failure, actual workloads, agreed capacity/security acceptance
 and public switch/rollback still require qualification. MVP feature expansion
 remains frozen.
+
+
+## MVP acceptance qualification — expired certificate and backend recovery
+
+Extend the private service rehearsal, keeping the reproduced candidate and
+shipped sandbox unchanged. Reject an explicitly dated expired fixture
+certificate while preserving the active generation and valid H1/H2 service;
+restore valid files on disk. No host-clock change is used.
+
+Twelve H1/H2 observations cover owned TCP and Unix HTTP backends before stop,
+while unavailable, and after rebinding. Successful requests reach the backend
+exactly once; four unavailable-backend requests return 502 without reaching it.
+Each route records six connection attempts, four completed responses and two
+classified failures, proving no implicit retry. Active requests, upstream
+connections, waiters and spool reservations settle to zero. Inherited lifecycle,
+rollback and three sandbox preflights pass; both backend threads stop, the
+transient unit unloads and a fresh query verifies removed fixture resources.
+
+Publish [the bounded observations](MVP_UAT_BACKEND_RECOVERY_RESULTS.csv) and
+[operational evidence](MVP_OPERATIONS_QUALIFICATION.md), retaining private tools,
+input identities, journal and cleanup receipts. This is category-2 release
+qualification; no server/test/security implementation or production service
+changes. Final account/access, real renewal integration, sandboxed FPM/Apache/
+storage failure, actual workloads, capacity/security acceptance and public
+cutover remain open.

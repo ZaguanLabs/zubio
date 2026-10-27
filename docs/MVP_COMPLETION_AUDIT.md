@@ -181,8 +181,11 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   [isolated service rehearsal](MVP_OPERATIONS_QUALIFICATION.md): shipped sandbox
   settings, valid/invalid config and certificate reload, in-flight response,
   binary restart/rollback and verified cleanup. Final service identity/access,
-  actual renewal integration, sandboxed backend/storage failure, load and public
+  actual renewal integration, sandboxed FPM/Apache/storage failure, load and public
   switch/inverse remain open. No server implementation change was needed.
+  A subsequent run also rejects an explicitly expired fixture certificate and
+  proves owned TCP/Unix HTTP backend failure/rebind recovery over H1/H2, with
+  exact no-replay connection counts and released reservations.
 
 These remain necessary for acceptance/production claims. They do not justify
 adding speculative server features or expanding the importer.
