@@ -193,6 +193,12 @@ Zubio defect has been localized from that probe, and no server change is made.
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the
   candidate-specific bounded live-stream repeat, not load/service acceptance.
+  [Controlled actual-CoreX streaming/restart](MVP_UAT_COREX_STREAM_RESTART.md)
+  now also passes 88 complete paired H1/H2 streams over TCP/Unix, two direct
+  controls, two correctly incomplete crash streams, four expected down probes
+  and same-endpoint recovery. A separate raw H2 diagnostic confirms reset
+  code 2 without END_STREAM. This closes that bounded fixture cohort, not
+  final service access, representative demand or the initial live Unix finding.
   The repaired existing CI workflow also passes both jobs in run 1045, with
   201 Rust tests/41 Python tests and eleven existing external fixtures ignored.
   The separate fully enabled local record remains 212 Rust tests. CI environment

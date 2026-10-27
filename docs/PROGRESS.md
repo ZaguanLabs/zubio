@@ -2955,3 +2955,40 @@ cleanup finds no matching root/worker. Production is unchanged. No server/
 importer/existing test/dependency/security implementation changes. Browser/
 integration and timing gates, representative broader load/comparisons,
 independent review and final deployment remain open.
+
+## MVP acceptance qualification — controlled actual-CoreX streams and crash/rebind
+
+Use the unchanged reproduced `c77e42a` executable and the identified actual
+CoreX v0.53.10 executable in a disposable, unprivileged loopback-only namespace.
+Dummy keys and an owned OpenAI-shaped provider require zero real model calls.
+Gate terminal output on actual first-content observations from both clients,
+then hold another 0.5 seconds. Keep the strict SSE parser and negative controls.
+
+Two direct controls and 88 complete H1/H2 proxy streams over TCP/Unix pass.
+Every steady paired snapshot records two active requests/connections. Kill only
+the owned CoreX child after first content on one H2 stream per transport: both
+streams remain failed/incomplete. Four backend-down probes return empty 502;
+CoreX restarts on the same TCP endpoint/Unix path and eight recovery streams
+pass without Zubio reconfiguration. The main provider accounts for 92 requests,
+maximum two active and zero unexpected. Each native instance reconciles 91
+admitted requests, 90 completed, one partial, six connection attempts and 85
+reuses; active requests/spool/waiters return to zero. Idle pools remain until
+shutdown. Resource observations are bounded snapshots, not capacity evidence.
+
+Investigate curl exit zero on the interrupted streams without changing the
+server or weakening strict assertions. A separate smaller raw TLS/H2 cohort
+confirms both transports send RST_STREAM code 2 without END_STREAM; both SSE
+results remain failed. Retain the original observations and separate cohort
+counts. No server defect is indicated. CoreX owns socket replacement; native
+socket ownership/permissions are untouched. Shared fixture UID does not qualify
+final cross-account service access.
+
+Publish [the streaming/restart report](MVP_UAT_COREX_STREAM_RESTART.md),
+[88 complete streams](MVP_UAT_COREX_STREAM_RESTART_RESULTS.csv) and
+[eight negative observations](MVP_UAT_COREX_STREAM_RESTART_FAILURES.csv).
+Retain exact tools, provider gates, client controls and full results privately.
+Original production identities and persistent read-only health behavior match
+before/after; all owned generations/workers/roots stop or disappear. Source,
+tests, dependencies and security invariants remain unchanged. The initial live
+Unix H2 finding, representative production load, final service permissions,
+independent review and deployment/rollback observation remain open.

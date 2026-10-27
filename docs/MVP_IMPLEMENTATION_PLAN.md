@@ -517,7 +517,11 @@ Current evidence: repeated [controlled local](COREX_BENCHMARK.md) and
 [fidelity](COREX_TARGET_BENCHMARK.md) cohorts record the existing CoreX executable,
 exact workloads, warm/fresh behavior and resource/latency/throughput results.
 Representative production configuration/workload/capacity budgets and the
-streaming/restart-load qualification below remain open.
+representative streaming/restart-load qualification below remain open. A later
+[controlled actual-CoreX cohort](MVP_UAT_COREX_STREAM_RESTART.md) records paired
+H1/H2 streaming, interrupted-response failure and same-endpoint restart over
+TCP/Unix using an owned provider; it does not qualify production demand or
+final service permissions.
 
 | Scenario | Comparison it supports |
 |---|---|
