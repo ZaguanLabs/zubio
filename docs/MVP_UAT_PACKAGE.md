@@ -2,8 +2,10 @@
 
 **Superseded for release acceptance:** this immutable historical package contains
 the later reproduced H2 cancellation defect [B3](MVP_UAT_H2_CANCELLATION.md).
-The fix and scoped repeat pass separately; a fixed-candidate package and release
-qualification are still required. Do not promote this archive as the fixed build.
+The fix and scoped repeat pass separately. Use the
+[updated fixed-candidate handoff](MVP_FIXED_SECURITY_REVIEW.md) for current
+source/artifact inputs; release qualification is still required. Do not promote
+this historical archive as the fixed build.
 [Current fixed-candidate identities and evidence](MVP_FIXED_CANDIDATE.md) are
 recorded separately, including matching clean offline builds and CI run 1076.
 

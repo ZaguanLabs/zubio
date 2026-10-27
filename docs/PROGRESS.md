@@ -3281,3 +3281,27 @@ is relabeled for the new artifact. Updated handoff, wider candidate-specific
 qualification, application/load decisions, independent review and final
 deployment remain open. No implementation, test, dependency or security-policy
 change is made in this checkpoint.
+
+## Fixed candidate handoff — source, dependencies, notices and review
+
+Prepare one current UAT/review handoff for application commit 72d2562 and its
+reproduced executable. Preserve the exact 189-file source archive and separately
+inspectable 93 non-documentation inputs; generate a new source inventory without
+rewriting the historical c77e42a inventory. Keep source and documentation
+identities separate, bind the new candidate receipts/acceptance ledger, and
+retain historical failures and older-artifact limits.
+
+Reverify the unchanged 169 locked registry archives, preserved legal/attribution
+files, upstream supplements/toolchain notices and supplied vendor contents.
+Resolve the fixed source's locked dependency graph offline from that vendor
+export. This is source-export qualification, not another build. Verify package
+member hashes, restrictive modes, exact source/artifact identities and archive
+round trip. External delivery receipt/checksum avoids a circular archive hash.
+
+The [updated review handoff](MVP_FIXED_SECURITY_REVIEW.md) retains R01–R10,
+adds current B3 source/regression focus and requires an attributable independent
+result. No reviewer/approval is invented. Raw deployment/app captures,
+screenshots and credential inputs are excluded; no service is installed or
+activated. Wider fixed-candidate acceptance, application/load decisions,
+independent review and authorized deployment remain open. No implementation,
+existing test, dependency version or security policy changes.

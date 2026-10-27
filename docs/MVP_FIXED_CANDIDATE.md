@@ -62,9 +62,10 @@ Actual-build controller result SHA-256:
 `299e24f28a4026a932c4d1f396745943c5714947dd190f07e1e2507fc4ce48cd`.
 
 The earlier `c77e42a` UAT/review archives remain superseded historical artifacts
-containing B3. An updated fixed-candidate source/dependency/notice/review handoff
-and remaining candidate-specific workload/operational qualification are still
-required. Existing unclassified failures retain their recorded status.
+containing B3. The [updated source/dependency/notice/review handoff](MVP_FIXED_SECURITY_REVIEW.md)
+is prepared separately. Remaining candidate-specific workload/operational
+qualification is still required. Existing unclassified failures retain their
+recorded status.
 
 Natural app Suspense timing, external provider accounts/integrations, actual
 custom PHP workflows, deployed Nextcloud policy/clients, accepted demand and

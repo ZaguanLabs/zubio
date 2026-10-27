@@ -9,7 +9,7 @@ require broader Apache/nginx conversion, and it is not production cutover.
 213 Rust/41 Python tests and the scoped actual-build repeat. The older `c77e42a`
 executables/packages below contain B3 and are superseded for release acceptance.
 Their recorded passes remain historical evidence; updated candidate-specific
-qualification and packaging are still required. The separately
+qualification is still required. The separately
 [reproduced fixed candidate](MVP_FIXED_CANDIDATE.md) now has two matching clean
 builds, successful CI and its own scoped RSC repeat; wider gates remain open.
 
@@ -18,7 +18,8 @@ builds, successful CI and its own scoped RSC repeat; wider gates remain open.
 The [historical supplement-3 handoff](MVP_UAT_PACKAGE.md) preserves the earlier
 executable, source/notice inventory, offline dependencies and bounded evidence.
 Use the [fixed candidate's identity](MVP_FIXED_CANDIDATE.md) for new qualification;
-an updated release handoff is pending. Retain separate source, documentation,
+the [updated UAT/review handoff](MVP_FIXED_SECURITY_REVIEW.md) preserves its
+source, executable and unchanged dependencies. Retain separate source, documentation,
 workflow and artifact identities. Failed/untested areas are not cleared by
 packaging or by another candidate's results.
 

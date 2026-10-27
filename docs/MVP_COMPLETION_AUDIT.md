@@ -14,8 +14,10 @@ that executable for release acceptance. Frozen packages/results retain their
 historical identities; they do not automatically qualify the changed candidate.
 [The fixed candidate](MVP_FIXED_CANDIDATE.md) now has matching clean offline
 builds of commit `72d2562`, successful CI run 1076 and a separate actual-build
-RSC cancellation repeat on the reproduced executable. Its broader workload,
-handoff and deployment gates remain open.
+RSC cancellation repeat on the reproduced executable. Its broader workload
+and deployment gates remain open. The
+[updated UAT/review handoff](MVP_FIXED_SECURITY_REVIEW.md) now preserves the
+fixed source, artifact and unchanged dependency/notice inputs for qualification.
 
 | Remaining work | Decision |
 |---|---|
