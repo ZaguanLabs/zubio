@@ -1,9 +1,9 @@
 # Selected Next.js application: identity and staging gate
 
-Status: checkpoint 41, 27 October 2026. Selected occurrence 379 has matching
+Status: checkpoint 42, 27 October 2026. Selected occurrence 379 has matching
 filesystem/public assets and a passing read-only Apache/Zubio runtime comparison;
 see [NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its source-bound export retains
-221 findings and emits no native file. The optimized validated-authority repeat
+218 findings and emits no native file. Checkpoint 41's optimized validated-authority repeat
 passes the same 50 paired comparisons. Broader application/source/deployment
 qualification remains open. No production configuration is changed.
 
@@ -127,6 +127,11 @@ runtime/dependency code; checkpoint 40 changes only migration code and fixtures.
 Checkpoint 41 adds native authority selection and qualifies narrow Apache Host/
 worker defaults, with 200 Rust tests and the repeated live comparison. Filesystem
 applicability, reverse URL mapping and wider workflow qualification remain open.
+Checkpoint 42 records 27 narrowly qualified directory-context occurrences as
+inactive only for this root proxy. Server-level MIME/index/representation policy
+remains gated; real owned Apache fixtures prove why it cannot be skipped. The
+203-test Rust validation includes eleven external-runtime fixtures. No new
+selected-application runtime experiment or production change is introduced.
 
 Ignored `private/fidelity-inventory/application-association38/` retains
 navigation hypotheses, sockets/processes, filtered packages, service/parent

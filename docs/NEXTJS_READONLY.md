@@ -1,9 +1,10 @@
 # Real Next.js read-only proxy comparison
 
-Status: checkpoint 41, 27 October 2026. Runtime comparison passes; source
+Status: checkpoint 42, 27 October 2026. Runtime comparison passes; source
 conversion, the wider application suite and deployment remain unqualified.
 The original checkpoint-39 evidence below is preserved; the validated-authority
-repeat and its new artifact identity are recorded at the end.
+repeat and its new artifact identity are recorded below. Checkpoint 42's
+source-applicability work does not rerun or change those runtime results.
 
 ## Application and boundary
 
@@ -192,3 +193,26 @@ Repeat report SHA-256:
 `8905f8e6e98bbf82566cd3446d6d8f009b10ee9e2937c8c2a9a77612dd8f439a`.
 Tested optimized binary SHA-256:
 `876e97d8c52ea7275b87dac2e4e5b39d7a7f9b7f4476fabb536fdce0e3526609`.
+
+## Filesystem applicability: checkpoint 42
+
+The unchanged selected source now records 27 literal Directory/child occurrences
+as inactive for its qualified full-root proxy model. All original occurrences,
+parents, source bytes and other sites' policy remain in provenance. This removes
+three formerly unmapped findings; **218** remain: 181 unmapped, 33 conditional,
+three variable and one static-contract. Four server-level DirectoryIndex, one
+TypesConfig and five AddType occurrences remain outside this inactive subset.
+No native configuration is emitted.
+
+Owned real Apache TCP/Unix fixtures show that directory restrictions/headers and
+access files are bypassed for the proxy while URL access rules remain active.
+Separate probes prove that server MIME/charset can decorate proxy responses.
+Those active semantics must be represented before generated staging; they are
+not waived by the successful handcrafted runtime experiment. See
+[ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md).
+
+This checkpoint changes migration/provenance and test fixtures, with **203 Rust
+tests**, eleven external runtimes enabled, and **41 Python tests** passing.
+The HTTP runtime and dependencies are unchanged. No new selected-application
+request or target query/change is made. Checkpoint 41 remains the latest live
+read-only comparison with its own exact binary/report identities above.

@@ -3,6 +3,11 @@
 Status: initial static/redirect/PHP/proxy and literal address/response-header conversion implemented.
 Full M5/site qualification remains open.
 
+Per-site filesystem applicability for qualified full-root Apache proxies is in
+[ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md).
+Known inactive directory policy remains in provenance; server-level MIME/
+charset and unknown contexts retain independent gates.
+
 Use a normalized occurrence/scope model and an explicit snapshot-bound deployment
 contract. Recognized tokens alone do not establish effective policy. Unknown
 global rules block every site; local unknown rules block their owning scope.

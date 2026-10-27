@@ -114,6 +114,7 @@ pub struct Site {
     pub candidate: bool,
     pub mode: Option<Mode>,
     pub retained_rule_ids: Vec<usize>,
+    pub inactive_rule_ids: Vec<usize>,
     pub rule_ids: Vec<usize>,
     pub issue_ids: Vec<usize>,
 }
@@ -127,6 +128,9 @@ pub struct Evaluation {
     pub affected_scopes: Vec<usize>,
     pub generated: Vec<String>,
     pub retained_scopes: Vec<usize>,
+    /// Source occurrences remain intact; inactivity is specific to a site.
+    pub inactive_scopes: Vec<usize>,
+    pub inactive_reason: Option<&'static str>,
 }
 
 /// Native bytes remain separate from redacted reports and Debug output.
@@ -199,6 +203,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 "zubio_strict_v1 deliberately replaces source unknown/default-host behavior, generic error responses and malformed/ambiguous request admission",
                 "normalized target validation, trusted forwarding metadata, finite budgets and no request replay remain mandatory; native routes retain secret/dotfile guards while explicit Apache fallback delegates namespace policy",
                 "qualified fixed Apache reverse proxies use documented Off defaults for ProxyRequests/ProxyPreserveHost and preserve On through validated public request authority; enabled worker reuse uses bounded native pool budgets rather than Apache process/thread-derived capacity",
+                "qualified full-root Apache proxies bypass filesystem walking; narrowly recognized literal Directory policy and DocumentRoot remain in provenance as inactive only for that selected proxy site, while server MIME/charset, unknown contexts and URL policy retain their own mapping gates",
                 "the explicit staging listener/public origin replace source exposure; TLS uses Zubio's reviewed policy and requires qualified renewal",
                 "generated ordinary-HTTP mappings disable WebSocket upgrades; explicit source upgrade policy and its comparison suite are required before enabling them",
                 "source-server/application comparisons, deployment inventory and release approval remain separate gates",
@@ -327,6 +332,8 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             affected_scopes: affected,
             generated: vec![],
             retained_scopes: vec![],
+            inactive_scopes: vec![],
+            inactive_reason: None,
         });
     }
     for scope in scopes {
@@ -343,6 +350,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             candidate: false,
             mode: selected.get(&scope).map(|selection| selection.mode),
             retained_rule_ids: vec![],
+            inactive_rule_ids: vec![],
             rule_ids,
             issue_ids: vec![],
         });
@@ -380,6 +388,30 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             }
         }
     }
+    for site in &mut result.report.sites {
+        if selected.get(&site.scope).is_some_and(|selection| {
+            selection.mode == Mode::Native
+                && selection.files.is_none()
+                && selection.php.is_none()
+                && selection.redirect_policy.is_none()
+        }) {
+            site.inactive_rule_ids =
+                proxy::inactive_filesystem_rules(source, site.scope, &site.rule_ids)
+                    .into_iter()
+                    .collect();
+            for evaluation in &mut result.report.rules {
+                if site
+                    .inactive_rule_ids
+                    .binary_search(&evaluation.rule)
+                    .is_ok()
+                {
+                    evaluation.inactive_scopes.push(site.scope);
+                    evaluation.inactive_reason =
+                        Some("qualified_apache_root_proxy_bypasses_filesystem_walk");
+                }
+            }
+        }
+    }
     let evaluations: Vec<_> = result
         .report
         .rules
@@ -393,7 +425,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 r.affected_scopes
                     .iter()
                     .copied()
-                    .filter(|scope| !r.retained_scopes.contains(scope))
+                    .filter(|scope| {
+                        !r.retained_scopes.contains(scope) && !r.inactive_scopes.contains(scope)
+                    })
                     .collect::<Vec<_>>(),
             )
         })
@@ -413,7 +447,13 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             .sites
             .iter()
             .find(|s| s.scope == scope)
-            .map(|s| s.rule_ids.clone())
+            .map(|s| {
+                s.rule_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| s.inactive_rule_ids.binary_search(id).is_err())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         let plan = match selection.mode {
             Mode::Native => proxy::plan(
@@ -520,6 +560,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                             for evaluation in &mut result.report.rules {
                                 if evaluation.affected_scopes.contains(&plan.scope)
                                     && !evaluation.retained_scopes.contains(&plan.scope)
+                                    && !evaluation.inactive_scopes.contains(&plan.scope)
                                 {
                                     evaluation
                                         .generated

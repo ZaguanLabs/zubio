@@ -23,6 +23,160 @@ fn apache(extra: &str) -> String {
         "Listen 127.0.0.1:18080\nProxyRequests Off\nProxyPreserveHost Off\n<VirtualHost 127.0.0.1:18080>\nServerName public.test\nProxyPass / http://127.0.0.1:5880/ disablereuse=on\n{extra}\n</VirtualHost>\n"
     )
 }
+
+#[test]
+fn apache_root_proxy_records_filesystem_inactivity_per_site_without_losing_source() -> Result {
+    let scratch = common::Scratch::new()?;
+    let global = "DocumentRoot /unused\nHeader always set X-Active source\n<Directory />\nOptions Indexes FollowSymLinks\nAllowOverride All\nAllowOverrideList None\nAuthMerging Off\nRequire all denied\nHeader always set X-Inactive directory\nDirectoryIndex index.html\nDirectorySlash On\nFileETag None\nAddDefaultCharset Off\n</Directory>\n";
+    let source = format!(
+        "{global}{}<VirtualHost 127.0.0.1:18080>\nServerName files.test\nDocumentRoot /different\n</VirtualHost>\n",
+        apache("<Directory /unused>\nOptions +Indexes -ExecCGI\nRequire all granted\n</Directory>")
+    );
+    let report = inspect(&scratch, SourceKind::Apache, &source)?;
+    let fingerprint = report.source_sha256.clone();
+    let scope = scopes(&report)[0];
+    let other = scopes(&report)[1];
+    let profile = deployment(&report, scratch.path(), &[(scope, "http://public.test")]);
+    let compiled = migration::compile(report, profile.as_bytes());
+    assert!(compiled.report.candidate_ready, "{compiled:?}");
+    let candidate: toml::Value = toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+    let route = &candidate["sites"][0]["routes"][0];
+    assert_eq!(route["handler"]["kind"].as_str(), Some("proxy"));
+    assert_eq!(route["response_headers"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        route["response_headers"][0]["name"].as_str(),
+        Some("x-active")
+    );
+    let site = compiled
+        .report
+        .sites
+        .iter()
+        .find(|s| s.scope == scope)
+        .ok_or("site missing")?;
+    assert_eq!(site.inactive_rule_ids.len(), 15);
+    assert!(
+        compiled
+            .report
+            .sites
+            .iter()
+            .find(|s| s.scope == other)
+            .ok_or("other missing")?
+            .inactive_rule_ids
+            .is_empty()
+    );
+    let source_rules = &compiled.report.source.rules;
+    for evaluation in &compiled.report.rules {
+        assert!(evaluation.retained_scopes.is_empty());
+        if evaluation.inactive_scopes.is_empty() {
+            assert!(evaluation.inactive_reason.is_none());
+            continue;
+        }
+        assert_eq!(evaluation.inactive_scopes, [scope]);
+        assert_eq!(
+            evaluation.inactive_reason,
+            Some("qualified_apache_root_proxy_bypasses_filesystem_walk")
+        );
+        assert!(evaluation.generated.is_empty());
+        assert!(site.rule_ids.contains(&evaluation.rule));
+        assert!(source_rules.iter().any(|r| r.id == evaluation.rule));
+        assert!(
+            !compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.scope == Some(scope) && i.rule == Some(evaluation.rule))
+        );
+    }
+    assert!(
+        compiled
+            .report
+            .issues
+            .iter()
+            .any(|i| i.scope == Some(other) && i.code == "E_UNMAPPED_RULE")
+    );
+    assert_eq!(compiled.report.source.source_sha256, fingerprint);
+    assert_eq!(
+        fs::read_to_string(scratch.path().join("source/server.conf"))?,
+        source
+    );
+    let serialized = serde_json::to_value(&compiled.report)?;
+    assert_eq!(
+        serialized["sites"][0]["inactive_rule_ids"]
+            .as_array()
+            .map(Vec::len),
+        Some(15)
+    );
+    Ok(())
+}
+
+#[test]
+fn inactive_directory_policy_cannot_hide_active_unknown_or_unqualified_proxy_rules() -> Result {
+    let scratch = common::Scratch::new()?;
+    let directory = "<Directory /unused>\nOptions None\nRequire all denied\n</Directory>\n";
+    for extra in [
+        "<DirectoryMatch ^/unused>\nRequire all denied\n</DirectoryMatch>",
+        "<Directory /unused>\nUnknownPolicy On\n</Directory>",
+        "<Directory /unused>\nOptions Indexes +ExecCGI\n</Directory>",
+        "<Directory /unused>\nOptions UnqualifiedOption\n</Directory>",
+        "<Directory ${UNKNOWN}>\nRequire all denied\n</Directory>",
+        "<Directory /unused*>\nRequire all denied\n</Directory>",
+        "<IfDefine UNKNOWN>\n<Directory /unused>\nRequire all denied\n</Directory>\n</IfDefine>",
+        "<FilesMatch ^asset$>\nRequire all denied\n</FilesMatch>",
+        "<Proxy *>\nRequire all denied\n</Proxy>",
+        "AddType text/x-fixture fixture",
+        "AddDefaultCharset UTF-8",
+        "ProxyPassReverse / http://127.0.0.1:5880/",
+    ] {
+        let source = format!("{directory}{}", apache(extra));
+        let report = inspect(&scratch, SourceKind::Apache, &source)?;
+        let scope = scopes(&report)[0];
+        let profile = deployment(&report, scratch.path(), &[(scope, "http://public.test")]);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(compiled.candidate().is_none(), "{extra}: {compiled:?}");
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| i.scope == Some(scope)),
+            "{extra}: {compiled:?}"
+        );
+        for evaluated in &compiled.report.rules {
+            if evaluated.inactive_scopes.contains(&scope) {
+                assert!(
+                    !compiled
+                        .report
+                        .issues
+                        .iter()
+                        .any(|i| i.scope == Some(scope) && i.rule == Some(evaluated.rule))
+                );
+            }
+        }
+    }
+    for source in [
+        apache("").replace("ProxyPass / ", "ProxyPass /api/ "),
+        apache("ProxyPass /private !"),
+        apache("").replace(" disablereuse=on", " timeout=1"),
+        apache("").replace("ProxyPass / http://127.0.0.1:5880/ disablereuse=on", ""),
+        apache("").replace("ProxyPreserveHost Off", "ProxyPreserveHost unresolved"),
+    ] {
+        let source = format!("{directory}{source}");
+        let report = inspect(&scratch, SourceKind::Apache, &source)?;
+        let scope = scopes(&report)[0];
+        let profile = deployment(&report, scratch.path(), &[(scope, "http://public.test")]);
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(compiled.candidate().is_none(), "{compiled:?}");
+        assert!(compiled.report.sites[0].inactive_rule_ids.is_empty());
+        assert!(
+            compiled
+                .report
+                .rules
+                .iter()
+                .all(|r| r.inactive_scopes.is_empty())
+        );
+    }
+    Ok(())
+}
 fn nginx(extra: &str) -> String {
     format!(
         "worker_processes 1;\nevents {{ worker_connections 64; }}\nhttp {{\nproxy_http_version 1.1;\nproxy_buffering off;\nproxy_request_buffering off;\nproxy_next_upstream off;\nproxy_redirect off;\nproxy_set_header Host backend.test;\nproxy_set_header Connection close;\nserver {{ listen 127.0.0.1:18080; server_name public.test;\nlocation / {{ proxy_pass http://127.0.0.1:5880; {extra} }}\n}}\n}}\n"
@@ -1768,7 +1922,7 @@ fn credentials_targets_filesystem_rules_conditions_and_incomplete_includes_block
         ),
         (
             SourceKind::Apache,
-            apache("<Directory /private>\nRequire all granted\n</Directory>"),
+            apache("<DirectoryMatch ^/private>\nRequire all granted\n</DirectoryMatch>"),
         ),
         (
             SourceKind::Apache,

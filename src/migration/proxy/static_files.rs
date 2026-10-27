@@ -143,6 +143,71 @@ pub(super) fn present(source: &Report, ids: &[usize]) -> bool {
         .any(|r| supports(source, r))
 }
 
+/// Only known declarations in a literal filesystem context qualify. Other
+/// children keep their own findings even when their parent qualifies here.
+pub(super) fn inactive_for_root_proxy(source: &Report, ids: &[usize]) -> BTreeSet<usize> {
+    ids.iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|r| matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED"))
+        .filter(|r| {
+            if directory(source, r) {
+                return true;
+            }
+            if !r.block && name(source, r) == "documentroot" && supports(source, r) {
+                return true;
+            }
+            if r.block
+                || !r
+                    .parent
+                    .and_then(|id| rule(source, id))
+                    .is_some_and(|parent| {
+                        matches!(parent.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+                            && directory(source, parent)
+                    })
+            {
+                return false;
+            }
+            if supports(source, r) || super::response_headers::supports(source, r) {
+                return true;
+            }
+            let values = args(source, r.id);
+            match name(source, r).as_str() {
+                "allowoverride" => values.len() == 1 && values[0].eq_ignore_ascii_case("all"),
+                "options" => inactive_options(values),
+                _ => false,
+            }
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+fn inactive_options(values: &[String]) -> bool {
+    if values.len() == 1 && values[0].eq_ignore_ascii_case("all") {
+        return true;
+    }
+    let Some(first) = values.first() else {
+        return false;
+    };
+    let relative = first.starts_with(['+', '-']);
+    values.iter().all(|value| {
+        value.starts_with(['+', '-']) == relative
+            && matches!(
+                value
+                    .strip_prefix(['+', '-'])
+                    .unwrap_or(value)
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "execcgi"
+                    | "followsymlinks"
+                    | "includes"
+                    | "includesnoexec"
+                    | "indexes"
+                    | "multiviews"
+                    | "symlinksifownermatch"
+            )
+    })
+}
+
 pub(super) fn plan(
     source: &Report,
     scope: usize,

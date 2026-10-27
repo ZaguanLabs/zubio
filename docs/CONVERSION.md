@@ -201,12 +201,22 @@ WebSocket capability. Native WebSocket routes require explicit opt-in; enabling
 source upgrades is not part of this initial converter subset. Connection
 limits/timeouts remain native profile values pending deployment budgets. Any
 other directive/context/argument gets a located blocking finding, including
-directory/file policy outside the static contract, unrepresented Location or
+unqualified directory/file policy, unrepresented Location or
 override policy, other auth providers/modules, ProxyPassReverse, unmapped
 headers, URI exclusions, source retry options or FastCGI outside its explicit
 entry contract. A full-root proxy
 mapping introduces no native filesystem handler; this does not waive active
 `.htaccess` analysis for file/PHP migration.
+
+For a narrowly qualified Apache full-root proxy, literal DocumentRoot and known
+literal Directory policy are recorded as inactive for that selected site.
+Reports retain every source occurrence with per-site `inactive_rule_ids` and
+per-evaluation `inactive_scopes`/`inactive_reason`; they receive no generated
+setting pointers. Unknown descendants and other contexts keep their findings.
+Server-level MIME/charset rules can affect proxy responses and remain gated.
+Shared rules keep their meaning for other sites. See
+[ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md)
+for the coverage checks, precise boundary and real Apache/TCP/Unix evidence.
 
 Apache canonical path mode quotes the once-decoded path using RFC 3986 path
 characters, uppercase escapes and merged adjacent slashes, after normal safety

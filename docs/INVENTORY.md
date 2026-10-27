@@ -159,6 +159,16 @@ optimized binary, separately retaining the upstream invalid-range error. Before/
 after checks match all 146 source/component paths, selected process/package/build
 identity and three public/filesystem assets. No production setting is changed.
 
+Checkpoint 42 adds explicit per-site filesystem applicability for qualified
+root proxies. Replay the same 138 config copies, MIME file, module facts and
+deployment contracts with byte-identical discovery. Selected Next.js records
+27 known Directory/child occurrences as inactive and retains 218 findings;
+server-level MIME/index and other unknown policy still block export. Static
+retains 213 findings. Real owned TCP/Unix fixtures separately establish directory
+bypass, active URL restrictions and active MIME/charset response decoration.
+No new target query/application request or production change is performed. See
+[ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md).
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.

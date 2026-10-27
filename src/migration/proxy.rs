@@ -443,6 +443,22 @@ pub(super) fn plan(
     build_plan(source, scope, ids, origin, files, redirect_policy, php).map_err(|issue| vec![issue])
 }
 
+pub(super) fn inactive_filesystem_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+) -> BTreeSet<usize> {
+    if source.source_kind != SourceKind::Apache
+        || apache_listener(source, scope).is_err()
+        || names(source, scope).is_err()
+        || proxy_handler(source, scope, ids, &[None, Some(scope)]).is_err()
+        || !redirects::plan(source, scope, ids).is_ok_and(|redirects| redirects.is_empty())
+    {
+        return BTreeSet::new();
+    }
+    static_files::inactive_for_root_proxy(source, ids)
+}
+
 fn build_plan(
     source: &Report,
     scope: usize,
@@ -582,7 +598,7 @@ fn build_plan(
         if static_files::present(source, ids) {
             return Err(fail(
                 "E_STATIC_CONTRACT",
-                "static declarations require an explicit files target-root/policy contract; they cannot be discarded by a proxy mapping",
+                "remaining file or representation policy cannot be discarded by this proxy mapping; static serving requires an explicit files contract",
             ));
         }
         (proxy_handler(source, scope, ids, &levels)?, BTreeSet::new())

@@ -153,8 +153,13 @@ impl Backend {
                 } else {
                     format!("Content-Length: {}\r\n", body.len())
                 };
+                let content_type = if target.starts_with("/untyped.") {
+                    ""
+                } else {
+                    "Content-Type: text/plain\r\n"
+                };
                 let response = format!(
-                    "HTTP/1.1 {status} Fixture\r\nContent-Type: text/plain\r\n{length}Connection: close\r\nSet-Cookie: one=1; HttpOnly\r\nSet-Cookie: two=2; Secure\r\n{extra}\r\n{}",
+                    "HTTP/1.1 {status} Fixture\r\n{content_type}{length}Connection: close\r\nSet-Cookie: one=1; HttpOnly\r\nSet-Cookie: two=2; Secure\r\n{extra}\r\n{}",
                     if method == "HEAD" || matches!(status, 204 | 304) {
                         ""
                     } else {
@@ -1677,6 +1682,170 @@ fn real_source_static_roots_preserve_files_mime_indexes_redirects_and_conditions
             assert_eq!(
                 inspect(&scratch, kind, &source_text)?.source_sha256,
                 original_fingerprint
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
+fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result {
+    use zubio::{discovery::SourceKind, migration, verify};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison fixture must run unprivileged".into());
+    }
+    for unix in [false, true] {
+        for mime_policy in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(&scratch, unix)?;
+            let root = scratch.path().join("document-root");
+            scratch.write(
+                "document-root/asset",
+                "must never become the proxy response",
+            )?;
+            let override_file = scratch.write(
+                "document-root/.htaccess",
+                "deliberately invalid override contents",
+            )?;
+            let mime = scratch.write("source/mime.types", "application/x-zubio-table zubio\n")?;
+            let launch = common::process_lock();
+            let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let baseline = baseline_port.local_addr()?;
+            let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+            let candidate = candidate_port.local_addr()?;
+            let policy = if mime_policy {
+                format!(
+                    "TypesConfig {mime:?}\nAddType application/x-zubio-active zubio\nAddDefaultCharset UTF-8\n"
+                )
+            } else {
+                String::new()
+            };
+            let source_text = format!(
+                "{policy}DocumentRoot {root:?}\nHeader always set X-Active source\n<Directory />\nRequire all denied\nHeader always set X-Inactive denied-root\n</Directory>\n{}",
+                apache(&format!("<Directory {root:?}>\nOptions Indexes FollowSymLinks\nAllowOverride All\nRequire all denied\nHeader always set X-Inactive document-root\n</Directory>\n<Location />\nAuthMerging Off\nRequire ip 127.0.0.1\n</Location>"))
+                    .replace("127.0.0.1:18080", &baseline.to_string())
+                    .replace("http://127.0.0.1:5880/", &backend.apache)
+            );
+            let source = inspect(&scratch, SourceKind::Apache, &source_text)?;
+            let fingerprint = source.source_sha256.clone();
+            let scope = scopes(&source)[0];
+            let contract = deployment(&source, scratch.path(), &[(scope, "http://public.test")])
+                .replace("127.0.0.1:19090", &candidate.to_string());
+            let compiled = migration::compile(source, contract.as_bytes());
+            assert!(!compiled.report.sites[0].inactive_rule_ids.is_empty());
+            let output = scratch.path().join("export");
+            compiled.write_output(&output)?;
+            if mime_policy {
+                assert!(!compiled.report.candidate_ready);
+                assert!(!output.join("zubio.toml").exists());
+                assert!(
+                    compiled
+                        .report
+                        .issues
+                        .iter()
+                        .any(|i| i.code == "E_STATIC_CONTRACT")
+                );
+                for evaluation in &compiled.report.rules {
+                    let original = &compiled.report.source.rules[evaluation.rule - 1];
+                    if matches!(
+                        original.directive.to_ascii_lowercase().as_str(),
+                        "typesconfig" | "addtype" | "adddefaultcharset"
+                    ) {
+                        assert!(evaluation.inactive_scopes.is_empty());
+                    }
+                }
+            } else {
+                assert!(compiled.report.compatible, "{compiled:?}");
+            }
+            let command = source_command(SourceKind::Apache, &source_text, &scratch)?;
+            drop(baseline_port);
+            let mut source_process = Process::start(command, &scratch, "source", &launch)?;
+            source_process.ready(baseline)?;
+            let mut native = if mime_policy {
+                None
+            } else {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+                command
+                    .arg("run")
+                    .arg("--config")
+                    .arg(output.join("zubio.toml"));
+                drop(candidate_port);
+                let mut native = Process::start(command, &scratch, "candidate", &launch)?;
+                native.ready(candidate)?;
+                Some(native)
+            };
+            drop(launch);
+            if mime_policy {
+                for (path, expected_type) in [
+                    ("/untyped.zubio", "application/x-zubio-active"),
+                    ("/typed.zubio", "text/plain; charset=UTF-8"),
+                ] {
+                    let request = format!(
+                        "GET {path} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                    );
+                    let response =
+                        request_from(baseline, "127.0.0.1".parse()?, request.as_bytes())?;
+                    assert!(response.starts_with("HTTP/1.1 200 "));
+                    assert!(
+                        response
+                            .lines()
+                            .any(|line| line.split_once(':').is_some_and(|(key, value)| key
+                                .eq_ignore_ascii_case("content-type")
+                                && value.trim() == expected_type)),
+                        "{path}: {response}"
+                    );
+                    assert!(!response.to_ascii_lowercase().contains("x-inactive:"));
+                }
+                assert_eq!(backend.accepted.load(Ordering::SeqCst), 2);
+            } else {
+                let cases=scratch.write("cases.toml","schema_version=1\n[[cases]]\nid='proxy-over-existing-file'\nauthority='public.test'\nmethod='GET'\npath='/asset'\nexpected_status=200\n[[cases]]\nid='proxy-over-missing-file'\nauthority='public.test'\nmethod='HEAD'\npath='/missing'\nexpected_status=200\n")?;
+                let report = verify::run(verify::Options {
+                    disposable: false,
+                    baseline: format!("http://{baseline}"),
+                    candidate: format!("http://{candidate}"),
+                    cases,
+                    ca_file: None,
+                })?;
+                assert!(report.passed, "{report:?}");
+                assert_eq!(backend.accepted.load(Ordering::SeqCst), 4);
+                for address in [baseline, candidate] {
+                    let response = request_from(
+                        address,
+                        "127.0.0.1".parse()?,
+                        b"GET /asset HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n",
+                    )?;
+                    assert!(response.starts_with("HTTP/1.1 200 "));
+                    let lower = response.to_ascii_lowercase();
+                    assert!(lower.contains("x-active: source\r\n"));
+                    assert!(!lower.contains("x-inactive:"));
+                    assert!(!response.contains("must never become the proxy response"));
+                    let denied = request_from(
+                        address,
+                        "127.0.0.2".parse()?,
+                        b"GET /asset HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n",
+                    )?;
+                    assert!(
+                        denied.starts_with("HTTP/1.1 403 "),
+                        "active URL access policy must remain effective"
+                    );
+                }
+                assert_eq!(backend.accepted.load(Ordering::SeqCst), 6);
+            }
+            if let Some(native) = native.as_mut() {
+                assert!(native.child.try_wait()?.is_none());
+            }
+            assert_eq!(
+                fs::read_to_string(&override_file)?,
+                "deliberately invalid override contents"
+            );
+            assert_eq!(
+                fs::read_to_string(scratch.path().join("source/server.conf"))?,
+                source_text
+            );
+            assert_eq!(
+                inspect(&scratch, SourceKind::Apache, &source_text)?.source_sha256,
+                fingerprint
             );
         }
     }

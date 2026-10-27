@@ -2101,3 +2101,79 @@ removed or ignored, and neither proposal emits a native file. Record final
 artifact/report identities in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
 This advances M3/M5 without completing converted sites, wider application
 workflows, accepted budgets or final release/recovery/cutover gates.
+
+## Checkpoint 42 — qualify filesystem applicability per proxy site
+
+The root-proxy planner previously treated every recognized filesystem declaration
+as requiring a file-serving contract. Apache's proxy storage phase bypasses the
+core directory/file walks, but later representation processing can still affect
+HTTP proxy responses. Separate these cases through explicit per-site provenance.
+
+Add site `inactive_rule_ids` and evaluation `inactive_scopes`/`inactive_reason`.
+Keep original occurrences, parents, include chains, rule ownership/disposition
+and fingerprint. Only the selected native proxy's planning view excludes known
+inactive occurrences; they receive no generated native-setting pointers. Shared
+rules still affect other sites. Explicit fallback retention remains distinct.
+Unknown descendants retain their own findings even when a parent qualifies.
+
+Require the existing literal site/listener and fixed full-root ProxyPass checks,
+qualified endpoint/Host/reuse policy, no redirects and no file/PHP/redirect
+deployment contract. Qualify literal DocumentRoot and literal absolute Directory
+contexts with direct known static/header children, known Options syntax and
+AllowOverride All. Variables, unresolved conditions, unknown/nested/wildcard/
+regex contexts, unsupported children and unqualified or partial/excluded proxy
+mappings remain gated. This phase result is conditional on the qualified proxy
+model; other unknown hooks/security/application policy still block output.
+
+Add original real Apache TCP/Unix fixtures with an existing local resource of
+different bytes, intentionally invalid `.htaccess`, Directory denies/headers,
+an active global header and a literal URL IP restriction. Apache and generated
+Zubio return backend bytes and successful missing-file HEAD, omit directory
+headers, retain the global header and reject the denied peer before reaching the
+backend. Source/access-file bytes remain unchanged. A separate source-only
+variant proves server MIME policy supplies a missing Content-Type and
+AddDefaultCharset decorates an upstream text/plain response. Its unrepresented
+policy blocks native output. Never discard those globals as inactive merely
+because the resource is proxied.
+
+Regression coverage preserves a shared global rule's blocking meaning for an
+unselected file site and checks source/provenance/report identities. Negative
+cases cover unknown/mixed Options, unsupported children, variables, conditions,
+regex/wildcard/FilesMatch/Proxy contexts, active server representation, reverse
+URL mapping and missing/unqualified root coverage. Replace the older blanket
+literal-Directory rejection example with DirectoryMatch; literal inactivity now
+has direct source-server evidence rather than an assumed static contract.
+Reference request/storage/type phases from supplied Apache source/manual only
+for ideas/invariants; no code/comments/examples/tests are copied.
+
+Full serial validation passes **203 Rust tests**, all **eleven external-runtime
+fixtures enabled and zero ignored**, ten owned roots/unsafe compiler negative
+controls, strict Clippy, optimized build and **41 Python tests** with resource
+warnings treated as errors. Formatting, locked offline fetch and diff checks
+pass. Audit checks 170 packages against 1,378 advisories at RustSec revision
+`3279c99911354c400e1d41e47c7d60e39258b147`, zero findings/warnings; cargo-deny
+passes with its six existing duplicate-version warnings. HTTP runtime,
+dependencies/features and unsafe-code policy are unchanged. Remote CI remains
+unverified.
+
+Verify all 138 protected config copies and the MIME asset, then replay the same
+module facts and deployment contracts. Discovery stays byte-identical to
+checkpoint 37. Static retains **213 findings**. Selected Next.js records **27
+inactive occurrences** (eleven Directory, three Options, four AllowOverride,
+eight Require and one directory-local DirectoryIndex), removing three unmapped
+findings. **218 remain**: 181 unmapped, 33 conditional, three variable and one
+static-contract. Four server-level index declarations, one MIME table and five
+AddType occurrences remain outside the inactive subset. Neither proposal emits
+a native file. The captured source is not rewritten and no operator waiver is
+introduced.
+
+Exact boundaries and next active representation/reverse-map work are in
+[ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md);
+final binary/report identities are in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+Private replay/full-validation/manifest evidence remains ignored under
+`private/fidelity-inventory/checkpoint42/` with 0700 directories/0600 files.
+No target query, production application request or configuration/permission/
+listener change is introduced. Checkpoint 41 retains the latest live read-only
+application comparison and its exact artifact identity. This advances M5 while
+actual converted sites, wider workflows, accepted budgets and final release/
+recovery/cutover gates remain open.

@@ -383,6 +383,16 @@ The unchanged real-site contracts retain 213 static and 221 Next.js findings,
 including inherited filesystem applicability and reverse-map policy. No native
 file is emitted. See [NEXTJS_READONLY.md](NEXTJS_READONLY.md#validated-authority-repeat-checkpoint-41).
 
+Checkpoint 42 records per-site filesystem inactivity for narrowly qualified
+Apache full-root proxies, preserving all source occurrences and other sites'
+policy. Real TCP/Unix comparisons prove directory/override bypass and active URL
+access controls; source-only probes prove MIME/charset can still decorate proxy
+responses. All 203 Rust and 41 Python tests pass. Source replay records 27
+inactive occurrences for selected Next.js and retains 218 findings; active
+server representation and other unknown policy still block export. No new target
+request/change or native real-site file. See
+[ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md).
+
 ### M4 — Implement PHP-FPM safely
 
 **Depends on:** M2; M3's shared stream/admission behavior where reused.
