@@ -1,0 +1,12 @@
+name,passed,elapsed_ms,h1_requests,h2_requests,max_healthy_request_ms,max_active_requests_sampled,max_buffer_reserved_bytes_sampled,received_bytes,frames_received,connection_closed,stream_resets,goaway_codes,ping_acks,settings_acks,refused_streams,resources_drained,rss_before_bytes,rss_after_bytes,fds_before,fds_after
+stalled-tls-handshakes,True,2068.572,10,10,50.883,0,540672,,,,,,,,,True,9306112,9437184,12,12
+slow-http1-headers,True,2046.741,10,10,72.188,0,405504,,,,,,,,,True,9437184,9437184,12,12
+slow-http1-upload,True,2030.564,10,10,57.776,1,401408,,,,,,,,,True,9437184,9437184,12,12
+slow-http1-reader,True,2083.01,10,10,34.727,1,401408,,,,,,,,,True,9437184,9699328,12,12
+slow-http2-uploads,True,3519.381,10,10,34.859,3,663552,159,6,False,2,,0,1,,True,9699328,9699328,12,12
+http2-zero-window-reader,True,3517.753,10,10,11.388,1,266240,208,4,False,1,,0,1,,True,9699328,9699328,12,12
+http2-ping-settings-burst,True,1786.23,10,10,11.003,1,401408,13530,1029,False,0,,512,513,,True,9699328,9699328,12,12
+http2-reset-burst,True,426.735,10,10,11.5,0,135168,74,3,True,0,11,0,1,,True,9699328,9699328,12,12
+http2-excess-streams,True,3517.197,10,10,11.389,2,532480,237,12,False,8,,0,1,6,True,9699328,9699328,12,12
+http2-invalid-continuation,True,426.767,10,10,11.329,0,135168,59,3,True,0,1,0,1,,True,9699328,9699328,12,12
+http2-oversized-header,True,427.995,10,10,11.651,1,266240,84,3,True,0,11,0,1,,True,9699328,9699328,12,12

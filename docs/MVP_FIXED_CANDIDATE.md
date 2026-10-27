@@ -68,6 +68,14 @@ binary/config/certificate restoration and fresh cleanup pass. Both restoration
 builds use fixed source `72d2562`; source-version downgrade and final deployment
 identity/certificate/cutover qualification remain open.
 
+The [unchanged protocol-pressure corpus](MVP_UAT_PRESSURE.md#fixed-executable-repeat)
+also passes on this executable: eleven cases and 244 checked ordinary H1/H2
+responses, including stalls, zero-window/reset/control pressure and malformed
+headers. All request/connection/buffer resources drain; the process never
+restarts and fresh cleanup passes. Sampled RSS growth is 384 KiB, descriptors
+return to baseline, and the largest ordinary-client observation is 72.188 ms.
+Fixture bounds are not production capacity or latency acceptance.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under

@@ -3363,3 +3363,27 @@ update the private acceptance ledger without clearing unrelated findings. Final
 service identity, backend/key access, renewal, accepted workload budgets,
 independent review and authorized cutover/observation remain open. No server
 implementation, existing test, dependency or security invariant changes.
+
+## Fixed-candidate protocol pressure — unchanged bounded corpus
+
+Repeat the eleven existing slow-client/H1/H2 pressure cases on the reproduced
+72d2562 executable. Verify original controller, all three helpers and encoded
+header fixture hashes before launch. Preserve the restricted transient service,
+owned loopback traffic, reduced limits and safety envelope. All eleven cases
+and 244 ordinary health responses pass. Slow requests/readers and zero windows
+release resources; reset/control/excess-stream and malformed-header cases retain
+ordinary service and recover. No process restart occurs.
+
+Observe 1,073 process samples: RSS grows 384 KiB, descriptors peak at 16 from 12
+and return to 12 after each case, buffer reservations peak at 663,552 bytes.
+Record the largest ordinary-client time of 72.188 ms; this is no production SLO
+or controlled comparison. Final connection/request/handshake/upstream/buffer/
+spool/upload/blocking counts are zero. Stop and sandbox preflight pass. A fresh
+read-only query finds no owned tree, loaded unit, MainPID or matching workers.
+
+Publish [the fixed-artifact supplement](MVP_UAT_PRESSURE.md#fixed-executable-repeat)
+and eleven new rows, preserving historical measurements and sealed package.
+Verify exports/source/unit hashes and retain the updated acceptance ledger.
+Production remains untouched. No implementation, existing test, dependency or
+security policy changes. Actual mixed workloads, accepted budgets, independent
+review and final deployment/cutover remain open.

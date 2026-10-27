@@ -130,6 +130,12 @@ Fresh cleanup and five sandbox preflights pass. Restoration switches between
 two builds of the same fixed source; final service/certificate/renewal and public
 cutover/inverse acceptance remain open.
 
+Its [bounded protocol-pressure repeat](MVP_UAT_PRESSURE.md#fixed-executable-repeat)
+also passes eleven unchanged cases and 244 ordinary H1/H2 responses, with
+resource drain, no process restart and independent cleanup. Measurements retain
+their diagnostic fixture scope; accepted production load budgets and independent
+security review remain open.
+
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
 evidence. Its SHA-256 is

@@ -1,5 +1,9 @@
 # Bounded protocol pressure and slow-client recovery
 
+**Artifact note:** the original record below belongs to `c77e42a`. The separate
+[fixed-executable repeat](#fixed-executable-repeat) passes the same corpus;
+older results keep their original identity.
+
 27 October 2026. The reproduced MVP executable passes eleven cases under the
 restricted disposable service on fidelity. Each case serves ten ordinary H1
 and ten ordinary H2 requests concurrently with pressure, then passes recovery
@@ -81,3 +85,53 @@ the bounded static/ordinary-traffic envelope, not exhaustive protocol fuzzing,
 production workload mixes, sustained application streaming/restart load or
 independent security review. Actual application acceptance, agreed resource/
 traffic limits and final deployment/cutover gates remain open.
+
+## Fixed-executable repeat
+
+27 October 2026. Repeat all eleven cases against application source
+`72d2562c914f1d1e72a3ba03de685cfa5f44be85`, reproduced executable SHA-256
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+The [candidate record](MVP_FIXED_CANDIDATE.md) pins its build and source.
+**All cases pass, with 244 checked ordinary H1/H2 responses.**
+
+Controller, all three helpers, case names and fixed encoded headers match the
+original run byte for byte. Reuse the retained encoder receipt for identical
+fixture bytes; no encoder or package is installed on fidelity. Verify every
+input before launching the controller. The same reduced limits, service sandbox,
+TLS trust/name/ALPN checks, timeouts and resource safety envelope apply. No source,
+existing test, dependency or security-policy change.
+
+The [eleven new rows](MVP_FIXED_PRESSURE_RESULTS.csv) retain current measurements
+and actual frame results. Both incomplete H2 uploads reset; the zero-window
+reader resets once. All 512 PINGs/512 extra SETTINGS receive ACKs. The reset burst
+closes its connection with GOAWAY 11, excess streams receive six refusals and
+two later resets, interrupted continuation closes with GOAWAY 1, and oversized
+headers close with GOAWAY 11. Ordinary traffic and subsequent recovery succeed
+in every case. These finite cases do not establish exhaustive conformance or
+absence of vulnerabilities.
+
+Across **1,073 process samples**, RSS grows from 9,306,112 to a peak of
+9,699,328 bytes: **393,216 bytes (384 KiB)** observed growth. Descriptors peak
+at 16 from 12 and return to 12 after each case. The largest sampled buffer
+reservation is 663,552 bytes, within the 1 MiB limit. Sampled admission counts
+remain within their configured bounds. The largest ordinary-client observation
+is **72.188 ms**, including local client setup/overhead; preserve that measurement
+without treating a pass under fixture bounds as an accepted production SLO.
+This run is not a controlled performance comparison with the earlier run.
+
+The process never restarts and generation remains one. Two intentionally stalled
+large responses are partial; all ordinary health responses complete exactly.
+Final connections, active requests, handshakes, upstreams, buffers, spool,
+uploads and blocking tasks are zero. Stop takes 31.581 ms. The sandbox preflight
+passes and all owned workers stop. A fresh read-only query confirms the runtime
+tree absent, unit unloaded, MainPID zero and no matching workers. No production
+service, listener, configuration, permission or data changes.
+
+Protected evidence is under ignored
+`private/mvp-acceptance-72d2562/pressure/`. Raw result SHA-256:
+`c624ff04f1309d36778ea27ba38c32723c77ca89ebdd5c011d9c26489a6341dd`.
+The new export is checked field by field against that result. Source and shipped
+unit hashes remain unchanged. This supplements the unchanged
+[sealed handoff](MVP_FIXED_CANDIDATE_PACKAGE.md), preserving all earlier findings.
+Actual mixed application load, accepted capacity/resource budgets, independent
+review and final deployment/cutover qualification remain open.
