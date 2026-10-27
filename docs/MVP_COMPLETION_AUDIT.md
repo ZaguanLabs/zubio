@@ -168,6 +168,11 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   [controlled three-way cohort](MVP_UAT_COREX_BENCHMARK.md): 54 one-client trials,
   42,898 measured requests, verified bodies/reuse and zero response failures.
   Actual offered load, accepted limits and broader stress remain unqualified.
+  [Eleven bounded protocol/slow-client cases](MVP_UAT_PRESSURE.md) also pass on
+  the reproduced artifact under the restricted service, with 244 checked H1/H2
+  ordinary responses and released resources. This is fixed-envelope evidence;
+  actual mixed workloads, sustained application streaming/restart and accepted
+  production limits still require qualification.
 - Complete security review and broader fuzz/stress runs and final applicable
   advisory/license/source checks. Actual CI execution passes
   [run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045) for the

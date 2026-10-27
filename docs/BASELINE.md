@@ -17,6 +17,10 @@ measured requests, 216 warmups and zero response failures. It records actual
 connection reuse, CPU/RSS/FD and latency/throughput for the one-client fixture.
 It does not set expected production load or accepted budgets; representative
 mixed/slow/H2 and sustained streaming/restart qualification below remains open.
+The separate [bounded pressure run](MVP_UAT_PRESSURE.md) now exercises static
+H1/H2 traffic alongside slow clients and finite protocol bursts. Its sampled
+resource/latency observations support that explicit fixture only; they do not
+set the representative workload or production thresholds requested below.
 
 Authorized [CoreX functional qualification](COREX_QUALIFICATION.md) now proves
 live TCP/Unix persistence and one connect/three reuses through temporary Zubio

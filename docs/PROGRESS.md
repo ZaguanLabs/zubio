@@ -2607,3 +2607,34 @@ immutable UAT package retain their original identities. Remaining qualification
 covers actual workflows, accepted capacity, mixed/slow/H2 and sustained
 stream/restart loads, security review and final deployment/observation gates.
 This is category-2 evidence, with MVP feature/importer scope still frozen.
+
+
+## MVP acceptance qualification — bounded protocol pressure and slow clients
+
+The reproduced c77e42a executable passes eleven cases under the restricted
+transient service on fidelity, with explicitly reduced valid admission/buffer/
+timeout settings. Slow TLS handshakes, H1 headers/uploads/readers, H2 uploads/
+zero windows, 512 PINGs plus 512 SETTINGS, 128 request/reset pairs, excess
+streams, invalid continuation and oversized headers leave ordinary traffic
+usable and release resources. All 244 ordinary H1/H2 statuses and complete
+bodies pass, including baseline/recovery. No production service is changed.
+
+Finite wire/frame/byte/time limits bound the private tester. Fixed trusted
+headers are encoded locally by installed hpack 4.1.0, with recorded source and
+fixture hashes; the target uses only standard Python. No package installation,
+new Cargo dependency or server/importer/test/security implementation change.
+All controls keep their expected assertions and shipped sandbox protections.
+
+Record 1,073 process samples: RSS grows 256 KiB from baseline to a 9,830,400-byte
+peak; descriptors peak at 15 and return to baseline 12 after every case.
+Sampled reservations peak at 532,480 bytes under the 1 MiB configuration ceiling.
+Two intentionally stalled large responses are partial; ordinary responses all
+complete. Final request/socket/handshake/buffer/spool counts are zero. Every
+worker ends, the unit unloads and a fresh target query confirms removed resources.
+
+Publish [the envelope and results](MVP_UAT_PRESSURE.md) and
+[eleven-row export](MVP_UAT_PRESSURE_RESULTS.csv), retaining exact private
+inputs/tools/journal and cleanup. This is bounded category-2 evidence, not
+exhaustive security, accepted capacity or sustained application-stream/restart
+qualification. Actual workflows, owner-accepted limits, independent review and
+final deployment/cutover remain open; MVP feature scope remains frozen.
