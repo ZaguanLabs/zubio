@@ -140,3 +140,9 @@ deployment remains pending until the review and other release gates are met.
 A later [seeded H1 framing/pipeline campaign](MVP_UAT_HTTP1_FRAMING.md) is a
 separate R01/R05 evidence supplement. It is not inside the immutable prepared
 archive, changes no candidate input and supplies no independent review approval.
+
+The later [actual-build desktop browser corpus](MVP_UAT_NEXTJS_BROWSER.md)
+adds selected navigation/search and public-resource observations for R02/R05.
+Its failed controls, revised disposable profile, blocked effects and upstream
+manifest failures remain explicit. It is also separate from the frozen handoff
+and supplies no independent review or final deployment approval.

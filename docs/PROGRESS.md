@@ -3116,3 +3116,46 @@ and expected production demand from the owner while retaining prior findings.
 No production request, service/configuration/permission change, implementation,
 existing test, dependency or security-invariant change occurs. Remaining
 review/application/deployment gates still prevent a production-complete claim.
+
+## MVP application acceptance — actual desktop browser search/navigation
+
+The managed browser still has no connected backend. Check the supported
+fallback: installed Chrome156beta and Node24 can drive a new owned headless
+profile without installing packages or accessing user profiles. Smoke-test DOM
+control and visible sandbox status: namespace/Seccomp enabled. Preserve default
+sandboxing and explicit browser environment. Use the copied actual Next.js
+build and unchanged reproduced MVP in the existing loopback-only app namespace;
+owned Unix bridges/SSH forwards connect direct/native H1 paths to the browser.
+Block third-party page requests before dispatch; supply no real credentials.
+
+Preserve two failed attempts. The first direct control verifies a complete
+positive search then fails replacing input. Qualify corrected native selection/
+focus/range checks with repeated trusted ASCII/Unicode input. The second direct
+flow passes nine checks; its proxy flow exposes an omitted public script and
+a503 consistent with the eight-slot global budget shared across route pools.
+Verify the script as a regular public asset. Retain both failures; no server
+defect is established and no original assertion/test is weakened.
+
+The third disposable profile uses that exact asset,24 global upstream slots,
+four connections/one idle per pool and16MiB buffers, with bounded status sampling
+and resource-status checks. All18 direct/native UI checks pass: root/search,
+positive/Unicode/no-result/short queries, repeat input, article click, browser
+back and query deep link. Ten browser search bodies match full expected objects
+from the pinned55-entry index; no uncaught page exception. Admitted essential
+resources succeed and shared resource statuses agree. Retain27 intentional
+unselected-path Fetch403s, four upstream manifest404s per flow and18 fenced
+page requests. These are not full-site/integration approval.
+
+Native accounting records68 complete responses,17 connects/51 reuses and zero
+partials/active/spool/waiters. Nine idle sockets/1,769,472 buffer bytes remain
+before shutdown;145 snapshots peak at nine upstream sockets/3,145,728 buffers
+and one active request. No saturation or continuous-peak claim. Source55/build354/
+three dependency links and the added public asset remain unchanged. Chrome/
+native/app/relay/tunnel actors stop; fresh local/remote cleanup covers all three
+attempts. Production remains unchanged.
+
+Publish [the scoped browser report](MVP_UAT_NEXTJS_BROWSER.md) and UI/API/resource
+exports; preserve screenshots/tools/results privately. Browser TLS/H2, external
+effects/auth/forms/cookies/upgrade applicability, incremental timing, accepted
+budgets, independent review and final deployment remain open. No server,
+existing test, dependency or security-invariant change is made.

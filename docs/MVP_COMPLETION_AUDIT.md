@@ -150,8 +150,8 @@ Zubio defect has been localized from that probe, and no server change is made.
   Use controlled/disposable data for
   mutations. Handwritten native configuration is valid; it does not declare an
   unsupported source rule translated or authorize dropping security policy.
-- Finish actual application tests: Next.js navigation/hydration/incremental
-  delivery and applicable forms/auth/APIs; custom PHP entry points/uploads;
+- Finish remaining application acceptance: Next.js integrations/incremental
+  delivery and applicable forms/auth/cookies/APIs; custom PHP entry points/uploads;
   CoreX socket permissions/restart/streaming; deployed Nextcloud trust, DAV,
   uploads, discovery and sync clients. Existing fixtures are evidence, not a
   substitute for these tests.
@@ -186,8 +186,13 @@ Zubio defect has been localized from that probe, and no server change is made.
   This is bounded recovery evidence, not final service/capacity acceptance.
   [The controlled analytics API corpus](MVP_UAT_NEXTJS_ANALYTICS.md) passes
   18 H1/H2 POST cases with an owned provider/token and complete form assertions,
-  including provider failures and timeout fallback. Browser discovery currently
-  finds no connected browser; UI acceptance remains pending, not passed.
+  including provider failures and timeout fallback. Managed browser discovery
+  finds no connected browser. A later [owned headless browser corpus](MVP_UAT_NEXTJS_BROWSER.md)
+  passes 18 direct/native H1 UI observations and ten complete search API bodies,
+  including trusted input, hydration-dependent results, navigation/back and deep
+  links. Prior client/profile failures, upstream manifest 404s and fixture
+  prefetch denials remain explicit. This qualifies that desktop corpus, not
+  browser TLS/H2, third-party integrations or final site policy.
   [Two-minute actual-build mixed traffic](MVP_UAT_MIXED_LOAD.md) also passes
   1,200 scheduled H1/H2 observations with measured latency/CPU/resources and
   no missed slots. Native RSS/FDs return to baseline; separate backend RSS

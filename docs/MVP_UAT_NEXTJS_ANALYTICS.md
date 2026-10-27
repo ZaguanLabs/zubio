@@ -3,7 +3,12 @@
 27 October 2026. **All 18 H1/H2 POST cases pass** against the selected actual
 Next.js build, with 15 expected calls to a disposable analytics provider.
 No live provider, production token or production application request is used.
-This advances the API/integration corpus; browser workflows remain untested.
+This corpus advances API/integration checks; browser workflows are recorded
+separately.
+
+The later [owned headless browser corpus](MVP_UAT_NEXTJS_BROWSER.md) separately
+qualifies selected actual search/navigation workflows. It blocks third-party
+page requests and does not qualify the live analytics/comments integration.
 
 Application revision: `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`.
 Reproduced executable SHA-256:
@@ -86,11 +91,10 @@ source/input/tool identities, provider assertions, cleanup and separate
 acceptance snapshot. Result SHA-256:
 `9020ec09f353bebb66eef529bcf1bec2eca77cfb97aaf5ab41ddff96557c2cbd`.
 
-The Browser runtime currently reports no connected browser (`getDefault` fails;
-discovery returns an empty list). No UI action was attempted. Connecting a
-browser is required for the remaining hydration/search/navigation tests; a
-request to enable the browser connection is pending. This is an environment
-constraint, not a missing Zubio feature or a passed browser gate.
+Managed browser discovery during this API cohort returns no connected browser,
+and no UI action is attempted here. The later owned headless fallback qualifies
+the selected search/navigation corpus separately; this API result itself
+supplies no browser observation or live-widget acceptance.
 
 Live analytics authorization/credentials/provider TLS, browser integration and
 other widgets, authentication/form/upgrade applicability, incremental delivery,

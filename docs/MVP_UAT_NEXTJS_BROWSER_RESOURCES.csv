@@ -1,0 +1,16 @@
+flow,resource_type,status,observed_responses
+direct,Document,200,2
+direct,Fetch,200,46
+direct,Image,200,6
+direct,Manifest,404,4
+direct,Other,200,2
+direct,Script,200,31
+direct,Stylesheet,200,2
+proxy,Document,200,2
+proxy,Fetch,200,17
+proxy,Fetch,403,27
+proxy,Image,200,6
+proxy,Manifest,404,4
+proxy,Other,200,7
+proxy,Script,200,27
+proxy,Stylesheet,200,2
