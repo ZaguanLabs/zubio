@@ -1,0 +1,15 @@
+server,case,protocol,passed,status,body_bytes,body_sha256,new_frontend_connections
+origin,root,1.1,True,200,136896,6a2e233e765c5098b3fcbe830867d0cf0f5c62fda60416c9135a9e6363754378,
+origin,asset,1.1,True,200,67659,b5fbecdcb4561ccf2541bcdcc7da0d410256d42b7d622e933131b7850fca53a7,
+origin,search-missing-query,1.1,True,400,45,a5ca317e03886541bfda18678248be0065f4402ca8c35ce2f492a53a8bcaf045,
+origin,search-no-results,1.1,True,200,2,4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945,
+zubio,root,1.1,True,200,136896,6a2e233e765c5098b3fcbe830867d0cf0f5c62fda60416c9135a9e6363754378,1
+zubio,asset,1.1,True,200,67659,b5fbecdcb4561ccf2541bcdcc7da0d410256d42b7d622e933131b7850fca53a7,1
+zubio,search-missing-query,1.1,True,400,45,a5ca317e03886541bfda18678248be0065f4402ca8c35ce2f492a53a8bcaf045,1
+zubio,search-no-results,1.1,True,200,2,4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945,1
+zubio,unknown-denied,1.1,True,403,0,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,1
+zubio,root,2,True,200,136896,6a2e233e765c5098b3fcbe830867d0cf0f5c62fda60416c9135a9e6363754378,1
+zubio,asset,2,True,200,67659,b5fbecdcb4561ccf2541bcdcc7da0d410256d42b7d622e933131b7850fca53a7,1
+zubio,search-missing-query,2,True,400,45,a5ca317e03886541bfda18678248be0065f4402ca8c35ce2f492a53a8bcaf045,1
+zubio,search-no-results,2,True,200,2,4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945,1
+zubio,unknown-denied,2,True,403,0,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,1

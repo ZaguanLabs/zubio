@@ -2739,3 +2739,42 @@ security implementation changes. Publish the expanded
 acceptance snapshot. Feature-complete MVP status remains unchanged; actual
 workflows, accepted load limits, independent review and final deployment
 qualification remain open.
+
+
+## MVP acceptance qualification — isolated actual Next.js build and search API
+
+Inspect the selected application's manifests and source without executing it:
+54 captured files include 44 selected TypeScript/JavaScript files. Search and
+analytics paths are present; empty action/middleware maps do not prove external
+effects, authentication or mutations absent. All selected captures and original
+process/package/build metadata match after testing. This does not refresh
+historical Apache policy or attest every dependency/in-memory instruction.
+
+Prepare a disposable actual-build runtime under installed Bubblewrap. Copy
+354 regular build files/17,173,228 bytes, preserve only three qualified relative
+dependency links, bind application inputs read-only and supply seven checked
+environment values without production credentials/environment files. A separate
+network namespace exposes only loopback. No build/install or production service
+change occurs. Retain failed copy/environment bootstrap attempts and their
+cleanup; the final standalone four-observation bootstrap passes.
+
+Run the reproduced c77e42a MVP in that namespace with a three-path native
+allowlist, full preflight and verified TLS 1.3 H1/H2 clients. Four direct and ten
+frontend observations pass: exact page/asset bytes, search missing-query error,
+empty results and unlisted-path denial. The first proxy run passes response
+checks but fails a fixture counter expectation that counted pre-admission
+denials as admitted. Preserve it; use the documented eight-admitted-request
+scope, retain all ten wire checks and add pool assertions. The final run passes:
+three connects, five reuses, eight complete upstream responses, no active/
+partial requests/spool/waiters/connect failures. Three idle connections and
+589,824 buffer bytes remain before shutdown, distinct from final process cleanup.
+
+Zubio exits zero, the fixture application stops and all owned trees are removed.
+Fresh cleanup finds no matching tree or worker. Publish
+[the isolated-workload record](MVP_UAT_NEXTJS_ISOLATED.md) and
+[14 response rows](MVP_UAT_NEXTJS_ISOLATED_RESULTS.csv). Private evidence retains
+failed/final results, source/build/tool identities and the acceptance snapshot.
+This advances the actual application's disposable workflow fixture and bounded
+API qualification; browser navigation, real search results, controlled external
+integrations, incremental delivery, lifecycle/load and final release gates
+remain open. No server/importer/existing test/security implementation changes.

@@ -113,6 +113,17 @@ reviewed native configuration or explicit whole-site fallback.
 | Identity/routing | Spoofed forwarding headers cannot alter client/protocol/authority decisions; source access restrictions and host/address isolation remain enforced. | Four exact runtime routes and other-path denials checked; actual source/trust qualification remains open. |
 | Lifecycle/resources | Count keep-alive/reuse; dead/slow/restarted backend, queued cancellation, reload/drain and pressure meet recorded budgets without leaks. | Pool reuse/accounting and owned-fixture cleanup checked; actual application restart/load/budgets remain open. |
 
+The later [isolated actual-build fixture](MVP_UAT_NEXTJS_ISOLATED.md) captures
+selected source/manifests and runs the same application's copied build with
+network isolation and read-only inputs. Four direct-origin and ten Zubio H1/H2
+observations pass for page/asset bytes, search error/empty-result responses and
+unlisted-path denials, with pool reuse and cleanup. It supplies a disposable
+backend for the remaining corpus; it does not close browser navigation,
+authentication/integration applicability, incremental delivery or load gates.
+Analytics calls are present, so network isolation and controlled integration
+fixtures are required before expanding browser interactions. Source and build
+captures do not refresh the older Apache source/module binding.
+
 Retain manifests, semantic assertions, first/chunk/completion timings, backend
 counters, resource samples, tool/build identities and cleanup receipts. Record
 a justified not-applicable decision or keep a gate open; inconvenient routes

@@ -165,6 +165,11 @@ Zubio defect has been localized from that probe, and no server change is made.
   executable. [MVP_UAT.md](MVP_UAT.md) records exact identities and limits. The
   upstream Next.js range expectation remains failed; actual wider workflows
   and deployment acceptance remain open. Neither result qualifies conversion.
+  The selected actual Next.js build now also runs in a network-isolated
+  disposable fixture: [four direct and ten H1/H2 observations](MVP_UAT_NEXTJS_ISOLATED.md)
+  pass for page/asset and bounded search API behavior, with stable source/build
+  inputs and cleanup. This prepares wider workflows without production writes;
+  it does not close browser, integration, incremental-delivery or load gates.
 - The same reproduced artifact now passes two selected-model SSE checks through
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the
