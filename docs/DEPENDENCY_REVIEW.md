@@ -320,7 +320,11 @@ requirement and every failing test unchanged. Tmpfs allows fixture executables,
 with nosuid/nodev; it is removed with the job. No host package installation or
 runner/service setting change is required. Retain the registry metadata
 privately; review/refresh the image pin
-with CI updates. A successful real workflow run is still required.
+with CI updates. Actual
+[run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045) passes
+both jobs, including this preflight, all original check steps and the optimized
+build. Its result establishes this CI environment's observed behavior, not
+image/toolchain independence or production workload acceptance.
 
 Source/API review plus tests is not proof of soundness. Monitor the upstream
 [Actix security advisories](https://github.com/actix/actix-web/security/advisories),

@@ -120,12 +120,16 @@ and direct TCP/Unix persistence. Both owned Zubio children exit cleanly and thei
 temporary files are removed; existing CoreX sockets, services and permissions
 are unchanged. Its detailed boundary is in [COREX_QUALIFICATION.md](COREX_QUALIFICATION.md).
 
-Authenticated CI observation now replaces the earlier unverified status:
-[candidate run 1039](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1039)
-passes dependency checks but fails at Python setup before Rust/Python tests or
-safety checks run. The latest documentation run has the same failure. This is
-an open category-2 release gate; skipped checks are not passes. No branch or
-runner setting has been changed.
+Remote CI now passes both jobs and all 18 steps in
+[run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045), workflow
+revision `c1c1c1f99a71c614f0dd24b51d2f5a985ec69129`. Its **201 Rust/41 Python
+tests**, unsafe negative control, Clippy, optimized build and dependency checks
+qualify the unchanged application inputs with the repaired CI environment.
+Eleven existing external-runtime fixtures remain ignored by default in CI;
+the separately enabled local 212-test record and real application checks are
+not relabeled as CI results. Earlier failed/skipped runs stay failed evidence.
+The [safety policy](SAFETY_POLICY.md) records the non-root, anonymous-file-capable
+job environment. No runner setting or production service has been changed.
 
 ## Release remains separate
 

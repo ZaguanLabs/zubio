@@ -69,19 +69,30 @@ See [subprocess fixture coordination](ADR_PROCESS_FIXTURES.md) for the launch
 lock and readiness contract.
 
 Authenticated observation on 27 October 2026 through an existing local `tea`
-profile establishes that Actions and a runner are available. For candidate
-`c77e42a`, [run 1039](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1039)
-passes its dependency job. The Rust job fails in setup-python: Python 3.12 is
-not available for the runner's operating system. Fetch, Python tests, formatting,
-owned-unsafe enforcement, Clippy, Rust tests and build are all skipped. The
-latest documentation run repeats that failure. This is a release qualification
-failure, not successful remote validation. Keep local results separate.
+profile establishes actual remote execution. The original candidate
+[run 1039](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1039) fails at
+Python setup before its Rust checks; it remains failed evidence. The workflow
+now selects a digest-pinned Ubuntu 24.04 runner image, explicitly runs as its
+non-root user, limits compilation to two jobs and supplies a job-private 1 GiB
+tmpfs. A preflight proves non-root execution and anonymous-file support. Existing
+fixture privilege checks and mandatory anonymous-spool startup are preserved.
+All original check commands/action pins remain unchanged.
 
-Runner settings and branch protection have not been changed. Fix and qualify the
-existing CI runtime without dropping checks, lowering the required Python
-version or weakening safety policy. Private run/job/log evidence is retained
-under ignored `private/mvp-acceptance-c77e42a/ci/`. CLI-managed credentials remain
-outside reports and command arguments.
+[Run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045), commit
+`c1c1c1f99a71c614f0dd24b51d2f5a985ec69129`, passes both jobs and all 18 steps:
+41 Python tests, formatting, ten owned roots/compiler unsafe negative control,
+strict Clippy, **201 Rust tests**, optimized build and advisory/deny checks.
+The **eleven preexisting external-runtime fixtures are ignored by default in
+CI**; none is removed or newly ignored. Their separately enabled 212-test local
+record and candidate-specific application checks remain distinct evidence.
+All application inputs match the pinned `c77e42a` source outside docs/CI; no
+server, test, Cargo graph or security control changes were needed.
+
+Runner settings, host packages, production services and branch protection have
+not been changed. Private failed/successful run/job/log and image metadata is
+retained under ignored `private/mvp-acceptance-c77e42a/ci/`. CLI-managed
+credentials remain outside reports and command arguments. The image/toolchain
+trust boundary is recorded in [DEPENDENCY_REVIEW.md](DEPENDENCY_REVIEW.md).
 
 An applicable unresolved vulnerability, owned unsafe code, failed required test
 or an unreviewed significant dependency boundary blocks a release. Fix or update

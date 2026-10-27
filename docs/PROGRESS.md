@@ -2400,3 +2400,38 @@ tests are not passes. Retain private run/job/log evidence and keep CI repair/
 execution in category 2. Representative workload budgets, wider application
 acceptance, independent review and actual operations/rollback remain open.
 No Rust/importer/test/dependency changes are made by this qualification step.
+
+## MVP release qualification — actual CI execution repaired and passed
+
+Use the existing authenticated Gitea CLI to inspect terminal job metadata and
+logs. Candidate run 1039 fails at Python setup because the label-selected OS
+does not supply a supported Python 3.12 installation. Select a digest-pinned
+Ubuntu 24.04 action-compatible image. A root run then correctly fails the
+existing unprivileged fixture; select the image's non-root runner variant and
+explicit user. The following run reaches Rust tests but its filesystem rejects
+FPM's mandatory anonymous-file startup. Supply a job-private 1 GiB tmpfs, with
+exec for fixture programs and nosuid/nodev. Preflight non-root/O_TMPFILE support
+before checks and bound compilation to two jobs. Preserve all original check
+commands, action pins, fixture assertions and startup security requirements.
+
+Workflow revision `c1c1c1f99a71c614f0dd24b51d2f5a985ec69129` now passes
+[run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045): both
+jobs and all 18 steps conclude success. Retained logs prove **201 Rust tests**,
+zero failures and **eleven preexisting ignored external-runtime fixtures**;
+**41 Python tests**, formatting, ten owned roots/compiler unsafe negative
+control, strict Clippy, optimized build and advisory/deny checks pass. Do not
+conflate the default remote suite with the separate local **212 Rust/41 Python**
+record that deliberately enables all eleven fixtures.
+
+Verify all 92 pinned application inputs outside docs/CI still match the `c77e42a`
+UAT archive. No application/test/Cargo implementation or safety policy is
+weakened. Record the CI image's index/platform/config digests, its reviewed
+source and separate native/build trust boundary. Both jobs use actual runner
+execution; local passing commands are no longer a substitute for this gate.
+Failed runs remain failed. Raw API/jobs/logs, metadata, hashes and the terminal
+success summary stay protected in `private/mvp-acceptance-c77e42a/ci/`.
+
+This closes the observed CI execution gate for the unchanged candidate inputs.
+No runner settings, host packages, production services, source rules or socket
+permissions are changed. Wider workload acceptance, agreed load/resource
+budgets, independent review and final deployment/rollback still remain open.

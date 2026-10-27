@@ -12,7 +12,7 @@ against the original functional requirements and retained validation evidence.
 | Remaining work | Decision |
 |---|---|
 | **1. MVP blockers** | **None currently established.** Logging controls, site upload caps and the reproduced aborted-upload defect are closed. No further implementation is required to offer this candidate for UAT. |
-| **2. Acceptance and release qualification** | Still required: reviewed application configurations and actual workflows, agreed load/resource budgets and measurements, security review, CI, service/certificate validation and rollback/cutover rehearsal. These are not missing server features. |
+| **2. Acceptance and release qualification** | Still required: reviewed application configurations and actual workflows, agreed load/resource budgets and measurements, security review, service/certificate validation and rollback/cutover rehearsal. Candidate application checks, same-host reproducibility and actual CI now have the bounded evidence recorded below. These are not missing server features. |
 | **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
 
 The minimum UAT handoff already exists: a validated executable, the
@@ -157,13 +157,18 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the
   candidate-specific bounded live-stream repeat, not load/service acceptance.
-  Authenticated CI evidence establishes a Python-setup failure before checks;
-  repairing and passing that existing workflow remains category 2.
+  The repaired existing CI workflow also passes both jobs in run 1045, with
+  201 Rust tests/41 Python tests and eleven existing external fixtures ignored.
+  The separate fully enabled local record remains 212 Rust tests. CI environment
+  repair changes no server feature, test assertion or security invariant.
 - Agree workload/resource budgets, then measure mixed traffic, slow clients,
   HTTP/2 pressure, memory/FD/spool ceilings and recovery on the final candidate.
   Controlled CoreX benchmark results do not establish production capacity.
-- Complete security review and broader fuzz/stress runs, fresh advisory/license/
-  source checks and real CI execution. Two clean offline builds of candidate
+- Complete security review and broader fuzz/stress runs and final applicable
+  advisory/license/source checks. Actual CI execution passes
+  [run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045) for the
+  unchanged application inputs; exact scope is in [MVP_UAT.md](MVP_UAT.md).
+  Two clean offline builds of candidate
   `c77e42a` already match on this host: 10,240,280 bytes, SHA-256
   `1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
   Evidence is retained in ignored `private/mvp-repro-c77e42a/`; the
