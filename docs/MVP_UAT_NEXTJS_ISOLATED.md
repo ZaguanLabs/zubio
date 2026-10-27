@@ -88,7 +88,12 @@ Final result SHA-256:
 
 ## Remaining acceptance work
 
-The next corpus can use this isolated actual build rather than production data:
+The disposable build supports the remaining workload corpus.
+
+[The subsequent search/article corpus](MVP_UAT_NEXTJS_SEARCH.md) now passes
+complete positive search results, encoded query semantics and article/deep-link
+HTML/HEAD/RSC protocol checks over H1/H2. Browser interactions and delivery
+timing remain separate from those observations.
 
 - Browser hydration, deep links, internal navigation, search with real results,
   query changes/cancellation and client-side sorting/filtering.

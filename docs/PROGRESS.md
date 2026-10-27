@@ -2778,3 +2778,47 @@ This advances the actual application's disposable workflow fixture and bounded
 API qualification; browser navigation, real search results, controlled external
 integrations, incremental delivery, lifecycle/load and final release gates
 remain open. No server/importer/existing test/security implementation changes.
+
+
+## MVP acceptance qualification — actual Next.js search and article protocols
+
+Pin the actual public search index: 55 entries/167,953 bytes. Ordered complete
+result-object expectations cover exact titles, mixed case, duplicate-parameter
+first-value semantics, encoded Unicode and delimiters, and empty queries.
+Expand the isolated actual-build corpus with a search deep link, article
+HTML/title/HEAD, bounded same-article RSC canonicalization and denied paths.
+Keep a native four-path allowlist and the existing no-egress/read-only fixture.
+
+The initial H1 run passes other response checks but fails a cross-request RSC
+body hash. Preserve that failure. Two direct-only repeats independently show
+two changing 22-character values at specific Flight positions, with other data
+unchanged. Original failed response bodies were not retained, so do not claim
+a retrospective byte-level localization. Add a raw byte-forwarding upstream
+observer: qualify exact chunked/trailer and HEAD wire bytes locally and on the
+target. Preserve its first pre-app control failure; complete the target Python
+reader's readinto interface and requalify before the full application run.
+
+The final run passes 12 direct and 26 H1/H2 frontend observations. All 24
+admitted responses match their actual same-request upstream status, body length
+and full unnormalized hash. Separate cross-request RSC semantics permit only
+the two observed key values to vary and require all remaining data to match;
+ordinary response bytes and complete search-result objects remain exact.
+This does not normalize transported bytes or establish early-delivery timing.
+No server/importer/existing test/security implementation changes.
+
+Counters show 24 admitted/completed requests, four connects and 20 reuses;
+observer counts independently agree. Two denied paths never reach the observer.
+No active/partial requests, spool reservations, waiters or connect failures
+remain. Four idle connections and 786,432 reserved buffer bytes are a live-pool
+snapshot before shutdown. Zubio exits zero; the disposable app, observer and
+all owned namespaces stop and are removed. Fresh cleanup finds no matching
+worker/tree; 55 source/index/config records, selected original process/package/
+build metadata, 354 build-file hashes and three dependency links remain stable.
+Runtime tool hashes match the bootstrap record.
+
+Publish [the search/article record](MVP_UAT_NEXTJS_SEARCH.md) and
+[38 final-run response rows](MVP_UAT_NEXTJS_SEARCH_RESULTS.csv), retaining failed
+runs/controls and direct-repeat diagnostics privately. Browser hydration,
+interaction/navigation, controlled integrations, incremental timing, lifecycle/
+mixed-load budgets and independent review/final deployment remain open.
+Existing upstream-range and unclassified CoreX findings retain their status.

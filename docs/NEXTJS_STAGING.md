@@ -124,6 +124,14 @@ Analytics calls are present, so network isolation and controlled integration
 fixtures are required before expanding browser interactions. Source and build
 captures do not refresh the older Apache source/module binding.
 
+[The subsequent search/article protocol corpus](MVP_UAT_NEXTJS_SEARCH.md) adds
+complete result objects and query handling, search/article deep links,
+HTML/HEAD/RSC and denial checks: 12 direct and 26 H1/H2 observations pass.
+Same-request upstream observations verify all 24 admitted response bodies
+without normalization; separate RSC semantics permit only two observed variable
+values. Initial failed comparison/control evidence remains. Actual browser
+interactions, incremental delivery, integrations and lifecycle/load remain open.
+
 Retain manifests, semantic assertions, first/chunk/completion timings, backend
 counters, resource samples, tool/build identities and cleanup receipts. Record
 a justified not-applicable decision or keep a gate open; inconvenient routes

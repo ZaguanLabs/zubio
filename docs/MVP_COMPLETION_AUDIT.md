@@ -170,6 +170,12 @@ Zubio defect has been localized from that probe, and no server change is made.
   pass for page/asset and bounded search API behavior, with stable source/build
   inputs and cleanup. This prepares wider workflows without production writes;
   it does not close browser, integration, incremental-delivery or load gates.
+  A later [search/article protocol corpus](MVP_UAT_NEXTJS_SEARCH.md) passes
+  12 direct and 26 H1/H2 observations, including complete positive/encoded
+  search results and article HTML/HEAD/RSC. Same-request upstream hashes prove
+  body preservation despite two observed variable cross-request RSC values;
+  failed initial comparison/control records remain. Browser/timing gates stay
+  open; no server implementation change is justified by these observations.
 - The same reproduced artifact now passes two selected-model SSE checks through
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the
