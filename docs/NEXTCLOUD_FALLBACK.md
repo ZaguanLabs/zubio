@@ -6,6 +6,11 @@ and chunked-upload assembly. The deployed application's complete fallback is not
 Keep Apache responsible for the whole application. Native Nextcloud PHP hosting
 remains outside this release's initial migration path.
 
+The [reproduced B3-fixed candidate repeat](MVP_FIXED_NEXTCLOUD.md) now passes
+the same 268-case corpus on commit `72d2562`'s executable. Runtime/source guards
+and fresh cleanup pass. The earlier checkpoint records below retain their own
+identities; neither cohort establishes deployed-site acceptance.
+
 ## Observed evidence
 
 Read-only SSH inspection on 26 October 2026 examined 28 literal DocumentRoot/

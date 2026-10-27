@@ -3305,3 +3305,35 @@ screenshots and credential inputs are excluded; no service is installed or
 activated. Wider fixed-candidate acceptance, application/load decisions,
 independent review and authorized deployment remain open. No implementation,
 existing test, dependency version or security policy changes.
+
+## Fixed-candidate application qualification — Nextcloud/PHP repeat
+
+Repeat the original disposable Nextcloud 34.0.2 corpus with the reproduced
+72d2562 executable. All five checker/fixture/support/probe hashes match the
+original run; no case or assertion changes. The outer supervisor adds only an
+early owned-root receipt and total deadline. Reverify the identical publisher-
+verified archive and installed PHP/FPM 8.3.36, curl/Apache and selected modules.
+Use new private configuration, SQLite/data/session/upload paths and dummy
+credentials; no production application configuration or data is loaded.
+
+All 268 observations pass: 134 Apache baseline/134 native, split 134 H1/134 H2.
+Session/CSRF/cookie identity and logout revocation pass for all four cohorts.
+DAV and exact binary/range/conditional operations pass. All four resumable
+cohorts assemble the expected 5,296,141-byte file after a new-connection resume,
+and abort/remove uploads without altering the completed file. Native fixed-
+script PHP forms/PATH_INFO/httpoxy/session/multipart checks retain their
+distinct fix_pathinfo contract. Complete case/method/status/protocol sequence
+matches the prior run; dynamic bodies retain their semantic assertions.
+
+Native accounting records 134 complete responses, 12 connects/122 reuses and
+zero partial/active/spool/upload/blocking/waiters. One idle connection/196,608
+buffer bytes remains until shutdown. Owned actors stop, runtime empties and the
+whole temporary tree/archive is removed. Fresh read-only cleanup and before/
+after runtime/source checks pass. A late progress observation supplies no
+verdict; terminal receipts and the independent cleanup check are authoritative.
+
+Publish [the fixed-artifact report](MVP_FIXED_NEXTCLOUD.md) and 268 redacted rows
+as a supplement to the unchanged sealed handoff. Deployed merged/env trust,
+apps/storage/clients, production upload sizes and final service/load/review/
+deployment gates remain open. No implementation, existing test, dependency,
+security policy or production-service change.

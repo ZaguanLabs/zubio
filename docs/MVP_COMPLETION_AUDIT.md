@@ -18,6 +18,9 @@ RSC cancellation repeat on the reproduced executable. Its broader workload
 and deployment gates remain open. The
 [updated UAT/review handoff](MVP_FIXED_SECURITY_REVIEW.md) now preserves the
 fixed source, artifact and unchanged dependency/notice inputs for qualification.
+The same reproduced fixed executable now also passes a
+[268-case disposable Nextcloud/PHP repeat](MVP_FIXED_NEXTCLOUD.md); the deployed
+application's trust, enabled apps/storage and sync-client acceptance remain open.
 
 | Remaining work | Decision |
 |---|---|

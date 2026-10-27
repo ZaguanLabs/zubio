@@ -117,6 +117,12 @@ also passes its own twelve-case/twelve-control repeat. The following table
 retains the older candidate's identities; it does not qualify either new
 executable automatically.
 
+The reproduced fixed executable subsequently passes its own
+[268-case disposable Nextcloud/PHP repeat](MVP_FIXED_NEXTCLOUD.md), with 134
+baseline/134 native observations across H1/H2 and verified runtime/cleanup.
+Deployed trust, apps/storage/clients and wider release gates remain open. This
+new supplement does not replace the historical rows below.
+
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
 evidence. Its SHA-256 is

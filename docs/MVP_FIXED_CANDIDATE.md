@@ -53,6 +53,13 @@ accounting is six requests/four complete/two partial, three connects/three reuse
 zero active/spool/waiters and one idle connection/196,608 buffer bytes before
 shutdown. Owned actors stop and a fresh check finds no staging root/worker.
 
+A later [fixed-artifact Nextcloud repeat](MVP_FIXED_NEXTCLOUD.md) also passes
+268 disposable H1/H2 observations: 134 Apache baseline and 134 native, including
+session/CSRF/DAV, exact binary/resumable uploads and native PHP probes. Original
+checker assertions and runtime hashes match; cleanup passes. This is bounded
+fresh-instance acceptance, not qualification of the deployed site's policy,
+storage, sync clients or final service profile.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under
