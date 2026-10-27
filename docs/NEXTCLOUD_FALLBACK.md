@@ -32,6 +32,13 @@ enabled apps, trust/upload policy and the proposed fallback listener remain
 unqualified. No authenticated production request or mutation occurs. See
 [SITE_CANDIDATES.md](SITE_CANDIDATES.md#nextcloud-runtime-association-and-limits).
 
+A later [literal trust-file observation](MVP_UAT_NEXTCLOUD_TRUST.md) verifies
+the installed version/configuration-loader sources and reads only structural
+summaries from one stable configuration file. It finds two trusted domains,
+HTTPS overwrite settings and no literal trusted-proxy entry. Environment/merged
+inputs, effective identity policy and actual fallback deployment remain
+unqualified; no configuration, PHP execution or application request is made.
+
 Private evidence indices under `private/fidelity-inventory/`:
 
 - `application-version-probe-1792996507295569100.json`: literal version file,

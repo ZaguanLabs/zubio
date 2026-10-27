@@ -165,6 +165,10 @@ Zubio defect has been localized from that probe, and no server change is made.
   executable. [MVP_UAT.md](MVP_UAT.md) records exact identities and limits. The
   upstream Next.js range expectation remains failed; actual wider workflows
   and deployment acceptance remain open. Neither result qualifies conversion.
+  [The deployed Nextcloud trust-file observation](MVP_UAT_NEXTCLOUD_TRUST.md)
+  adds stable source/configuration fingerprints and nine value-free summaries.
+  It does not establish request-time environment/merged policy, enabled apps
+  or actual fallback acceptance, and changes no production configuration.
   The selected actual Next.js build now also runs in a network-isolated
   disposable fixture: [four direct and ten H1/H2 observations](MVP_UAT_NEXTJS_ISOLATED.md)
   pass for page/asset and bounded search API behavior, with stable source/build

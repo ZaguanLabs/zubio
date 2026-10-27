@@ -1,0 +1,10 @@
+key,present_in_observed_file,literal_type,string_list_elements,https,userinfo_present
+trusted_domains,True,array,2,,
+trusted_proxies,False,,,,
+forwarded_for_headers,False,,,,
+overwritehost,False,,,,
+overwriteprotocol,True,str,,True,
+overwritewebroot,False,,,,
+overwritecondaddr,False,,,,
+overwrite.cli.url,True,str,,True,False
+htaccess.RewriteBase,False,,,,

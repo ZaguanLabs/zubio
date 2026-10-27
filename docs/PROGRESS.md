@@ -3054,3 +3054,33 @@ as a separate supplement to the immutable review handoff. No production request,
 credential, model call, implementation or security-policy change. Plain H1,
 finite header cases and application writes do not establish TLS/H2/body-error,
 coverage-guided fuzzing, sustained-load or independent-review completion.
+
+## MVP deployment evidence — deployed Nextcloud literal trust settings
+
+Recheck browser discovery: no connected browser, so UI workflows remain pending.
+Advance the deployed Nextcloud profile independently through read-only SSH.
+The installed root and version-file fingerprint match the earlier observation.
+One ordinary-account metadata query finds a regular mode0640 configuration
+that is not readable to that account; no permission is changed.
+
+Use a bounded privileged reader with read-only regular-file opens, nonblocking
+shared locks and stable metadata checks. Match both installed loader files to
+retrieved version-pinned34.0.2 public source hashes. Parse the sole default-
+directory configuration as literals without running PHP or application code.
+Return only nine-key presence/type/count/boolean summaries: two trusted domains,
+HTTPS protocol/CLI URL, no literal trusted_proxies or other listed overrides.
+No raw setting, domain, address, path or credential value enters the export.
+Two observations and file fingerprints agree; an in-memory guard checks actual
+secret fields are absent from the serialized response. Parser controls reject
+dynamic expressions, duplicate root keys and extra code without evaluation.
+
+Publish [the scoped trust-file observation](MVP_UAT_NEXTCLOUD_TRUST.md) and
+[nine redacted rows](MVP_UAT_NEXTCLOUD_TRUST_RESULTS.csv), preserving protected
+inputs, sources, reader controls and receipts. Upstream loader semantics permit
+merged configuration, an alternate directory and NC_ environment overrides;
+none is assumed absent in the actual request environment. Effective Apache/
+FPM identity policy, enabled apps, staging data/clients and a reviewed concrete
+fallback proposal still remain. No vulnerability or automatic config edit is
+inferred from the current direct-Apache deployment's file settings. No native
+implementation/test/dependency/security-policy change, production HTTP/DB/occ
+request, application-code execution or service/permission mutation occurs.
