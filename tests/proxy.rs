@@ -556,6 +556,102 @@ fn configure_fallback(server: &Server) -> Result {
     Ok(())
 }
 
+fn configure_validated_authority(server: &Server) -> Result {
+    let text = std::fs::read_to_string(&server.config)?
+        .replace(
+            "names = [\"public.test\"]",
+            "names = [\"public.test\", \"alias.test\"]",
+        )
+        .replace(
+            "websocket = true",
+            "authority_policy = \"validated_request\"\nwebsocket = true",
+        );
+    std::fs::write(&server.config, text)?;
+    assert_eq!(
+        zubio::server::control(&server.config, true)?["reloaded"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_validated_authority_preserves_aliases_with_reuse_and_keeps_namespace_guards()
+-> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(
+            &scratch,
+            &backend.endpoint,
+            "connections=1\nidle_connections=1",
+        )?;
+        configure_validated_authority(&server)?;
+        for host in ["ALIAS.test:80", "public.test", "alias.test:080"] {
+            let request = format!(
+                "GET /ordinary?owned=1 HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Host: hostile.test\r\nForwarded: host=hostile.test;proto=https\r\nX-Forwarded-For: 203.0.113.9\r\nX_Forwarded_For: 203.0.113.10\r\nX-Forwarded-Proto: https\r\nX-Remote-User: administrator\r\nConnection: close, X-Hop\r\nX-Hop: secret\r\n\r\n"
+            );
+            assert!(
+                server
+                    .raw(request.as_bytes())
+                    .await?
+                    .starts_with("HTTP/1.1 200 ")
+            );
+        }
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+        let status = zubio::server::control(&server.config, false)?;
+        assert_eq!(status["pools"][0]["connects"], 1);
+        assert_eq!(status["pools"][0]["reuses"], 2);
+        for (path, host, expected) in [
+            ("/.env", "public.test", 403),
+            ("/files/secrets.key", "alias.test", 403),
+            ("/files/archive.bak", "public.test", 403),
+            ("/ordinary", "public.test:81", 400),
+            ("/ordinary", "unowned.test", 404),
+            ("/ordinary", "alias.test.", 400),
+        ] {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            assert!(
+                server
+                    .raw(request.as_bytes())
+                    .await?
+                    .starts_with(&format!("HTTP/1.1 {expected} "))
+            );
+        }
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
+        {
+            let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+            assert_eq!(records.len(), 3);
+            for (record, host) in
+                records
+                    .iter()
+                    .zip(["ALIAS.test:80", "public.test", "alias.test:080"])
+            {
+                assert_eq!(record.headers["host"], host);
+                assert_eq!(record.headers["x-forwarded-host"], host);
+                assert_eq!(record.headers["x-forwarded-for"], "127.0.0.1");
+                assert_eq!(record.headers["x-forwarded-proto"], "http");
+                for name in ["x_forwarded_for", "x-remote-user", "x-hop"] {
+                    assert!(!record.headers.contains_key(name));
+                }
+            }
+        }
+        let mut socket = tokio::net::TcpStream::connect(server.address).await?;
+        let opening = String::from_utf8(websocket_opening("/ws", "")?)?
+            .replace("Host: public.test", "Host: ALIAS.test:80");
+        socket.write_all(opening.as_bytes()).await?;
+        assert!(read_head(&mut socket).await?.starts_with("HTTP/1.1 101 "));
+        socket.write_all(&masked_frame(0x88, b"")?).await?;
+        let mut close = [0; 2];
+        tokio::time::timeout(Duration::from_secs(3), socket.read_exact(&mut close)).await??;
+        assert_eq!(close, [0x88, 0]);
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[3].headers["host"], "ALIAS.test:80");
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apache_fallback_preserves_authority_and_application_namespace_with_trusted_identity()
 -> Result {
@@ -1213,6 +1309,72 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].headers["x-forwarded-proto"], "https");
         assert_eq!(records[0].body, b"HTTP2 upload".as_slice());
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tls_http2_native_proxy_validates_authority_without_delegating_namespace() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
+        configure_validated_authority(&server)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+            scratch.path().join("tls.pem"),
+        )?)?)?;
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                ServerName::try_from("public.test")?,
+                tokio::net::TcpStream::connect(server.address).await?,
+            )
+            .await?;
+        let (mut client, connection) = h2::client::handshake(socket).await?;
+        let task = tokio::spawn(connection);
+        for (authority, path, host, expected) in [
+            ("ALIAS.test:443", "/ordinary?owned=1", None, 200),
+            ("alias.test:80", "/ordinary", None, 400),
+            ("ALIAS.test:443", "/.env", None, 403),
+            ("ALIAS.test:443", "/ordinary", Some("public.test"), 400),
+            ("unowned.test", "/ordinary", None, 404),
+        ] {
+            let mut request = http::Request::builder()
+                .method("PUT")
+                .uri(format!("https://{authority}{path}"))
+                .header("x-forwarded-proto", "http")
+                .header("x-forwarded-host", "hostile.test")
+                .header("x_forwarded_for", "203.0.113.9");
+            if let Some(host) = host {
+                request = request.header("host", host);
+            }
+            let (response, mut upload) = client.send_request(request.body(())?, false)?;
+            upload.send_data(Bytes::from_static(b"disposable fixture"), true)?;
+            let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+            assert_eq!(response.status(), expected);
+            let mut body = response.into_body();
+            while let Some(data) = body.data().await {
+                let data = data?;
+                body.flow_control().release_capacity(data.len())?;
+            }
+        }
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].headers["host"], "ALIAS.test:443");
+        assert_eq!(records[0].headers["x-forwarded-host"], "ALIAS.test:443");
+        assert_eq!(records[0].headers["x-forwarded-proto"], "https");
+        assert_eq!(records[0].headers["x-forwarded-for"], "127.0.0.1");
+        assert!(!records[0].headers.contains_key("x_forwarded_for"));
+        assert_eq!(records[0].body.as_ref(), b"disposable fixture");
         task.abort();
     }
     Ok(())

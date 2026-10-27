@@ -1,7 +1,9 @@
 # Real Next.js read-only proxy comparison
 
-Status: checkpoint 39, 27 October 2026. Runtime comparison passes; source
+Status: checkpoint 41, 27 October 2026. Runtime comparison passes; source
 conversion, the wider application suite and deployment remain unqualified.
+The original checkpoint-39 evidence below is preserved; the validated-authority
+repeat and its new artifact identity are recorded at the end.
 
 ## Application and boundary
 
@@ -136,3 +138,57 @@ Blocked proposal report SHA-256:
 `dc76bdf5a1338dc94652e9c997136e1f636c3f2d4ac419e42d3ad6c2e1babccd`.
 Tested Zubio binary SHA-256:
 `2a090ad71819830236a4887a6ef265efdcd9692631c2b476a440ebaff827bd44`.
+
+## Validated-authority repeat: checkpoint 41
+
+Repeat the identical bounded GET/HEAD corpus using the new optimized runtime and
+explicit `authority_policy = "validated_request"` on all four handcrafted routes.
+The fixed backend and native unknown/secret-path guards remain in force. This
+exercises Host preservation through the shared validated-authority path; it does
+not qualify source conversion or other public aliases absent from this corpus.
+
+All **50 paired comparisons** pass again: 25 per frontend protocol, 100
+Apache/Zubio responses plus 50 direct-origin references and two denied native
+unknown paths. The result remains `runtime_passed = true`,
+`source_header_policy_parity = true`, `application_expectations_passed = false`
+and `deployment_qualified = false`. Direct origin and both frontends still return
+the same **500** for the three unsatisfiable asset ranges in each protocol.
+No expected 416 is relabeled as passed. The explicit captured HSTS fixture
+mapping and semantic Vary comparison remain unchanged.
+
+Four native pools settle at **6 connects, 44 reuses and 50 completed responses**,
+with zero connection failures, waiters, partial responses or spool use. H1
+frontend counts remain Apache four/Zubio one; the direct-origin reference uses
+one H1 connection. H2 uses a fresh verified TLS connection per exchange. These
+are reuse observations, not accepted capacity, performance, multiplexing or
+incremental-delivery evidence.
+
+Before/after guards match all 146 recorded source/component paths, selected
+process/package/build identity and the three filesystem/public asset hashes.
+Both owned children exit, the temporary namespace/key/sockets are removed and
+zero children remain. No production service/configuration/permission change,
+build, restart, application credentials or mutating request is introduced.
+
+Full validation now passes **200 Rust tests**, all ten external-runtime fixtures
+enabled, and **41 Python tests**, including resource-warning checks. Unsafe-code
+negative controls, strict Clippy, optimized build, formatting, locked offline
+fetch, audit and cargo-deny pass. Dependencies/features are unchanged.
+
+The protected source/contracts replay with byte-identical inspection. Narrow
+Apache Host/worker defaults now qualify; **221 findings** remain (184 unmapped,
+33 conditional, three variable and one static-contract). Inherited filesystem
+applicability, ProxyPassReverse and other unknown policy still block native
+output. The runtime file remains handcrafted. Next steps are source qualification,
+generated staging, disposable application workflows and accepted release budgets.
+
+[NEXTJS_READONLY_AUTHORITY_RESULTS.csv](NEXTJS_READONLY_AUTHORITY_RESULTS.csv)
+contains this repeat's 100 redacted response rows. Preserve the original
+checkpoint-39 CSV and report separately. Private input/helper snapshots, before/
+after guards, report and checksums are in ignored
+`private/fidelity-inventory/checkpoint41-runtime/`; source replay and full
+validation are in `checkpoint41/`, with 0700 directories and 0600 files.
+
+Repeat report SHA-256:
+`8905f8e6e98bbf82566cd3446d6d8f009b10ee9e2937c8c2a9a77612dd8f439a`.
+Tested optimized binary SHA-256:
+`876e97d8c52ea7275b87dac2e4e5b39d7a7f9b7f4476fabb536fdce0e3526609`.

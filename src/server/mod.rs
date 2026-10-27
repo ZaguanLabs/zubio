@@ -443,7 +443,7 @@ struct RequestContext {
     version: Version,
     uri: Uri,
     headers: HeaderMap,
-    fallback_authority: Option<String>,
+    validated_authority: Option<String>,
     secure: bool,
     lease: RequestLease,
 }
@@ -552,8 +552,16 @@ impl RequestContext {
             }
             _ => {}
         }
-        let fallback_authority = if delegated {
-            Some(routing::fallback_authority(
+        let preserve_authority = delegated
+            || matches!(
+                route.handler,
+                Handler::Proxy {
+                    authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
+                    ..
+                }
+            );
+        let validated_authority = if preserve_authority {
+            Some(routing::validated_request_authority(
                 &headers,
                 &uri,
                 version,
@@ -616,7 +624,7 @@ impl RequestContext {
         let mut context = Self {
             endpoints,
             response_headers_applied: false,
-            fallback_authority,
+            validated_authority,
             generation,
             site: site_index,
             route: route_index,

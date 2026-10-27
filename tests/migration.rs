@@ -1476,6 +1476,105 @@ fn fallback_limits_pool_and_unix_endpoint_remain_typed_and_preflighted() -> Resu
 }
 
 #[test]
+fn apache_reverse_proxy_defaults_host_preservation_and_reuse_are_explicit_in_output() -> Result {
+    let scratch = common::Scratch::new()?;
+    for (host, option, expected_host, reuse) in [
+        ("", "", "configured", true),
+        ("ProxyPreserveHost On\n", "", "validated_request", true),
+        (
+            "ProxyPreserveHost oFf\n",
+            " disablereuse=off",
+            "configured",
+            true,
+        ),
+        (
+            "ProxyPreserveHost ON\n",
+            " disablereuse=on",
+            "validated_request",
+            false,
+        ),
+    ] {
+        let text = apache("")
+            .replace("ProxyRequests Off\n", "")
+            .replace("ProxyPreserveHost Off\n", host)
+            .replace(" disablereuse=on", option);
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        );
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.report.candidate_ready, "{compiled:?}");
+        let native: toml::Value = toml::from_str(
+            compiled
+                .candidate()
+                .ok_or("missing default-policy candidate")?,
+        )?;
+        assert_eq!(
+            native["sites"][0]["routes"][0]["handler"]["authority_policy"].as_str(),
+            Some(expected_host)
+        );
+        assert_eq!(
+            native["upstreams"][0]["pool"]["reuse"].as_bool(),
+            Some(reuse)
+        );
+        assert_eq!(
+            native["upstreams"][0]["pool"]["idle_connections"].as_integer() == Some(0),
+            !reuse
+        );
+    }
+    let inherited = apache("ProxyPreserveHost Off").replace(
+        "ProxyPreserveHost Off\n<VirtualHost",
+        "ProxyPreserveHost On\n<VirtualHost",
+    );
+    let compiled = compile(&scratch, SourceKind::Apache, &inherited)?;
+    assert!(compiled.report.candidate_ready, "{compiled:?}");
+    assert!(
+        compiled
+            .candidate()
+            .ok_or("missing override candidate")?
+            .contains("authority_policy = \"configured\"")
+    );
+    for extra in [
+        "ProxyPreserveHost invalid",
+        "ProxyPreserveHost On\nProxyPreserveHost Off",
+        "<IfModule unobserved_module>\nProxyRequests On\n</IfModule>",
+        "<Location />\nProxyPreserveHost On\n</Location>",
+        "ProxyPassReverse / http://127.0.0.1:5880/",
+    ] {
+        let text = apache(extra).replace("ProxyPreserveHost Off\n<VirtualHost", "<VirtualHost");
+        assert!(
+            compile(&scratch, SourceKind::Apache, &text)?
+                .candidate()
+                .is_none()
+        );
+    }
+    for replacement in [
+        "timeout=15",
+        "disablereuse=off disablereuse=on",
+        "enablereuse=on",
+    ] {
+        let text = apache("").replace("disablereuse=on", replacement);
+        assert!(
+            compile(&scratch, SourceKind::Apache, &text)?
+                .candidate()
+                .is_none()
+        );
+    }
+    assert!(
+        compile(
+            &scratch,
+            SourceKind::Apache,
+            &apache("").replace("ProxyRequests Off", "ProxyRequests On")
+        )?
+        .candidate()
+        .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn both_proxy_subsets_emit_deterministic_preflighted_candidates_and_provenance() -> Result {
     for (kind, text, target) in [
         (SourceKind::Apache, apache(""), "canonical"),

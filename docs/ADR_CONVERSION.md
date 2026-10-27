@@ -36,8 +36,8 @@ wildcard/inheritance support or evidence that a real site is ready to migrate.
 
 The initial subset is in [CONVERSION.md](CONVERSION.md); literal address-policy
 semantics and evidence are in [ADR_SOURCE_ACCESS.md](ADR_SOURCE_ACCESS.md).
-The proxy subset requires explicit HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
-policies. Adding an unqualified route, unknown auth/module/header/filesystem behavior,
+The proxy subset requires qualified HTTP/Host/buffering/reuse/no-next-upstream/no-redirect-rewrite
+policies, including the narrow Apache defaults below. Adding an unqualified route, unknown auth/module/header/filesystem behavior,
 URI replacement or ambiguous context cannot retain a previously successful
 native export. Broader PHP/routing/access/header policy and active
 `.htaccess` analysis remain unimplemented. Static file/override/MIME semantics are
@@ -102,6 +102,39 @@ The supplied Apache 2.4.69 manual
 `modules/ssl/ssl_engine_init.c` inform these invariants. No implementation,
 examples, comments or tests are copied from them. This qualifies a declaration
 shape, not other Protocols/TLS/module defaults or complete application policy.
+
+## Apache Host preservation and worker defaults
+
+Qualify absent `ProxyRequests` and `ProxyPreserveHost` as their documented Off
+defaults only after normal scope/inheritance/condition checks. Explicit forward
+proxy activation remains blocking. Global/site Host preservation On emits
+`authority_policy = "validated_request"`; unsupported section overrides and
+duplicate/unresolved scalars remain blocking.
+
+Share the existing fallback authority validator with ordinary proxies: names
+must belong to the matched site, HTTP2 authority and Host must agree, and an
+explicit port must match the declared public origin. Preserve accepted spelling
+and aliases in backend Host/trusted forwarding authority. The fixed endpoint,
+native secret-path guards, trusted peer/scheme metadata and no-replay rule remain
+in force. Namespace delegation remains exclusive to explicit Apache fallback.
+
+A fixed root ProxyPass without worker parameters, or with only
+`disablereuse=off`, enables the bounded native pool. `disablereuse=on` keeps the
+closed-pool mapping. Native pool limits deliberately replace Apache's
+process/thread-derived capacity; this is not accepted production sizing.
+Other parameters, URI replacement, reverse URL rewriting and upgrades remain
+separate qualification gates.
+
+Independent H1/H2 tests cover TCP/Unix, aliases, spoofed identity, public-port
+rejection and secret-path guards; H1 also proves sequential reuse and WebSocket
+Host preservation. Extend the real Apache/generated TCP/Unix comparison with
+Host On, aliases, absent ProxyRequests and default reuse. Its original backend
+closes each response, so the separate persistent-backend test establishes reuse.
+The supplied Apache manual `docs/manual/mod/mod_proxy.html.en` (ProxyRequests,
+ProxyPreserveHost and ProxyPass worker parameters) and proxy configuration/request
+construction code inform these invariants. No upstream code/comments/tests or
+examples are copied. Inherited file policy and ProxyPassReverse still block the
+selected real application's native proposal.
 
 ## Reference source review
 

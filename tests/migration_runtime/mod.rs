@@ -1690,7 +1690,11 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
-    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+    for (kind, preserve) in [
+        (SourceKind::Apache, false),
+        (SourceKind::Apache, true),
+        (SourceKind::Nginx, false),
+    ] {
         for unix in [false, true] {
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(&scratch, unix)?;
@@ -1711,6 +1715,18 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
                     .replace("127.0.0.1:18080", &baseline.to_string())
                     .replace("http://127.0.0.1:5880", &backend.nginx)
                     .replace(&format!("server {{ listen {baseline}"),&format!("server {{listen {default_address};server_name _;location / {{proxy_pass {};}}}}\nserver {{listen {other_address};server_name public.test;location / {{proxy_pass {};}}}}\nserver {{ listen {baseline}",other_backend.nginx,other_backend.nginx)),
+            };
+            let source_text = if preserve {
+                source_text
+                    .replace("ProxyPreserveHost Off", "ProxyPreserveHost On")
+                    .replace("ProxyRequests Off\n", "")
+                    .replace(" disablereuse=on", "")
+                    .replace(
+                        "ServerName public.test\n",
+                        "ServerName public.test\nServerAlias alias.test\n",
+                    )
+            } else {
+                source_text
             };
             let source = inspect(&scratch, kind, &source_text)?;
             let contract = deployment(
@@ -1760,6 +1776,9 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             {
                 manifest.push_str(&format!("[[cases]]\nid = 'case-{index}'\nauthority = 'public.test'\nmethod = {method:?}\npath = {path:?}\nexpected_status = {status}\n"));
             }
+            if preserve {
+                manifest.push_str("[[cases]]\nid = 'preserved-alias'\nauthority = 'ALIAS.test:80'\nmethod = 'GET'\npath = '/alias?owned=1'\nexpected_status = 200\n");
+            }
             let cases = scratch.write("cases.toml", &manifest)?;
             let report = verify::run(verify::Options {
                 disposable: false,
@@ -1771,7 +1790,7 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             assert!(report.passed, "{kind:?} unix={unix}: {report:?}");
             assert_eq!(
                 backend.accepted.load(Ordering::SeqCst),
-                18,
+                if preserve { 20 } else { 18 },
                 "one backend exchange per endpoint/case; no reuse/replay"
             );
             assert_eq!(
@@ -1814,7 +1833,7 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             );
             assert_eq!(
                 backend.accepted.load(Ordering::SeqCst),
-                19,
+                if preserve { 21 } else { 19 },
                 "strict candidate guard prevented the extra backend request"
             );
         }

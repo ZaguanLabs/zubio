@@ -39,6 +39,7 @@ enum HandlerPlan {
     Proxy {
         endpoint: Endpoint,
         authority: String,
+        authority_policy: config::ProxyAuthority,
         original: bool,
         fallback: bool,
         pool: config::Pool,
@@ -207,14 +208,19 @@ pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str,
         (SourceKind::Apache, "serveralias", false) => {
             p.as_deref() == Some("virtualhost") && !a.is_empty()
         }
-        (SourceKind::Apache, "proxyrequests" | "proxypreservehost", false) => {
+        (SourceKind::Apache, "proxyrequests", false) => {
             apache_scope && a.len() == 1 && a[0].eq_ignore_ascii_case("off")
+        }
+        (SourceKind::Apache, "proxypreservehost", false) => {
+            apache_scope
+                && a.len() == 1
+                && matches!(a[0].to_ascii_lowercase().as_str(), "on" | "off")
         }
         (SourceKind::Apache, "proxypass", false) => {
             p.as_deref() == Some("virtualhost")
-                && a.len() == 3
+                && (2..=3).contains(&a.len())
                 && a[0] == "/"
-                && a[2].eq_ignore_ascii_case("disablereuse=on")
+                && apache_reuse(a).is_some()
         }
         (SourceKind::Apache, "sslengine", false) => {
             apache_scope
@@ -664,34 +670,51 @@ fn proxy_handler(
     levels: &[Option<usize>],
 ) -> Result<HandlerPlan, Issue> {
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
-    let (endpoint, authority, original) = match source.source_kind {
+    let (endpoint, authority, original, authority_policy, pool) = match source.source_kind {
         SourceKind::Apache => {
-            for key in ["proxyrequests", "proxypreservehost"] {
-                if value(source, scalar(source, scope, ids, key, levels)?)
-                    .is_none_or(|v| !v.eq_ignore_ascii_case("off"))
-                {
+            if value(source, scalar(source, scope, ids, "proxyrequests", levels)?)
+                .is_some_and(|v| !v.eq_ignore_ascii_case("off"))
+            {
+                return Err(fail(
+                    "E_PROXY_POLICY",
+                    "forward proxy activation is not a native reverse-proxy mapping",
+                ));
+            }
+            let authority_policy = match value(
+                source,
+                scalar(source, scope, ids, "proxypreservehost", levels)?,
+            ) {
+                None => config::ProxyAuthority::Configured,
+                Some(v) if v.eq_ignore_ascii_case("off") => config::ProxyAuthority::Configured,
+                Some(v) if v.eq_ignore_ascii_case("on") => config::ProxyAuthority::ValidatedRequest,
+                _ => {
                     return Err(fail(
                         "E_PROXY_POLICY",
-                        "require explicit effective ProxyRequests Off and ProxyPreserveHost Off",
+                        "unresolved effective Host preservation policy",
                     ));
                 }
-            }
+            };
             let pass =
                 scalar(source, scope, ids, "proxypass", &[Some(scope)])?.ok_or_else(|| {
                     fail(
                         "E_PROXY_ROUTE",
-                        "require one root ProxyPass with disablereuse=on",
+                        "require one fixed root ProxyPass with a qualified reuse policy",
                     )
                 })?;
             let a = args(source, pass.id);
-            if a.len() != 3 || a[0] != "/" || !a[2].eq_ignore_ascii_case("disablereuse=on") {
+            if !(2..=3).contains(&a.len()) || a[0] != "/" || apache_reuse(a).is_none() {
                 return Err(fail(
                     "E_PROXY_ROUTE",
                     "non-root mappings, ordering, options and reuse policies remain blocked",
                 ));
             }
             let (endpoint,authority)=apache_target(&a[1]).ok_or_else(||fail("E_PROXY_TARGET","require root HTTP URL with private numeric TCP address or explicit Unix path and authority; no credentials/URI replacement"))?;
-            (endpoint, authority, false)
+            let pool = if apache_reuse(a) == Some(false) {
+                closed_pool()
+            } else {
+                config::Pool::default()
+            };
+            (endpoint, authority, false, authority_policy, pool)
         }
         SourceKind::Nginx => {
             for (key, expected) in [
@@ -762,16 +785,32 @@ fn proxy_handler(
                     )
                 })?;
             let endpoint=value(source,Some(pass)).and_then(nginx_target).ok_or_else(||fail("E_PROXY_TARGET","require a URI-less HTTP private numeric TCP or pathname Unix URL; groups/DNS/URI replacement are blocked"))?;
-            (endpoint, authority, true)
+            (
+                endpoint,
+                authority,
+                true,
+                config::ProxyAuthority::Configured,
+                closed_pool(),
+            )
         }
     };
     Ok(HandlerPlan::Proxy {
         endpoint,
         authority,
+        authority_policy,
         original,
         fallback: false,
-        pool: closed_pool(),
+        pool,
     })
+}
+
+fn apache_reuse(values: &[String]) -> Option<bool> {
+    match values {
+        [_, _] => Some(true),
+        [_, _, option] if option.eq_ignore_ascii_case("disablereuse=off") => Some(true),
+        [_, _, option] if option.eq_ignore_ascii_case("disablereuse=on") => Some(false),
+        _ => None,
+    }
 }
 
 pub(super) fn closed_pool() -> config::Pool {
@@ -925,6 +964,7 @@ fn fallback_inner(
         handler: HandlerPlan::Proxy {
             endpoint: contract.endpoint,
             authority,
+            authority_policy: config::ProxyAuthority::ValidatedRequest,
             original: true,
             fallback: true,
             pool: contract.pool,
@@ -1192,13 +1232,21 @@ pub(super) fn emit(
             HandlerPlan::Static(files) => text.push_str(&static_files::emit(files)?),
             HandlerPlan::Redirect(redirect) => text.push_str(&redirects::emit_handler(redirect)?),
             HandlerPlan::Proxy {
-                original, fallback, ..
+                original,
+                fallback,
+                authority_policy,
+                ..
             } => {
                 text.push_str(&format!("[sites.routes.handler]\nkind = \"{}\"\nupstream = \"source_{}\"\nwebsocket = false\n",if *fallback {"apache_fallback"}else{"proxy"},plan.scope));
                 if !fallback {
                     text.push_str(&format!(
-                        "request_target = \"{}\"\n",
-                        if *original { "original" } else { "canonical" }
+                        "request_target = \"{}\"\nauthority_policy = \"{}\"\n",
+                        if *original { "original" } else { "canonical" },
+                        if *authority_policy == config::ProxyAuthority::ValidatedRequest {
+                            "validated_request"
+                        } else {
+                            "configured"
+                        }
                     ));
                 }
             }

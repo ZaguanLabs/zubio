@@ -63,7 +63,7 @@ async fn respond_with(
         .public_origin
         .parse()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let public_authority = if let Some(authority) = &context.fallback_authority {
+    let public_authority = if let Some(authority) = &context.validated_authority {
         authority.as_str()
     } else {
         origin
@@ -101,7 +101,7 @@ async fn respond_with(
     *request.uri_mut() = target;
     *request.headers_mut() = headers::request(
         context.headers.clone(),
-        if context.fallback_authority.is_some() {
+        if context.validated_authority.is_some() {
             public_authority
         } else {
             &pool.authority

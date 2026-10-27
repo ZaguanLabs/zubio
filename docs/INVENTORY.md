@@ -150,6 +150,15 @@ inherited static-contract gate. No native file is emitted. No new target query
 or application request is made; see [ADR_CONVERSION.md](ADR_CONVERSION.md#apache-listen-protocol-labels)
 and the current [candidate evidence](SITE_CANDIDATES.md).
 
+Checkpoint 41 qualifies native validated Host preservation and narrow Apache
+reverse-proxy/worker defaults. Byte-identical discovery and unchanged deployment
+contracts retain 213 static and 221 Next.js findings. The latter still reaches
+inherited filesystem policy before its proxy can be planned; no native export
+exists. A fresh 50-pair read-only application comparison passes with the new
+optimized binary, separately retaining the upstream invalid-range error. Before/
+after checks match all 146 source/component paths, selected process/package/build
+identity and three public/filesystem assets. No production setting is changed.
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.

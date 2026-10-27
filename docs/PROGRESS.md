@@ -2038,3 +2038,66 @@ application workflows, accepted budgets or release/recovery/cutover gates.
 No target query, production HTTP request or target configuration/permission/
 listener change is introduced. Checkpoint 39's live application comparison
 retains its recorded checkpoint-37 binary identity.
+
+## Checkpoint 41 — preserve validated native proxy authority
+
+The actual Node source needs Host preservation and ordinary Apache worker
+defaults. Add strict native `authority_policy = "configured"|"validated_request"`
+to ordinary HTTP proxy handlers. Configured remains the default. Reuse the
+existing fallback authority validator for the new option: site-owned names,
+HTTP2 Host agreement and effective public-port checks precede backend Host and
+trusted forwarding metadata. Preserve accepted alias spelling/ports while the
+configured endpoint stays fixed. Native secret/dotfile/config/backup guards
+remain active; only explicit Apache fallback delegates namespace policy.
+Observed connection peer/TLS still supply client IP/scheme, with spoofed identity
+and hop fields removed. WebSocket requests share this authority path.
+
+Qualify documented absent Off defaults for Apache ProxyRequests/ProxyPreserveHost
+after existing inheritance/condition checks. Host On emits validated_request;
+Off emits configured. A fixed root ProxyPass without worker parameters, or with
+only disablereuse=off, enables bounded native reuse; disablereuse=on disables it.
+Native capacities are explicit policy differences, not Apache process/thread
+capacity equivalence. Forward proxy activation, duplicate/unresolved scalars,
+section overrides, other worker parameters and reverse URL mapping still block.
+Review the supplied Apache manual/configuration/request construction code for
+invariants only; no upstream implementation/comments/tests/examples are copied.
+
+Original H1/H2 TCP/Unix tests cover aliases, explicit ports, spoofed forwarding,
+Host disagreement, unowned names and secret-path rejection. H1 proves one actual
+backend connection handles three requests and the WebSocket handshake preserves
+Host. Extend the real Apache/generated comparison with Host On, alias requests,
+absent ProxyRequests and default reuse. Its close-on-response backend checks
+request equivalence; the separate persistent fixture establishes reuse.
+
+Full serial validation passes **200 Rust tests**, all ten external-runtime
+fixtures enabled and zero ignored, ten owned roots/unsafe compiler negative
+controls, strict Clippy, optimized build and **41 Python tests** with resource
+warnings treated as errors. Formatting, locked offline fetch and diff checks
+pass. Audit checks 170 packages against 1,378 advisories at RustSec revision
+`3279c99911354c400e1d41e47c7d60e39258b147`, zero findings/warnings. Cargo-deny
+passes with its six existing duplicate-version warnings. Dependencies/features
+are unchanged and all owned Rust still forbids unsafe code. Remote CI remains
+unverified.
+
+Repeat the actual selected Next.js read-only experiment with the new optimized
+binary and explicit validated_request policy. All **50 paired comparisons**
+pass across H1/H2, with 100 frontend responses, 50 direct-origin references and
+two denied unknown paths. The upstream invalid-range **500** stays visible:
+runtime/header parity pass while the application's expected 416 remains unmet.
+Four route pools record six connects, 44 reuses and 50 completed responses with
+zero failures/waiters/partial responses/spool use. Both owned children exit and
+all temporary files/sockets/key are removed. Before/after checks match all 146
+source/component paths, selected process/package/build metadata and three
+filesystem/public assets. No production settings, builds, restarts or mutating
+HTTP requests are introduced. Exact new identities and the separate response
+CSV are in [NEXTJS_READONLY.md](NEXTJS_READONLY.md#validated-authority-repeat-checkpoint-41).
+
+Replay both unchanged real-site contracts after verifying all 138 config copies
+and the MIME file. Inspection stays byte-identical to checkpoint 37. Static
+retains **213 findings**; selected Next.js now has **221**: 184 unmapped,
+33 conditional, three variable and one static-contract. Inherited filesystem
+applicability and ProxyPassReverse still block native export. No source rule is
+removed or ignored, and neither proposal emits a native file. Record final
+artifact/report identities in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+This advances M3/M5 without completing converted sites, wider application
+workflows, accepted budgets or final release/recovery/cutover gates.

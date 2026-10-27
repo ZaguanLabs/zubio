@@ -350,6 +350,7 @@ def run(specification, output):
               "fixture_helpers_sha256": sha(Path(__file__).with_name("corex_benchmark_fixture.py").read_bytes()),
               "tool_binaries_sha256": {name: sha(Path("/usr/bin", name).read_bytes()) for name in ["ssh", "curl", "openssl"]},
               "runtime_passed": False, "deployment_qualified": False, "source_converted": False,
+              "authority_policy": "validated_request",
               "methods": ["GET", "HEAD"], "credentials_supplied": False, "cases": [], "cleanup_complete": False,
               "transport": "local Unix SSH carrier to the existing TCP backend; not native application Unix support"}
     deadline = time.monotonic() + 180
@@ -412,7 +413,7 @@ def run(specification, output):
                 configuration += f'response_headers = [{{name = "strict-transport-security", operation = "set", value = {q(hsts[0])}}}]\n'
             configuration += f'[sites.tls]\ncertificate = {q(str(cert))}\nkey = {q(str(key))}\n'
             for row, _body in public_requests(receipt):
-                configuration += f'[[sites.routes]]\nexact = {q(urlsplit(row["path"]).path)}\n[sites.routes.handler]\nkind = "proxy"\nupstream = "app"\n'
+                configuration += f'[[sites.routes]]\nexact = {q(urlsplit(row["path"]).path)}\n[sites.routes.handler]\nkind = "proxy"\nupstream = "app"\nauthority_policy = "validated_request"\n'
             configuration += '[[sites.routes]]\nprefix = "/"\n[sites.routes.handler]\nkind = "deny"\n'
             config = root / "zubio.toml"
             write(config, configuration)

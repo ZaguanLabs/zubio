@@ -92,7 +92,7 @@ module, variable, directory policy or runtime handler is evaluated by that index
 | Static, scope 1212 (formerly 1218/1198) | Four flat regular files: HTML, CSS, JavaScript, SVG; 45,065 bytes total; no links, hidden entries or truncated metadata walk. Five checkpoint-31 TLS GETs match the captured source bytes. | Resolve wildcard aliases, address/listener/name ownership, inherited conditional policy and effective directory/options/access-file behavior; then generate and qualify the native candidate. |
 | Nextcloud fallback, scope 1767 (formerly 1765/1745) | Literal DocumentRoot matches the identified 34.0.2 tree. Checkpoint-31 checked TLS GET `/status.php` reports installed 34.0.2, maintenance false and no database upgrade needed. Source handler/pool/socket/process association was checked separately then. | Review effective routing/handler and enabled-app/configuration policy; draft the actual private Apache fallback listener/trust/limits/rollback changes, then qualify staging. Existing controlled 268-case evidence remains applicable only to its disposable instance. |
 | Other PHP | Index/handler declarations exist in several scopes. Unrecognized handler names and inherited rules are not treated as FPM evidence. | Identify the selected custom application, its approved entry points, database/external effects, effective handler and representative disposable test data before executing any production script in a fixture. |
-| Selected Node/Next.js application, scope 379 | Installed Next.js 16.3.4; source endpoint/process/service association, held-connection ownership and three matching filesystem/public assets. Fifty checkpoint-39 read-only Apache/Zubio comparisons pass across HTTP/1.1/2, with direct-origin references; an upstream invalid-range 500 remains explicit. | Checkpoint 40 resolves the Listen label and retains 223 findings: 186 unmapped, 33 conditional, three variable and one static contract. Qualify inherited filesystem policy for a root proxy, actual proxy defaults/Host/reuse/reverse mapping, then the wider application corpus. No native file is emitted; see [NEXTJS_READONLY.md](NEXTJS_READONLY.md) and [NEXTJS_STAGING.md](NEXTJS_STAGING.md). |
+| Selected Node/Next.js application, scope 379 | Installed Next.js 16.3.4; source endpoint/process/service association, held-connection ownership and three matching filesystem/public assets. Fifty read-only Apache/Zubio comparisons pass across HTTP/1.1/2, repeated with checkpoint 41's validated-authority runtime and direct-origin references; an upstream invalid-range 500 remains explicit. | Checkpoint 41 retains 221 findings: 184 unmapped, 33 conditional, three variable and one static contract. Qualify inherited filesystem applicability, reverse URL mapping and remaining source policy, then the wider application corpus. No native file is emitted; see [NEXTJS_READONLY.md](NEXTJS_READONLY.md) and [NEXTJS_STAGING.md](NEXTJS_STAGING.md). |
 | Earlier Node candidate, scope 1306 | Installed/reported Next.js 16.4.0 and actual connection owner agree; three direct backend assets match public responses. Assets remain absent from checked build locations/known Node cwd values. | Retain the unresolved serving-build origin before migrating this deployment; do not treat occurrence 379's result as its qualification. |
 
 ## Static baseline and blocked proposal
@@ -236,6 +236,23 @@ Next.js proposal report SHA-256:
 `29233e427fea043bb03c97ecb238febaaac27d241f9f6953df85e685b45c5161`.
 This is an offline replay of the protected source, with no target query/request.
 The checkpoint-39 runtime experiment retains its own recorded binary identity.
+
+Checkpoint 41 qualifies native validated request authority and narrow Apache
+reverse-proxy/Host/reuse defaults. Replaying the unchanged source/contracts gives
+**213 static findings** (same categories) and **221 Next.js findings**: 184
+unmapped, 33 conditional, three variable and one static-contract. Inherited
+filesystem applicability and reverse URL mapping remain blocking; neither
+proposal emits a native file. Inspection remains byte-identical to checkpoint 37.
+
+Checkpoint-41 optimized binary SHA-256:
+`876e97d8c52ea7275b87dac2e4e5b39d7a7f9b7f4476fabb536fdce0e3526609`.
+Static proposal report SHA-256:
+`023bcb77adfeb5ab5ceb47ea78e369ad09a2d7c9a1f83a97a855246aceeb0197`.
+Next.js proposal report SHA-256:
+`872d01bfb55ede845b61ae36b449d03218d1c532201447c78a80a4aef4142e4c`.
+The same optimized binary separately passes the repeated read-only application
+comparison; its exact result and remaining gates are in
+[NEXTJS_READONLY.md](NEXTJS_READONLY.md#validated-authority-repeat-checkpoint-41).
 
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches

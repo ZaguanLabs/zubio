@@ -374,6 +374,15 @@ a native file. The selected app now needs inherited filesystem applicability
 and actual proxy defaults/Host/reuse/reverse mapping qualified before generated
 staging. See [ADR_CONVERSION.md](ADR_CONVERSION.md#apache-listen-protocol-labels).
 
+Checkpoint 41 adds native validated request authority over TCP/Unix without
+delegating secret-path policy, and qualifies Apache's narrow reverse-proxy/Host/
+worker-reuse defaults. All 200 Rust and 41 Python tests pass. The new optimized
+binary repeats the 50 paired read-only Next.js comparisons with exact source
+guards and complete cleanup; the upstream range error remains explicit.
+The unchanged real-site contracts retain 213 static and 221 Next.js findings,
+including inherited filesystem applicability and reverse-map policy. No native
+file is emitted. See [NEXTJS_READONLY.md](NEXTJS_READONLY.md#validated-authority-repeat-checkpoint-41).
+
 ### M4 — Implement PHP-FPM safely
 
 **Depends on:** M2; M3's shared stream/admission behavior where reused.

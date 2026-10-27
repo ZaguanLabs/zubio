@@ -198,6 +198,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             policy_differences: vec![
                 "zubio_strict_v1 deliberately replaces source unknown/default-host behavior, generic error responses and malformed/ambiguous request admission",
                 "normalized target validation, trusted forwarding metadata, finite budgets and no request replay remain mandatory; native routes retain secret/dotfile guards while explicit Apache fallback delegates namespace policy",
+                "qualified fixed Apache reverse proxies use documented Off defaults for ProxyRequests/ProxyPreserveHost and preserve On through validated public request authority; enabled worker reuse uses bounded native pool budgets rather than Apache process/thread-derived capacity",
                 "the explicit staging listener/public origin replace source exposure; TLS uses Zubio's reviewed policy and requires qualified renewal",
                 "generated ordinary-HTTP mappings disable WebSocket upgrades; explicit source upgrade policy and its comparison suite are required before enabling them",
                 "source-server/application comparisons, deployment inventory and release approval remain separate gates",

@@ -431,8 +431,22 @@ mandatory later milestones, not optional extensions.
 ## HTTP proxy checkpoint
 
 HTTP/1.1 upstreams use one reviewed Hyper client over typed private TCP or Unix
-stream transports. Authority comes from `upstreams.authority`, independently of
-the socket path/address. The frontend supports HTTP/1.1 and TLS HTTP/2.
+stream transports. The frontend supports HTTP/1.1 and TLS HTTP/2.
+
+An ordinary proxy handler's `authority_policy` defaults to `configured`: backend
+Host comes from `upstreams.authority`, while trusted forwarding authority comes
+from the site's `public_origin`. With `validated_request`, both use the incoming
+authority after hostname ownership, Host/HTTP2 agreement and public-port checks.
+This preserves an owned alias's spelling and explicit permitted port. An absent
+port means the public origin scheme's default; the effective request port must
+equal the declared public origin's port. Forwarded scheme and client IP still come from
+the connection. Client forwarding/identity fields are discarded and rebuilt.
+Unknown policy values fail configuration validation.
+
+Both policies keep the configured TCP/Unix endpoint, route-specific pool and
+native secret/dotfile guards. Host preservation cannot choose another endpoint
+or delegate namespace policy. WebSocket requests use the same authority policy.
+Explicit Apache fallback retains its separate whole-site contract.
 
 The default upstream target is the validated route path (dot segments resolved
 and unreserved escapes normalized), plus the original query bytes. Encoded

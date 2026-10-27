@@ -341,6 +341,8 @@ pub enum Handler {
     Proxy {
         upstream: String,
         #[serde(default)]
+        authority_policy: ProxyAuthority,
+        #[serde(default)]
         websocket: bool,
         #[serde(default)]
         request_target: ProxyTarget,
@@ -373,6 +375,16 @@ pub enum Handler {
         #[serde(default)]
         query: RedirectQuery,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+/// Selects Host/forwarding authority without changing the configured endpoint.
+pub enum ProxyAuthority {
+    #[default]
+    Configured,
+    /// Preserve a matched site name and permitted public port; retain native guards.
+    ValidatedRequest,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]

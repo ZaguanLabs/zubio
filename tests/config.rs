@@ -196,6 +196,10 @@ fn rejects_unknown_fields_at_all_security_boundaries() {
             "path = \"/run/corex/corex.sock\"\naddress = \"127.0.0.1:1234\"",
         ),
         ("kind = \"proxy\"", "kind = \"proxy\"\nignore_auth = true"),
+        (
+            "kind = \"proxy\"",
+            "kind = \"proxy\"\nauthority_policy = \"unvalidated\"",
+        ),
     ] {
         rejected(&EXAMPLE.replacen(old, new, 1), "E_TOML");
     }

@@ -127,12 +127,17 @@ Apache requires:
   ServerAlias values for emission. ServerName may carry explicit HTTP(S) scheme
   and canonical port hints, preserved by public origin. Wildcard/regex/IP/default
   names are not emitted; see [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md).
-- Explicit effective `ProxyRequests Off` and `ProxyPreserveHost Off`. Global
-  values inherit into the virtual host; scalar overrides are resolved by scope.
-  Repeated scalars at one scope conservatively block instead of guessing.
+- Effective `ProxyRequests Off`, including its documented absent default.
+  Effective `ProxyPreserveHost` may be Off (also its absent default) or On.
+  Global values inherit into the virtual host; scalar overrides are resolved
+  by scope. On selects native `authority_policy = "validated_request"`; Off
+  selects `configured`. Repeated scalars, unresolved conditions and unsupported
+  directory/location overrides still block instead of guessing.
 - Exactly one site-local `ProxyPass / http://NUMERIC_PRIVATE_ADDRESS:PORT/
-  disablereuse=on`, or `unix:/ABSOLUTE/SOCKET|http://LITERAL_AUTHORITY/` with the
-  same explicit reuse flag. Transport and HTTP authority are separate.
+  [disablereuse=on|off]`, or `unix:/ABSOLUTE/SOCKET|http://LITERAL_AUTHORITY/`
+  with the same optional flag. Absent/off enables bounded native reuse; on
+  disables it. No other worker parameters qualify. Transport and HTTP authority
+  are separate.
 - Optional effective SSLEngine On/Off and complete absolute literal
   SSLCertificateFile/SSLCertificateKeyFile references. Material is validated
   using native preflight; key bytes are never exported. Global ServerRoot/include
@@ -186,7 +191,10 @@ nginx requires:
   operational settings replaced by the selected bounded runtime profile; this
   does not promise to reproduce source process counts.
 
-Both mappings disable backend reuse and use bounded native pools. Connection
+Apache's qualified default/off worker reuse uses bounded native pool defaults;
+explicit disablereuse=on and the nginx subset disable reuse. These native limits
+do not reproduce Apache's process/thread-derived capacity and still need accepted
+deployment budgets. Connection
 upgrades require separate qualification: generated routes explicitly set
 `websocket = false`, preventing an ordinary nginx proxy from silently gaining
 WebSocket capability. Native WebSocket routes require explicit opt-in; enabling
@@ -202,7 +210,10 @@ mapping introduces no native filesystem handler; this does not waive active
 
 Apache canonical path mode quotes the once-decoded path using RFC 3986 path
 characters, uppercase escapes and merged adjacent slashes, after normal safety
-checks. Its fixed upstream Host is lowercased and omits default port 80. nginx's
+checks. With Host preservation Off, its fixed upstream Host is lowercased and
+omits default port 80. On preserves an owned request authority after the native
+public-port check, without changing the backend endpoint or namespace guards.
+nginx's
 URI-less mode preserves the accepted original path/query after normalized
 safety/routing checks. These forms are explicit native `request_target` choices;
 neither converts a socket path into an HTTP authority. Outgoing targets must fit

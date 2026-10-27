@@ -220,7 +220,7 @@ pub(crate) fn hostname(
 
 /// Names were already matched to the owning site. Preserve spelling/aliases,
 /// while refusing a client-selected public port outside the declared origin.
-pub(crate) fn fallback_authority(
+pub(crate) fn validated_request_authority(
     headers: &HeaderMap,
     uri: &Uri,
     version: Version,
