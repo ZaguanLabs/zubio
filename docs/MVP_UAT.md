@@ -148,8 +148,12 @@ connection counts and released reservations. Another
 PHP-FPM over TCP/Unix, stopped/rebound backends and real ENOSPC in a private
 service-namespace runtime mount. Full storage returns 507 without contacting
 FPM; capacity and quotas recover. The actual custom PHP app, final filesystem/
-account access, sandboxed Apache failure and actual renewal integration remain
+account access and actual renewal integration remain
 unqualified.
+The separate [Apache fallback recovery run](MVP_UAT_APACHE_RECOVERY_RESULTS.csv)
+passes six H1/H2 observations using an independent non-root Apache process,
+including stopped/rebound service, exact no-retry counts and verified cleanup.
+It does not qualify the deployed Nextcloud profile or a public listener switch.
 
 After functional UAT, accept measured workload/resource budgets and complete
 mixed-load/security/fuzz/CI checks, final-artifact reproducibility, restricted

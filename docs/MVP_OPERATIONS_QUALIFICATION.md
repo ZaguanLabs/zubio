@@ -132,6 +132,27 @@ capacity, large-upload acceptance, load or the final service account.
 
 ## Evidence and remaining gates
 
+The dedicated Apache fallback rehearsal also passes
+[six H1/H2 observations](MVP_UAT_APACHE_RECOVERY_RESULTS.csv). Start an independent
+non-root Apache process with its own configuration, runtime, content and loopback
+listener. Verify its executable and four loaded module hashes against the prior
+qualified target runtime. Zubio's site uses the documented whole-site
+`apache_fallback` handler, with backend authority matching its public origin.
+
+Both protocols serve the exact fixture body, return 502 while that owned Apache
+process is stopped, and serve the body after restart on the same endpoint. Apache
+records four requests total; the pool records six attempts, four connections/
+complete responses and two refused connections. Every request makes one attempt;
+there is no implicit retry or alternate handler. Reservations/connections/waiters
+settle to zero after every case. Reuse is explicitly disabled in this fixture.
+
+Native and sandbox preflight pass. Service stop takes 106.071 ms; the disposable
+Apache process stops gracefully, the unit unloads and its tree is removed. A
+fresh target check confirms no recorded Apache session members remain. Existing
+Apache services/configuration are untouched. Result SHA-256:
+`c60104e8acdf38cfa6ad29faf3cfd25394a0c3f3c65cf441d1b2ffa744018b36`.
+This tests fallback lifecycle, not deployed Nextcloud trust, data or sync clients.
+
 Protected evidence lives under ignored
 `private/mvp-acceptance-c77e42a/operations/`. Each attempt preserves its exact
 controller/helpers, input hashes, preflight, command failures, bounded journal,
@@ -141,8 +162,7 @@ No private fixture paths, account details, journal contents or key material are
 published here.
 
 Still qualify the final service account and actual certificate/backend access,
-real certificate-renewal integration, Apache fallback failure/recovery under
-the service sandbox, the final runtime filesystem and agreed load/resource budgets,
+real certificate-renewal integration, the final runtime filesystem and agreed load/resource budgets,
 actual application workflows, security review and the specific public listener
 switch and inverse. Earlier runtime fixtures retain their own scope and identity.
 This rehearsal does not complete those gates or authorize production changes.

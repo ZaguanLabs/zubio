@@ -2519,3 +2519,27 @@ identities, counters, journal and cleanup privately. Final service/filesystem
 access, actual custom PHP workflows, Apache fallback failure, renewal integration,
 capacity/security acceptance and public cutover remain open. MVP scope remains
 frozen and production services/configuration are unchanged.
+
+
+## MVP acceptance qualification — actual Apache fallback failure and recovery
+
+The reproduced `c77e42a` executable passes six H1/H2 observations through its
+whole-site Apache fallback handler under the shipped service sandbox. Start an
+independent non-root Apache process with its own configuration/content/runtime
+and loopback listener, verifying the executable and four module hashes against
+prior target qualification. No existing Apache service is changed.
+
+Both protocols serve the exact fixture body, return 502 while the owned Apache
+process is stopped, and recover when it restarts on the same endpoint. Four
+backend requests, six connection attempts and two refused connections prove no
+implicit replay. Reservations, sockets and waiters settle to zero after each
+case. Native/sandbox preflight passes; both actors stop gracefully, the transient
+unit unloads and a fresh target query confirms removed resources and no recorded
+Apache session members.
+
+Publish [the six observations](MVP_UAT_APACHE_RECOVERY_RESULTS.csv) and retain
+exact private inputs/tools, counters, journal and cleanup. This closes the
+bounded sandboxed fallback failure/recovery check. Final identity/filesystem/
+certificate/backend access, real renewal integration, actual application UAT,
+accepted capacity/security review and authorized public switch/observation
+remain open. Feature/importer scope and existing tests/security remain unchanged.

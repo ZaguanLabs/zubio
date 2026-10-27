@@ -1,0 +1,7 @@
+name,protocol,status,elapsed_ms,backend_request_delta,connect_attempt_delta,all_reservations_released,passed
+healthy-apache-fallback,1.1,200,19.405,1,1,True,True
+healthy-apache-fallback,2,200,72.126,1,1,True,True
+stopped-apache-fallback,1.1,502,3.339,0,1,True,True
+stopped-apache-fallback,2,502,48.592,0,1,True,True
+rebound-apache-fallback,1.1,200,4.775,1,1,True,True
+rebound-apache-fallback,2,200,43.146,1,1,True,True
