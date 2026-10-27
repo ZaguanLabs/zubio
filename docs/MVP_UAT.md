@@ -156,6 +156,12 @@ job environment. No runner setting or production service has been changed.
 
 ## Release remains separate
 
+The [independent security review packet](MVP_SECURITY_REVIEW.md) supplies pinned
+source/artifact identities, a 93-file inventory, ten review boundaries, existing
+evidence and unresolved findings. Its protected handoff includes source, binary,
+current public documents and repaired CI separately from the historical source
+workflow. Preparation is complete; independent review and approval are not.
+
 The reproduced artifact also passes an isolated systemd lifecycle rehearsal on
 fidelity: sandbox/preflight, binary upgrade, certificate/configuration reload,
 in-flight response completion, rejected invalid reloads, whole-release rollback

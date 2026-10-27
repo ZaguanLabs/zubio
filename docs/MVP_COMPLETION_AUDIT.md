@@ -216,7 +216,11 @@ Zubio defect has been localized from that probe, and no server change is made.
   actual mixed workloads, sustained application streaming/restart and accepted
   production limits still require qualification.
 - Complete security review and broader fuzz/stress runs and final applicable
-  advisory/license/source checks. Actual CI execution passes
+  advisory/license/source checks.
+  The [independent review packet](MVP_SECURITY_REVIEW.md) now pins the candidate,
+  source inventory, trust boundaries, existing evidence and unresolved findings.
+  It is preparation only: no reviewer is assigned and no review approval exists.
+  Actual CI execution passes
   [run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045) for the
   unchanged application inputs; exact scope is in [MVP_UAT.md](MVP_UAT.md).
   Two clean offline builds of candidate

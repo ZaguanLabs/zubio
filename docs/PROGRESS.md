@@ -2992,3 +2992,29 @@ before/after; all owned generations/workers/roots stop or disappear. Source,
 tests, dependencies and security invariants remain unchanged. The initial live
 Unix H2 finding, representative production load, final service permissions,
 independent review and deployment/rollback observation remain open.
+
+## MVP release preparation — independent security review packet
+
+Prepare [the review scope and procedure](MVP_SECURITY_REVIEW.md) against unchanged
+application `c77e42a` and the reproduced executable. Verify every one of the
+original archive's 136 files against its Git object. Publish a 93-file non-doc
+inventory with byte lengths and SHA-256 hashes; current source/tests/scripts/
+configuration/deployment/build inputs match. The single differing historical
+CI workflow is explicit, and the repaired qualified workflow is supplied
+separately. Keep the frozen MIME prototype excluded.
+
+Map ten existing trust boundaries to source/tests and bounded acceptance
+evidence. Retain the initial unclassified live Unix H2 failure, upstream
+Next.js range expectation failure and configuration drift without inventing
+security diagnoses or clearing them. Identify final profile/capacity/browser/
+application gaps and require an attributable independent scope/findings/retest/
+decision report. This is review preparation, not an independent review or
+approval; no reviewer is assigned or contacted.
+
+Assemble a protected supplement with original source archive, verified
+reproduced binary, repaired workflow and current public documentation/results.
+Keep source/dependency/notice supplement 3 unchanged and reference its exact
+checksum for the third-party handoff. Validate per-file/archive round-trip
+hashes and privacy/permissions. No raw deployment evidence or credentials are
+included, no tests or security invariants change and no production request or
+configuration/service change is required. Public release remains pending.
