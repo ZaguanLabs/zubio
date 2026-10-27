@@ -189,3 +189,9 @@ passes cannot classify it. Representative live inference, sustained demand,
 accepted workload budgets, final cross-account socket/service permissions,
 independent review and authorized deployment/cutover remain open. No feature,
 importer rule, source fix or security-policy change follows from this result.
+
+
+A subsequent [fixed live CoreX cohort](MVP_FIXED_COREX_LIVE.md) adds bounded real
+inference over the original public TLS origin and separate native TCP/Unix paths,
+with observed public API member association. It does not replay production
+crash/restart, replace this controlled cohort or classify the initial failure.

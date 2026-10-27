@@ -136,3 +136,14 @@ capacity budgets, final service/certificate arrangements, independent security
 review and authorized cutover/rollback remain open. The controlled RSC wire
 pause does not establish these. No implementation, dependency, security policy
 or production-service change occurs in this qualification milestone.
+
+
+The [fixed live CoreX cohort](MVP_FIXED_COREX_LIVE.md) now passes three bounded
+real-model streams: the original public TLS origin, native TCP to its selected
+active member and native Unix to the separate third instance. All require exact
+answer/stop/usage/DONE, actual incremental delivery and persistent H2 health.
+Native pools each connect once/reuse once. Observed public routing, running
+process/listener/socket identities and five-canary preservation are checked.
+No production configuration/service/socket changes occur. These witnesses do
+not classify the earlier missing-predicate failure, compare transport performance
+across different instances or establish accepted capacity/public deployment.

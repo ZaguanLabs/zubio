@@ -3849,3 +3849,37 @@ manifests verify unchanged. Publish [the Nextcloud handoff](MVP_NEXTCLOUD_PRIVAT
 Owner acceptance, representative authenticated workflows, budgets, final identity/
 trust/renewal, independent review and authorized public switch remain category 2.
 The source MVP remains feature-complete for UAT; no new feature/conversion gate.
+
+
+## Fixed live CoreX and actual public API association
+
+28 October 2026. Verify the current public API balances two TCP members while
+the existing Unix socket belongs to a separate third instance. All three owned
+listeners/process-start identities and running executable hashes match before/
+after. Normal-trust edge/origin health identifies both configured public members;
+Apache replaces the supplied client backend marker with its own selected worker.
+
+Predeclare at most three real requests/32 completion tokens each, no retries,
+stop on first failure. First qualify the adapted client against the existing
+owned synthetic provider with zero real inference. Preserve the SSE parser and
+H2 feed/result verdicts, verified by AST comparison; add only fixed-origin
+connection selection with normal public CA/name validation and backend metadata.
+
+All three real checks pass: original public TLS origin, fixed Zubio TCP to the
+member actually serving that inference and fixed Zubio Unix to the third
+instance. Require exact eight-byte answer, stop/usage/DONE, observed incremental
+content and health on the same H2 connection. Both native pools connect once,
+reuse once and complete both requests without partial/active/spool reservations
+or connect failures. Usage reports 126 prompt/74 completion tokens across the
+three calls; no raw model answer/reasoning or bearer credential is retained.
+
+No production configuration/service/socket/permission change or new persistent
+canary occurs. Temporary frontends stop gracefully; fresh cleanup finds no owned
+temporary actors/roots, live guards match and all five canaries retain installed
+hashes/readiness/generations. Credential scan passes; seal 36 protected evidence
+files and publish [the fixed live report](MVP_FIXED_COREX_LIVE.md). Different
+instances/state make this functional qualification, not a transport-only
+benchmark. The earlier unclassified live failure still lacks its original
+predicate and remains open. Accepted sustained demand, owner workflows, final
+identities/renewal, independent review and authorized cutover remain category 2.
+No source MVP feature, importer, dependency or existing test changes occur.

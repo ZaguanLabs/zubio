@@ -85,3 +85,13 @@ This adds H2 success witnesses and a retained acceptance finding without server,
 importer, existing test or security implementation changes. The unresolved
 probe, actual workflows, sustained streaming/restart load, accepted budgets,
 independent review and final deployment/cutover remain open.
+
+
+## Later fixed-candidate live cohort
+
+The separate [fixed live cohort](MVP_FIXED_COREX_LIVE.md) uses source `72d2562`'s
+reproduced executable and passes three real-model streams, with current public
+API member association and separate native TCP/Unix instance scopes. It preserves
+the parser/feed/result verdicts and retains normal trust/name verification.
+The original failed run above remains failed/unclassified; new success witnesses
+do not recover its missing predicate or retroactively qualify the old artifact.
