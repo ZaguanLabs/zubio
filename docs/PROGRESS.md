@@ -3801,3 +3801,51 @@ four canaries ready. Prior 703/69/2,617/1,458-file evidence manifests still veri
 Publish [the PHP handoff](MVP_PHP_PRIVATE_CANARY.md). Authenticated application
 workflows, owner acceptance, deployed Nextcloud, budgets, final identity/trust/
 renewal, independent review and public switch/full inverse remain open.
+
+
+## Deployed Nextcloud private canary and backend inverse
+
+28 October 2026. All five selected sites now have running private profiles.
+The fifth deployment retains whole-site Apache fallback for actual Nextcloud
+34.0.2 and the existing PHP83 FPM Unix socket/storage. Preserve the original
+vhost/.htaccess/private-data rules, add only loopback backend/TLS-offload metadata
+and new bounded Zubio unit, then validate native configuration and unit/sandbox/
+binary/installed hashes under existing test UID/GID1000. No runtime/importer/
+dependency/existing test changes, original app configuration edit or FPM restart.
+
+The final restored service passes 292 HTTP requests/112 observations across H1/H2:
+status/root/login, secure anonymous cookies/session-ID reuse, all 22 referenced
+assets (10 match source files/6,165,067 bytes), HEAD/ranges/304 validators,
+discovery redirects, private/protected paths, unauthenticated DAV/OCS and public
+capabilities. Retain original bytes except validated CSRF/CSP nonce values and
+one source-pinned page-load epoch, checked within each measured request window.
+An earlier 292-request cohort passes before rehearsal; initial failed helper
+reports retain canonical-route, nonce-appearance and HttpOnly-parser assumptions.
+
+Three fresh-profile trust controls and rendered login/asset checks pass normal
+TLS 1.3/H2 without credentials, bypass flags or global/profile reuse. Preserve the
+initial helper's main-element assumption and intermediate preparation failure;
+the separate successful attempt requires actual visible login controls. Inspect
+the rendered screenshot and pass the disposable launcher's headless check.
+
+Actual private backend inverse passes: stop new unit, remove verified fragment,
+validate/reload Apache, require both new listeners gone and original site/earlier
+canaries healthy; restore exact fragment, validate/reload and start same binary/
+config/unit. Included files 145 → 144 → 145; all 144 pre-existing hashes, Apache/FPM
+masters and FPM socket/ACL stay unchanged. The first combined report remains
+failed on a one-second nc_pageLoad change; source establishes time(), and the
+corrected full rehearsal plus clock-validated HTTP repeat pass. Current generation 1,
+zero automatic restarts; wrong-site SNI rejects both ways and final idle counters
+are zero. Complete installed-file/public switch inverse remains unqualified.
+
+Read-only app inventory remains 56 enabled/8 disabled with matching versions.
+CLI-selected storage matches the observed literal outside the public root;
+mount/path metadata and Apache-account access checks pass. Actual file I/O,
+quotas/external storage and authenticated sync/workflows need agreed test data.
+Verify 2,514 exported files/80,657,881 bytes, remove owned remote staging/key copy
+with exact-manifest cleanup (initial wrong-prefix guard fails before deletion),
+and confirm all five services ready. Earlier 703/69/2,617/1,458/1,122-file evidence
+manifests verify unchanged. Publish [the Nextcloud handoff](MVP_NEXTCLOUD_PRIVATE_CANARY.md).
+Owner acceptance, representative authenticated workflows, budgets, final identity/
+trust/renewal, independent review and authorized public switch remain category 2.
+The source MVP remains feature-complete for UAT; no new feature/conversion gate.

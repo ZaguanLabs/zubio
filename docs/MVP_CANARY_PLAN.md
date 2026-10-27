@@ -5,13 +5,14 @@ Astro static HTML, Next.js, Nextcloud and PHP. Their domain mapping and current
 configuration observations stay in protected
 `private/mvp-acceptance-72d2562/production-canary/`.
 
-**Current state: four persistent private canaries are running on fidelity:
-static HTML, Astro and Next.js through Apache fallback, plus native PHP-FPM over
-Unix; no public switch.**
+**Current state: all five selected private canaries are running on fidelity:
+static HTML, Astro, Next.js and Nextcloud through Apache fallback, plus native
+PHP-FPM over Unix; no public switch.**
 [First-site activation](MVP_FIRST_PRIVATE_CANARY.md) and
 [actual Astro qualification](MVP_ASTRO_PRIVATE_CANARY.md) and
 [actual Next.js qualification](MVP_NEXTJS_PRIVATE_CANARY.md) and
-[actual PHP qualification](MVP_PHP_PRIVATE_CANARY.md) supersede their
+[actual PHP qualification](MVP_PHP_PRIVATE_CANARY.md) and
+[deployed Nextcloud qualification](MVP_NEXTCLOUD_PRIVATE_CANARY.md) supersede their
 preparation-only states.
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
@@ -33,7 +34,7 @@ endpoint before the first Zubio → Apache deployment.
 | 2 | Astro HTML | Generated routes/assets, links and error behavior; private fallback qualified, native policy gaps remain explicit before accepting a native static deployment |
 | 3 | Next.js | Private public-page/assets/navigation checks pass against the actual backend; authenticated workflows and applicable full streaming/upgrades remain open |
 | 4 | PHP | Native private login/session/assets/browser and stop/start checks pass over the existing FPM Unix socket; authenticated forms/records/uploads remain open |
-| 5 | Nextcloud | Keep Apache as the application backend; validate login/DAV/uploads, merged trust and relevant clients with an isolated account/data set |
+| 5 | Nextcloud | Private public/login/assets/DAV-denial and backend inverse checks pass through Apache; authenticated DAV/uploads/sync and owner acceptance remain open |
 
 Earlier fixed-binary fixtures prove capabilities within their recorded scopes.
 They do not automatically qualify these newly selected deployment profiles.
@@ -121,4 +122,7 @@ public-page/assets/browser checks. Its encoded-separator compatibility differenc
 remains explicit. The [native PHP canary](MVP_PHP_PRIVATE_CANARY.md) subsequently passes anonymous
 login/session/assets/browser and private stop/start checks against the existing
 FPM Unix socket, without an Apache reload or socket ACL change. Owner acceptance,
-authenticated workflows and deployed Nextcloud qualification follow separately.
+authenticated workflows follow separately. The [deployed Nextcloud canary](MVP_NEXTCLOUD_PRIVATE_CANARY.md)
+now also passes public/login/assets/DAV-denial checks and a private backend
+removal/restoration rehearsal. All five are available for scoped owner UAT;
+authenticated/sync/load and public release gates remain open.

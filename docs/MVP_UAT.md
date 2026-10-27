@@ -15,9 +15,11 @@ native policy is reported explicitly. The [actual Next.js canary](MVP_NEXTJS_PRI
 is also active with passing anonymous page/assets/browser checks and an explicit
 encoded-separator compatibility difference. The [native PHP canary](MVP_PHP_PRIVATE_CANARY.md)
 now also passes anonymous login/session/assets/browser and private stop/start
-checks over the existing FPM Unix socket. Authenticated workflows, deployed
-Nextcloud qualification and owner acceptance remain open; no conversion requirement is added
-to the source MVP.
+checks over the existing FPM Unix socket. The [deployed Nextcloud canary](MVP_NEXTCLOUD_PRIVATE_CANARY.md)
+also passes anonymous/public checks and private backend removal/restoration.
+All five private profiles are now available. Authenticated/sync workflows, agreed
+load budgets, owner acceptance and public release remain open; no conversion
+requirement is added to the source MVP.
 
 **Candidate update:** later actual-build UAT reproduced H2 cancellation defect
 [B3, now fixed](MVP_UAT_H2_CANCELLATION.md). The fixed ordinary executable passes
