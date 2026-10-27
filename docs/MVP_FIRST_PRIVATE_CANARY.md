@@ -43,6 +43,12 @@ Browser controls and launcher checks are additional, separate evidence. The
 automated browser fences external/non-GET requests; it does not establish
 complete CDN rendering or application workflow acceptance.
 
+A later [actual-unit certificate rehearsal](MVP_PRIVATE_CANARY_TLS.md) verifies
+distinct test-leaf rotation and exact restoration in the same process. It also
+verifies expected idle HTTP/1.1 retirement; the original certificate/configuration
+are back in place and the private service remains active at generation 5.
+This supplies a certificate/configuration inverse, not complete backend removal.
+
 Retain the failing attempts rather than replacing them with later passes:
 
 - The first install helper stops before installing final paths or reloading

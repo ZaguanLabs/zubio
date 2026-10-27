@@ -141,6 +141,14 @@ Executable upgrades also require restart, with measured interruption. SIGHUP
 also requests reload of the startup configuration path, but does not return
 acceptance to its sender; use the control command for a confirmed result.
 
+A successful reload retires existing frontend TLS identities. Idle HTTP/1.1
+connections close; clients use a fresh connection for subsequent requests. An
+old handshake must not access a newly assigned site. Active work has the bounded
+drain behavior of the configured shutdown deadline. Certificate reload does not
+promise that a persistent connection remains usable. The
+[actual private-canary rehearsal](MVP_PRIVATE_CANARY_TLS.md) verifies idle
+retirement and fresh certificate identities under its installed permissions.
+
 Certificate renewal remains external. The renewal owner must install a complete
 service-readable matching pair, run local validation and invoke reload; record
 the hook, result, new served expiry and failure alerting. A successful renewal

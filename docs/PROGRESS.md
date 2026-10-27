@@ -3647,3 +3647,36 @@ identities and publish [the actual canary/handoff](MVP_FIRST_PRIVATE_CANARY.md).
 This is the first actual private site deployment, not public acceptance. Full
 backend inverse rehearsal, other sites, broader policy/workflows, owner acceptance,
 budgets, final service/renewal and independent review/public rollout remain open.
+
+## Running private canary — certificate rotation and exact restoration
+
+Revalidate the actual fixed binary/unit/configuration and current private test
+certificate. Generate a distinct matching leaf locally using the existing test
+CA; never upload the CA key. Stage protected versioned certificate/key paths,
+run full check/doctor as the non-root identity, then exercise the installed unit's
+reload and the exact original configuration/manifest inverse.
+
+Preserve the failed first qualification: it incorrectly expects another request
+on an idle old TLS connection after reload. The pinned HTTP/1.1 implementation
+explicitly closes retired identities to prevent reuse for a newly assigned site.
+Fresh handshakes already verify original/replacement/original certificates, but
+the wrong connection assertion also interrupts the helper's cleanup checks.
+Independently verify the exact original files/served certificate, remove its
+unused version, and retain the failure/source-backed disposition unchanged.
+
+The corrected rehearsal requires EOF on both retired idle connections and uses
+fresh handshakes for new-generation traffic. It passes generations 3/4/5, distinct
+normally verified TLS 1.3/H2 fingerprints, complete expected root bodies, same
+PID/start identity and zero restarts. Restore exact original TOML/installed
+manifest and verify all six installed payload hashes. No runtime or existing
+test change, Apache reload, access-policy relaxation or public certificate edit.
+
+Verify 22 exported files/315,112 bytes without private-key payloads. Remove both
+remote staging trees, the temporary installed key version and the generated local
+test key. Fresh cleanup finds the canary ready at generation 5, zero active
+clients/requests/handshakes/partial responses/upstreams/reserved stream buffers;
+all 141 original Apache include hashes verify. The previous protected canary
+manifest remains unchanged. Publish [the scoped result](MVP_PRIVATE_CANARY_TLS.md)
+and clarify persistent-connection retirement in the operator guide. Real renewal
+ownership/alerting, final production identity, restart interruption, complete
+backend/listener inverse and the remaining acceptance/release gates stay open.
