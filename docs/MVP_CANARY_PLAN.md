@@ -5,8 +5,9 @@ Astro static HTML, Next.js, Nextcloud and PHP. Their domain mapping and current
 configuration observations stay in protected
 `private/mvp-acceptance-72d2562/production-canary/`.
 
-**Current state: first-site proposal validated without activation; no persistent
-canary or public switch yet.**
+**Current state: the first site's persistent private canary is running on
+fidelity; no public switch.** [Actual activation and checks](MVP_FIRST_PRIVATE_CANARY.md)
+supersede the preparation-only state below.
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
 the redirect or supplying credentials. [Five redacted observations](MVP_CANARY_BASELINE.csv)
@@ -58,7 +59,7 @@ requires the final certificate/listener/renewal arrangement, independent review,
 an authorized concrete switch/inverse and agreed observation windows. No public
 cutover date or whole-host Apache replacement is established by this plan.
 
-## Prepared first-site configuration
+## Prepared first-site configuration and activation
 
 The protected `private/mvp-canary-site1/` proposal contains the actual first
 site's backend diff, Zubio configuration, systemd unit, separate test PKI,
@@ -93,12 +94,18 @@ and review pending Apache changes: a reload applies the complete current disk
 configuration. Do not infer equivalence to the running configuration from syntax
 success. No access rule, redirect or assertion is relaxed to obtain a pass.
 
-The next action is authorization of this concrete private change: install only
-new canary files, gracefully reload Apache to add the loopback backend, then
-start the new private Zubio unit. The inverse includes a further Apache reload
-when removing that backend. DNS, public listeners and original vhost files have
-no proposed changes. After activation, compare bounded GET/HEAD roots/assets,
-MIME/cache/validators/ranges, redirects and protected paths against the public
-Apache baseline before declaring this site's canary accepted. The prepared SSH
-forward/curl recipe preserves the real Host/SNI and certificate verification;
-browser access instructions still need validation. Other sites follow separately.
+The owner subsequently approves the Apache reload. Install only new canary files,
+validate their final paths and activate the dedicated backend/new Zubio unit.
+Actual checks identify an HTTP directory redirect; correct only the private
+vhost's canonical HTTPS origin using Apache's documented TLS-offload setting and
+revalidate/reload. A direct-origin comparison now passes 30 observations, with
+eight further validator observations and three normal browser-trust controls.
+Retain the original public-edge differences: Cloudflare changes cache/ETag
+headers. Do not treat the edge as an unmodified direct-Apache baseline.
+
+The [actual deployment record](MVP_FIRST_PRIVATE_CANARY.md) provides the owner
+launcher, current protected configuration/inverse identities and remaining
+qualification. The unit stays active, disabled at boot; temporary staging and
+local browser/tunnel actors are removed. The complete inverse includes an Apache
+reload when removing the new backend and remains unrehearsed. No public switch
+or original vhost edit occurs. Owner acceptance and other sites follow separately.

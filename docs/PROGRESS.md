@@ -3606,3 +3606,44 @@ does not prove effective policy or running/disk equivalence. No persistent
 installation, service start, Apache reload, public switch, application mutation,
 implementation change or test/security-invariant change occurs. Actual serving,
 inverse rehearsal and site acceptance remain open.
+
+## First persistent private canary — running on fidelity
+
+The owner approves the Apache reload. Recheck all twelve selected source hashes,
+the running Apache binary/master invocation, free target ports and absent new
+paths. Capture the complete 141-file native include set. Preserve a failed curl
+JSON helper attempt that stops before final installation/reload; remove its
+guarded staging tree and use explicit write-out fields on the next attempt.
+
+Install only the prepared new canary files and test leaf, verify the six payload
+hashes/final permissions and full native check/doctor/unit/Apache syntax. No
+original included config hash changes. Activate the loopback backend with a
+graceful Apache reload and start the new sandboxed non-root Zubio unit, disabled
+at boot. Verify actual running binary, process security, binds and root body.
+
+The first real wire corpus records public-edge cache/ETag differences and an
+HTTP directory redirect from the new backend. Preserve the failure. Identify
+Cloudflare on the public path and compare directly to the actual Apache TLS
+origin with normal Host/SNI/chain verification. Correct only the new private
+vhost's canonical HTTPS scheme/port using Apache's documented TLS-offload
+ServerName setting; verify syntax/current hashes before a second graceful reload.
+No access rule, original vhost, runtime/importer code or existing test changes.
+
+Thirty direct-origin observations and eight extra validator observations pass
+across H1/H2, totaling 72 paired HTTP requests. Three fresh-profile browser trust
+controls pass at the real default-port origin through SSH: untrusted rejection,
+normal trusted TLS 1.3/H2 to loopback, then fresh untrusted rejection. A private
+owner launcher passes its headless check. Preserve corrected helper failures for
+DOM-title whitespace and absent curl output on 304; retain exact assertions.
+
+Verify 547 exported files/13,350,007 bytes, remove remote staging/test-key copy
+and owned local profiles/tunnels, and query the intentionally persistent service
+again. It remains ready/active with zero restarts, no partial responses and zero
+active clients/requests/handshakes/reserved stream buffers in the final snapshot.
+All 141 original include hashes and Apache master/unit identity remain unchanged;
+public edge/origin root health pass. Seal protected current-config/evidence
+identities and publish [the actual canary/handoff](MVP_FIRST_PRIVATE_CANARY.md).
+
+This is the first actual private site deployment, not public acceptance. Full
+backend inverse rehearsal, other sites, broader policy/workflows, owner acceptance,
+budgets, final service/renewal and independent review/public rollout remain open.
