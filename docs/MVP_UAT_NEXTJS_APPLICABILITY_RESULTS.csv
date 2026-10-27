@@ -1,0 +1,9 @@
+area,observation,acceptance_status,minimum_follow_up
+Server Actions,No build-registered node/edge actions; no use-server directive in parsed source,not_present_in_pinned_build,Do not invent a Server Action workflow; re-evaluate on build change
+Local HTTP APIs,Two explicit local handlers: search GET and analytics POST,prior_bounded_checks_pass,Retain existing API evidence; live-provider authorization remains separate
+Membership/authentication,Application-owned provider adapter reads provider user/subscription state and opens its modal,present_not_accepted,Use disposable provider account/staging tenant to verify account and session transitions
+Newsletter/forms,Provider NewsletterForm component is instantiated; no literal native form element in parsed source,present_not_accepted,Verify controlled subscription/error behavior; do not infer absence of forms
+Comments,Provider comment components and membership-dependent display logic are present,present_not_accepted,Verify intended comments and membership policy using disposable provider state
+Analytics integration,Local POST calls external analytics provider; prior owned-provider corpus passes,controlled_provider_only,Validate final authorized provider/TLS/credential arrangement separately
+WebSockets/upgrades,No direct WebSocket/EventSource constructor found in inspected source; external SDK behavior not inspected,no_owned_endpoint_identified,Keep upgrades disabled unless a reviewed application endpoint requires them; external channels remain unqualified
+Incremental delivery,Source/build inspection does not establish wire delivery timing,not_qualified,Retain timing gate; do not substitute complete-body equality or this source inspection

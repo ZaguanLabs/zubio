@@ -198,6 +198,12 @@ Zubio defect has been localized from that probe, and no server change is made.
   include expected untrusted-CA/wrong-name rejection. This qualifies the selected
   desktop corpus, not third-party integrations, final site policy/certificates
   or public deployment.
+  [Expanded workflow applicability](MVP_UAT_NEXTJS_APPLICABILITY.md) now confirms
+  no registered Server Actions for the pinned build and identifies provider
+  membership, newsletter and comments outside the earlier source-directory
+  selection. Those workflows remain applicable/unaccepted; this inspection is
+  not a runtime pass or proof of server-side authorization. Two expanded source
+  observations and the original source/manifest/index guard match.
   [Two-minute actual-build mixed traffic](MVP_UAT_MIXED_LOAD.md) also passes
   1,200 scheduled H1/H2 observations with measured latency/CPU/resources and
   no missed slots. Native RSS/FDs return to baseline; separate backend RSS

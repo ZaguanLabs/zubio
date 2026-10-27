@@ -3189,3 +3189,28 @@ certificate-control exports. No server, existing test, dependency, security
 invariant, production service or trust-store change. This closes the selected
 desktop TLS/H2 check; actual certificate deployment/renewal, wider workflows,
 accepted demand/budgets, independent review and public acceptance remain open.
+
+## MVP acceptance preparation — selected Next.js workflow applicability
+
+Follow layout/header imports beyond the earlier selected source directories.
+The complete src capture includes membership hooks/provider adapters and a
+newsletter form, so authentication/forms cannot be dismissed as inapplicable.
+Two bounded process/cwd-anchored read-only observations match 70 files/193,126
+bytes, including 62 src code files. The original 44 source hashes and fresh
+55-record source/manifest/index capture also match. No application execution,
+production HTTP request, environment-file read or service change.
+
+Installed TypeScript 5.9.3 parses 67 code files with zero syntax diagnostics.
+Review relevant AST/source and selected build-manifest counts: zero registered
+node/edge Server Actions, zero use-server directives, two explicit API handlers
+with existing bounded search/analytics evidence. No literal native form does
+not mean no form: NewsletterForm and membership/comment components are present.
+No direct WebSocket/EventSource constructor or owned upgrade endpoint is
+identified; indirect external SDK behavior stays unqualified. Client membership
+display conditions are not treated as server-side authorization proof.
+
+Publish [the scoped applicability report](MVP_UAT_NEXTJS_APPLICABILITY.md) and
+eight observation/status rows. Remove only the need to invent a Server Action
+workflow for this pinned build. Keep provider accounts/sessions/subscription/
+comments, incremental timing, final policy/capacity/review/deployment gates open.
+No server feature, existing test, dependency or security invariant changes.
