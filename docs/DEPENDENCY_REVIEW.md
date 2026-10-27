@@ -1,5 +1,13 @@
 # Initial dependency review
 
+The current MVP candidate's [UAT package](MVP_UAT_PACKAGE.md) supplies the locked
+third-party source/notice collection required below: all 169 registry archives
+verified against `Cargo.lock`, preserved attribution files and inline notices,
+commit-pinned supplementary license texts for two subcrates, and Rust toolchain
+notices. The vendor export is byte-checked and passes locked offline resolution.
+This changes no dependency, feature or implementation boundary. Production
+security/advisory/workload review remains separate from notice packaging.
+
 **Scope:** configuration/discovery and initial static HTTP/TLS runtime, reviewed
 25 October 2026. This is not production/cutover approval.
 `Cargo.lock` is the exact dependency and checksum inventory; enabled direct

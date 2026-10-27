@@ -2543,3 +2543,35 @@ bounded sandboxed fallback failure/recovery check. Final identity/filesystem/
 certificate/backend access, real renewal integration, actual application UAT,
 accepted capacity/security review and authorized public switch/observation
 remain open. Feature/importer scope and existing tests/security remain unchanged.
+
+
+## MVP acceptance qualification — source/notice packaging and refreshed handoff
+
+Assemble protected handoff supplement 3 around the unchanged reproduced c77e42a
+executable. Preserve original source/build identities and historical workflow;
+include current a8b36e5 documentation, qualified CI, bounded application and
+service/certificate/backend/FPM/storage/Apache evidence, and explicit failed/
+untested acceptance statuses. Prior bundles remain unchanged.
+
+Verify all 169 registry source archives against the locked checksums. Retain
+320 original legal/attribution files, inline source notices and 26 Rust toolchain
+notice files. Two subcrates omit workspace license texts: recover three files
+from their exact recorded upstream commits and retain separate source/hash
+provenance. Export offline vendor sources; every included upstream byte matches
+its archive. Cargo omits only .gitignore/.gitattributes files, preserved in the
+original archives. Generated Cargo checksums also verify.
+
+Locked offline metadata resolves the same 170-package graph, all registry inputs
+from the supplied vendor directory. This is source-resolution evidence, not a
+new build/reproducibility claim. The archive has 8,633 payload files plus its
+manifest; every file passes round-trip hash verification. Its size is 58,909,807
+bytes and SHA-256 is
+`2fc66a1ec6a317d54b2205e9333e3d67c83d7ebd44eda6540f0d32f78728ec2b`.
+
+Publish [the package record](MVP_UAT_PACKAGE.md) and
+[component inventory](MVP_UAT_DEPENDENCIES.csv). Exact private assemblers,
+provenance, source comparison and resolution/archive receipts remain outside git.
+No server/importer/test/dependency/security implementation or production change.
+The candidate is ready for UAT, not accepted or production-qualified; remaining
+actual workloads, agreed capacity, security review and final deployment gates
+remain explicit.

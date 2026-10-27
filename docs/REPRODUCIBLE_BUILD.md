@@ -1,5 +1,11 @@
 # Offline release reproducibility
 
+The [MVP handoff supplement](MVP_UAT_PACKAGE.md) includes the original locked
+dependency archives, their notice inventory and a verified vendor export.
+Locked offline metadata resolution succeeds from that export. It is not a
+third build or an extra reproducibility claim; the two-build record and original
+source/toolchain/recipe identities below still describe the supplied executable.
+
 The [checker](../scripts/check_reproducible.py) builds one committed revision
 twice with separate source and target directories. It compares executable
 SHA-256 and size, exact Rust/Cargo versions, compiler executable hashes, lockfile

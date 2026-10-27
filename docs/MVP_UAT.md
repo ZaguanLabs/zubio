@@ -6,6 +6,12 @@ require broader Apache/nginx conversion, and it is not production cutover.
 
 ## Candidate and preparation
 
+The [supplement-3 handoff](MVP_UAT_PACKAGE.md) contains the reproduced executable,
+source/notice inventory, offline dependency export and current bounded
+application/operational evidence. Its manifest separates source, documentation,
+workflow and artifact identities. The acceptance ledger retains failed and
+untested areas; packaging does not clear them.
+
 Use a clean committed main revision containing B1 access-log control, B2 site
 upload caps and the aborted-upload completion fix. The frozen MIME prototype is
 excluded. Retain the executable hash, exact configuration and test receipts.
