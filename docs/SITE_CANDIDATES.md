@@ -92,7 +92,8 @@ module, variable, directory policy or runtime handler is evaluated by that index
 | Static, scope 1212 (formerly 1218/1198) | Four flat regular files: HTML, CSS, JavaScript, SVG; 45,065 bytes total; no links, hidden entries or truncated metadata walk. Five checkpoint-31 TLS GETs match the captured source bytes. | Resolve wildcard aliases, address/listener/name ownership, inherited conditional policy and effective directory/options/access-file behavior; then generate and qualify the native candidate. |
 | Nextcloud fallback, scope 1767 (formerly 1765/1745) | Literal DocumentRoot matches the identified 34.0.2 tree. Checkpoint-31 checked TLS GET `/status.php` reports installed 34.0.2, maintenance false and no database upgrade needed. Source handler/pool/socket/process association was checked separately then. | Review effective routing/handler and enabled-app/configuration policy; draft the actual private Apache fallback listener/trust/limits/rollback changes, then qualify staging. Existing controlled 268-case evidence remains applicable only to its disposable instance. |
 | Other PHP | Index/handler declarations exist in several scopes. Unrecognized handler names and inherited rules are not treated as FPM evidence. | Identify the selected custom application, its approved entry points, database/external effects, effective handler and representative disposable test data before executing any production script in a fixture. |
-| Selected Node/Next.js candidate, scope 1306 | Source TCP target/socket/Node process/systemd parent chain associated; installed Next.js 16.4.0 and build metadata observed. Four checked public TLS GETs return 200, but three referenced assets are absent from four conventional locations under that process cwd. | Resolve serving-build/asset origin and effective source policy, then prepare the disposable corpus in [NEXTJS_STAGING.md](NEXTJS_STAGING.md). This provisional association and source-only baseline do not complete the application gate. |
+| Selected Node/Next.js application, scope 379 | Installed Next.js 16.3.4; source endpoint/process/service association, held-connection ownership and three matching filesystem/public assets. Fifty read-only Apache/Zubio comparisons pass across HTTP/1.1/2, with direct-origin references; an upstream invalid-range 500 remains explicit. | Resolve 224 source-proposal findings (187 unmapped, 33 conditional, three variable, one listener); no native file is emitted. Qualify the wider disposable application/navigation/streaming/lifecycle corpus in [NEXTJS_READONLY.md](NEXTJS_READONLY.md) and [NEXTJS_STAGING.md](NEXTJS_STAGING.md). |
+| Earlier Node candidate, scope 1306 | Installed/reported Next.js 16.4.0 and actual connection owner agree; three direct backend assets match public responses. Assets remain absent from checked build locations/known Node cwd values. | Retain the unresolved serving-build origin before migrating this deployment; do not treat occurrence 379's result as its qualification. |
 
 ## Static baseline and blocked proposal
 
@@ -303,19 +304,31 @@ files 0600. They are not release artifacts and must not be committed.
   summary. Final comparison is `asset-match-qualified-reader.json`; failed and
   intermediate attempts are retained separately. See
   [NEXTJS_STAGING.md](NEXTJS_STAGING.md).
+- `application-association39/`: earlier-candidate direct/connection-owner/layout
+  investigation and source-policy navigation. `candidate379/` contains its
+  service/public/asset association, filtered profile, held-connection owner,
+  final `runtime-attempt5/` plus matching input snapshots, post-runtime byte/
+  process/asset guard, digest manifest and blocked `native-proposal/`.
+  Earlier numbered runtime attempts are development evidence; they are not the
+  final comparison. See [NEXTJS_READONLY.md](NEXTJS_READONLY.md).
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains
   its process-metadata PermissionError; only the separate owner check completes
   that part of the evidence.
 
-No target files were written or temporary serving listeners started in these
+No production configuration file or serving listener is changed by these
 inventory/replay checkpoints. Production HTTP requests comprise five known
 public static reads and one public Nextcloud status read in checkpoint 31,
 plus four public Next.js page/asset reads in checkpoint 38;
 checkpoint 33 adds the read-only module query; checkpoint 35 adds non-serving
 parsed-config/module queries and source-byte checks/capture. Accepted
-workload budgets and full M0/M2–M6 release gates remain open.
+workload budgets and full M0/M2–M6 release gates remain open. Checkpoint 39 adds
+bounded read-only page/asset/HEAD/conditional/range/RSC requests through public,
+direct and paired local-runtime paths, including separately retained development
+attempts. The final run has 50 paired comparisons and 50 direct references.
+Its two owned serving/forwarding processes are local and fully removed; no
+target fixture listener or production setting changes.
 
 Checkpoint 36 adds only isolated unprivileged non-serving module probes and
 read-only module/source/component checks on the target. It creates/removes its

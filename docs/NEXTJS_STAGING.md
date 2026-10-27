@@ -1,10 +1,12 @@
 # Selected Next.js application: identity and staging gate
 
-Status: checkpoint 38, 27 October 2026. Public baseline captured; serving-build
-identity and native staging remain unqualified. This advances M0/M3 without
-completing either milestone. No production configuration is changed.
+Status: checkpoint 39, 27 October 2026. Selected occurrence 379 now has matching
+filesystem/public assets and a passing read-only Apache/Zubio runtime comparison;
+see [NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its source-bound export retains
+224 findings and emits no native file. Broader application/source/deployment
+qualification remains open. No production configuration is changed.
 
-## Observed candidate
+## Earlier candidate, occurrence 1306
 
 Use occurrence **1306** in source fingerprint
 `43061c362aba89b83f70e29dfb43bd58176ff0ae0d1609c0d468eb93d78036c7`.
@@ -38,6 +40,9 @@ Flight data establishes no matching build field either; it is not a framework
 protocol parser or proof that such a field must exist. Alternative layouts,
 stale processes/builds, asset handling and effective proxy selection remain
 hypotheses to investigate. Do not infer the cause or qualify a build yet.
+Next.js supports a custom build directory through
+[distDir](https://nextjs.org/docs/pages/api-reference/config/next-config-js/distDir);
+qualification requires the actual deployment contract.
 
 All **146 captured source/component paths** retain expected hashes and resolved
 targets before/after the metadata, service and final asset queries. This does
@@ -48,11 +53,11 @@ temporary target listener or application-source edit occurs.
 
 ## Next work, in order
 
-1. Resolve public-response/process/build identity. Review effective proxy
-   ordering/inherited rules, deployment layout and lifecycle metadata; identify
-   the exact serving asset/build origin and compare bytes with bounded reads.
-   Do not execute package scripts or restart production during inventory.
-   Preserve this negative result if the deployment changes.
+1. Resolve selected occurrence 379's source-listener/effective-policy findings
+   and record its precise build/source/lifecycle contract. Matching public and
+   filesystem assets do not prove Apache's cached configuration or all in-memory
+   code. Keep occurrence 1306's unresolved serving-build origin explicit before
+   migrating that deployment. Do not restart production to fix inventory.
 2. Record actual application workflows/external effects: anonymous routes,
    authentication/sessions, navigation, forms/actions, incremental responses,
    APIs and persistence. Record feature applicability after inspection; the
@@ -77,16 +82,23 @@ temporary target listener or application-source edit occurs.
 
 ## Required corpus and evidence
 
+For selected occurrence 379, the page/asset/validator/range/HEAD and bounded RSC
+representation comparison has the evidence and limits in
+[NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its next gates are the actual source
+listener/policy, converted configuration and isolated workflow/incremental/
+navigation/lifecycle corpus. The table describes this current selection;
+the earlier occurrence 1306 evidence above remains separate.
+
 | Area | Concrete pass condition | Current evidence |
 |---|---|---|
-| Page/assets | Same intended build; status, body semantics, asset hashes, content types and cache/validator behavior agree. | Four source-only GETs; asset/build origin unresolved. |
-| URLs/navigation | Deep links, query/encoding, redirects and actual client navigation preserve authority and behavior. | Not run. |
+| Page/assets | Same intended build; status, body semantics, asset hashes, content types and cache/validator behavior agree. | Three filesystem/public asset matches; 50 paired read-only comparisons pass. The origin's unsatisfiable-range 500 is preserved, not claimed as a successful 416. |
+| URLs/navigation | Deep links, query/encoding, redirects and actual client navigation preserve authority and behavior. | One root-only RSC canonicalization and representation compared; real browser/deep-link/navigation corpus remains open. |
 | Authentication | Disposable account login/logout, cookie attributes, authenticated navigation and revoked-session denial agree. | Workflows/fixture not selected. |
 | Forms/actions/API | Actual requests preserve bodies, CSRF/session decisions, redirects, errors and disposable state changes. | Routes/external effects unknown. |
-| Incremental responses | A controlled app route produces multiple observable chunks before completion through both proxies; slow-reader backpressure, deadlines and cancellation release resources. | HTML marker supplies no timing evidence. |
+| Incremental responses | A controlled app route produces multiple observable chunks before completion through both proxies; slow-reader backpressure, deadlines and cancellation release resources. | Complete RSC bytes agree; no delivery-timing proof. |
 | Upgrades | If used by this app, WebSocket handshake/subprotocol, bidirectional bytes, closure and cancellation agree. | Applicability unknown; generic tests exist. |
-| Identity/routing | Spoofed forwarding headers cannot alter client/protocol/authority decisions; source access restrictions and host/address isolation remain enforced. | Effective source policy unqualified. |
-| Lifecycle/resources | Count keep-alive/reuse; dead/slow/restarted backend, queued cancellation, reload/drain and pressure meet recorded budgets without leaks. | Service association only. |
+| Identity/routing | Spoofed forwarding headers cannot alter client/protocol/authority decisions; source access restrictions and host/address isolation remain enforced. | Four exact runtime routes and other-path denials checked; actual source/trust qualification remains open. |
+| Lifecycle/resources | Count keep-alive/reuse; dead/slow/restarted backend, queued cancellation, reload/drain and pressure meet recorded budgets without leaks. | Pool reuse/accounting and owned-fixture cleanup checked; actual application restart/load/budgets remain open. |
 
 Retain manifests, semantic assertions, first/chunk/completion timings, backend
 counters, resource samples, tool/build identities and cleanup receipts. Record
@@ -105,7 +117,7 @@ code identity. Output includes hashes/bounded package identity/framework fields;
 scripts, arbitrary dependencies and environment fields are omitted. Keep all
 output private.
 
-Five reader tests and the existing suite pass: **34 Python tests**, with
+The five reader tests remain part of the current **41 Python tests**, with
 ResourceWarning treated as an error. They cover internal/escaping/absolute/
 cyclic links, FIFOs, size/work/byte bounds, sensitive-field omission and stale
 process identity. No Rust/runtime/dependency code changes in this checkpoint.
@@ -119,10 +131,10 @@ and intermediate asset attempts remain separate from the final
 
 Final reader SHA-256:
 `0fda2ca441681187c7d3738fb0cbc00197e1de9f8c805f49c77f5fe50b2f45f4`.
-Public baseline receipt SHA-256:
+Earlier occurrence 1306 public baseline receipt SHA-256:
 `fdfdb8ac83443a9fabcd0b1c638bfe85a46e0df5c78162c4a26e8808226cafd9`.
-Final asset comparison receipt SHA-256:
+Earlier occurrence 1306 asset comparison receipt SHA-256:
 `5e993fbd84025449c8b381e73a8c37eebc09db73a9d3cc2b85eec87e8693f695`.
-Initial package/service reads use the separately preserved earlier reader;
+Those initial checkpoint-38 package/service reads use the separately preserved earlier reader;
 the final asset query uses the tested bounded reader and rechecks identical
 selected package/build/process metadata. Each receipt retains exact identities.

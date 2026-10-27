@@ -284,10 +284,11 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 Current real-site evidence and the next concrete migration work items are in
 [SITE_CANDIDATES.md](SITE_CANDIDATES.md): a verified four-asset static Apache
 baseline/blocked native export, a current public Nextcloud status and declared
-FPM socket association, plus a provisional Next.js process/service association
-and four public TLS reads. Serving-build origin remains unresolved; see
-[NEXTJS_STAGING.md](NEXTJS_STAGING.md). Custom-PHP selection and actual
-application qualification remain open.
+FPM socket association, plus a selected Next.js process/asset association and
+passing read-only runtime comparison. An earlier Next.js candidate retains its
+build-origin issue; see [NEXTJS_STAGING.md](NEXTJS_STAGING.md) and
+[NEXTJS_READONLY.md](NEXTJS_READONLY.md). Custom-PHP selection and full
+application/source/deployment qualification remain open.
 No fixture result substitutes for these application/deployment gates.
 
 Checkpoint 35 reconciles positive parsed-file coverage with the installed Apache
@@ -355,6 +356,15 @@ association and checked public page/asset baseline. Missing corresponding
 on-disk assets prevent serving-build qualification. The ordered identity,
 disposable workflow and comparison gates are in
 [NEXTJS_STAGING.md](NEXTJS_STAGING.md); no selected-app staging pass is claimed.
+
+Checkpoint 39 selects another inventoried Next.js application with matching
+filesystem/public assets. Fifty read-only Apache/Zubio comparisons pass across
+HTTP/1.1/2, with direct-origin references, cache/range/HEAD/RSC checks, measured
+pool reuse and complete owned-fixture cleanup. The application's invalid-range
+500 is recorded separately from proxy transparency. Its actual source proposal
+retains 224 findings and emits no native configuration. Wider workflows,
+incremental timing, converted staging and accepted lifecycle/resource budgets
+remain open; see [NEXTJS_READONLY.md](NEXTJS_READONLY.md).
 
 ### M4 — Implement PHP-FPM safely
 

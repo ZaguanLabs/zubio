@@ -12,6 +12,17 @@ from http2_fixture import Client, MARKER, bounded_run, option, reply  # noqa: E4
 
 
 class Http2ClientTests(unittest.TestCase):
+    def test_head_has_representation_length_without_response_body(self):
+        wire = b"HTTP/2 200\r\ncontent-length: 4096\r\n\r\n" + MARKER + b"2 1\n"
+        self.assertEqual(reply(wire, 1024, head=True)[2], b"")
+        with self.assertRaises(ValueError):
+            reply(wire, 1024)
+        with self.assertRaises(ValueError):
+            reply(wire.replace(MARKER, b"forbidden" + MARKER), 1024, head=True)
+        for value in [b"-1", b"+1", b"invalid", b"18446744073709551616"]:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                reply(wire.replace(b"4096", value), 1024, head=True)
+
     def test_protocol_framing_cookies_and_binary_bytes(self):
         body = b"binary\x00\xff" + MARKER + b"spoofed"
         wire = (b"HTTP/2 100\r\n\r\nHTTP/2 200\r\ncontent-length: " + str(len(body)).encode()

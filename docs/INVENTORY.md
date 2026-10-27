@@ -132,6 +132,16 @@ reader, exact evidence limits and next staging corpus are in
 [NEXTJS_STAGING.md](NEXTJS_STAGING.md). No service, permissions or application
 data is changed, and no target listener is introduced.
 
+Checkpoint 39 retains occurrence 1306's build-origin issue and selects occurrence
+379 for the real application comparison: installed Next.js 16.3.4, a held
+connection's actual owner, systemd ancestor and three matching filesystem/public
+assets. Fifty paired Apache/Zubio comparisons across HTTP/1.1/2 pass with direct
+origin references; the application's unsatisfiable-range 500 stays explicit.
+Source/component/process/package/build/asset checks still match afterward.
+Its source-bound proposal has 224 findings, including unresolved listener
+ownership, and emits no native file. No build/restart/mutating request or target
+setting change is performed. See [NEXTJS_READONLY.md](NEXTJS_READONLY.md).
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.
@@ -218,7 +228,8 @@ These observations do not select Zubio budgets or establish workload capacity.
 
 The current [site candidate index](SITE_CANDIDATES.md) records an actual four-file
 static baseline, a blocked native proposal, source/runtime Nextcloud association
-and the provisional Next.js candidate with its unresolved serving-build origin.
+and the selected Next.js read-only comparison plus the earlier candidate's
+unresolved serving-build origin.
 Current evidence-aware inspection covers 138 captured configs and 125
 VirtualHost occurrences, distinct from a deduplicated site inventory. Custom-PHP
 selection and effective application/deployment qualification remain open.

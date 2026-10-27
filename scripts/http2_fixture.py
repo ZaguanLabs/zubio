@@ -69,7 +69,7 @@ def bounded_run(executable, configuration, limit):
     return bytes(output)
 
 
-def reply(wire, limit):
+def reply(wire, limit, *, head=False):
     try:
         message, metadata = wire.rsplit(MARKER, 1)
     except ValueError as error:
@@ -80,11 +80,11 @@ def reply(wire, limit):
         raise ValueError("HTTP/2 negotiation/connect count mismatch")
     consumed = 0
     while True:
-        head, separator, body = message.partition(b"\r\n\r\n")
-        consumed += len(head) + len(separator)
+        header_block, separator, body = message.partition(b"\r\n\r\n")
+        consumed += len(header_block) + len(separator)
         if not separator or consumed > HEADER_LIMIT:
             raise ValueError("curl response header limit/framing")
-        status_line, separator, fields = head.partition(b"\r\n")
+        status_line, separator, fields = header_block.partition(b"\r\n")
         tokens = status_line.split()
         if len(tokens) < 2 or tokens[0] != b"HTTP/2":
             raise ValueError("curl response is not HTTP/2")
@@ -103,9 +103,12 @@ def reply(wire, limit):
         lengths = headers.get_all("Content-Length", [])
         if len(lengths) > 1 or len(body) > limit:
             raise ValueError("ambiguous/oversized HTTP/2 response")
-        if lengths and status not in (204, 304) and int(lengths[0]) != len(body):
+        if lengths and (not lengths[0].isascii() or not lengths[0].isdigit()
+                        or len(lengths[0]) > 20 or int(lengths[0]) > 18_446_744_073_709_551_615):
+            raise ValueError("invalid HTTP/2 content length")
+        if lengths and not head and status not in (204, 304) and int(lengths[0]) != len(body):
             raise ValueError("HTTP/2 response length mismatch")
-        if status in (204, 304) and body:
+        if (head or status in (204, 304)) and body:
             raise ValueError("bodyless HTTP/2 response carried data")
         return status, headers, body
 

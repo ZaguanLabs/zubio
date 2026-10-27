@@ -1906,3 +1906,78 @@ navigation, real incremental responses and resource/lifecycle evidence. Update
 the candidate/inventory/plan indexes. Private evidence stays ignored with
 0700 directories/0600 files. This is a completed inventory/tooling checkpoint;
 M0/M3, real source conversion and full release/recovery/cutover remain open.
+
+## Checkpoint 39 — real Next.js read-only proxy comparison
+
+Retain occurrence 1306's unresolved serving-build origin. Three ordinary direct
+backend assets match its public responses; a held connection's socket metadata
+confirms the actual PID, and its filtered process title reports the same
+16.4.0 version as the installed package. No raw arguments are retained. Its
+assets remain absent from conventional locations and the 14 known Node cwd
+roots checked. No restart or guess changes that result.
+
+Select another inventoried candidate, occurrence 379/installed Next.js 16.3.4.
+Four verified public TLS GETs return 200; three assets match files beneath its
+process cwd. The service/systemd ancestor, stable process/package/build identity
+and a separately held connection's actual owner strengthen the association.
+All 146 source/component files stay unchanged. A local disposable user/network
+namespace plus bubblewrap loopback capability probe passes; no application is
+started inside it or sandbox qualification inferred.
+
+Add `scripts/check_nextjs.py` for the actual application's read-only comparison.
+Stage the exact checkpoint-37 binary locally, generate private temporary test
+TLS material and start one loopback Zubio plus private Unix SSH forwards to the
+existing Apache/Node endpoints. Configure exactly the four captured paths and
+deny others. Carry public Host/SNI, verified/pinned TLS and deliberate public
+HTTPS metadata; map the captured HSTS literal explicitly into this handwritten
+runtime fixture. No application build/start/restart, application credentials,
+database command, source-key copy or mutating HTTP request is introduced.
+
+The final run passes **50 paired comparisons**, 25 per client protocol:
+**100 Apache/Zubio responses plus 50 direct-origin references**. Check page and
+asset bytes, HEAD representation lengths, ETag/date 304s, exact 31-byte 206s and
+range metadata, stale If-Range full responses, and one bounded canonical RSC
+redirect followed by matching 200 component bytes. Vary field-name tokens agree
+despite formatting differences. This is complete-body comparison, not browser
+navigation, incremental delivery or multiplexed pressure qualification.
+
+The direct origin and both frontends return **500** for all three unsatisfiable
+asset ranges in each protocol. Preserve the exact upstream error; do not relabel
+it as the test's expected 416. Record proxy transparency separately from the
+unmet application expectation. Earlier attempts exposed literal-header and RSC
+canonicalization assumptions in the checker and remain development evidence.
+The final protocol/corpus/header oracles are regression tested.
+
+Four native route pools settle at **6 connects, 44 reuses and 50 completed
+responses**, zero connect failures/waiters/partial responses or spool use. One
+native HTTP/1.1 frontend connection carries its sequence; Apache uses four.
+Two unknown-path native GETs return 403 and never reach the origin. Counters
+prove reuse, not relative performance or accepted capacity. The SSH Unix carrier
+still reaches a TCP backend and does not qualify native Next.js Unix support.
+
+Both owned processes exit successfully and all temporary files/sockets/key are
+removed; zero owned children remain. Post-runtime checks retain all 146 hashes/
+aliases, selected process/package/build metadata and three filesystem/public
+asset matches. No production service/configuration/permission/endpoint changes.
+
+Extend the bounded HTTP/2 client decoder for HEAD representation lengths and
+strict decimal length syntax. Seven new targeted tests bring the suite to
+**41 Python tests**, ResourceWarning treated as an error. Rust/runtime/
+dependencies are unchanged; checkpoint 37 remains the latest full 195-test Rust
+validation with all nine external fixtures enabled. The exact tested optimized
+binary still has SHA-256
+`2a090ad71819830236a4887a6ef265efdcd9692631c2b476a440ebaff827bd44`.
+
+Generate the actual source-bound occurrence-379 native proposal without removing
+rules. It retains **224 findings**: 187 unmapped-rule, 33 conditional, three
+variable and one source-listener. Listener ownership, actual Host/pooling/
+reverse-map behavior, TLS/protocol/path policy and inherited behavior remain
+unqualified. **No native configuration is emitted.** A handwritten runtime file
+does not close that migration gate.
+
+[NEXTJS_READONLY.md](NEXTJS_READONLY.md) records final identities, the 100-row
+redacted result CSV, exact scope and next gates; update the staging/candidate/
+inventory/plan indexes. Private evidence and development attempts stay ignored
+with 0700 directories/0600 files. This advances M0/M3/M5 without completing
+application workflows, converted staging, accepted budgets or full release/
+recovery/cutover qualification.
