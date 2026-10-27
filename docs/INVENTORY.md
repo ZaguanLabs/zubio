@@ -74,6 +74,27 @@ that MIME assets or application trees have been captured/qualified. See
 [ADR_STATIC_CONVERSION.md](ADR_STATIC_CONVERSION.md) for the explicit mapping,
 disabled-override subset and remaining active .htaccess gate.
 
+Checkpoint 35 checks positive file coverage against two identical bounded,
+non-serving Apache parsed-config dumps. Both contain 125 VirtualHost occurrences;
+the prior snapshot inspected 123. One omitted 1,105-byte configuration file
+accounts for the two extra occurrences. Preserve the old evidence and capture a
+new snapshot: **138 config files/166,774 bytes**; inspection traverses **137 files,
+2,344 rules and 125 VirtualHost occurrences**, with no syntax diagnostics. A
+captured file still remains outside traversal. All 138 config hashes/alias targets
+are verified before/after the reconciled query; a final separate check verifies
+those plus the MIME asset (139 files). No activation date is inferred for the
+previously omitted file.
+
+The original manifest fails the new positive parsed-file coverage check; the
+larger manifest passes. The dump names 124 source files and elides loaders/
+includes; unlisted files are not proved inactive. It establishes neither merged
+request policy nor the running master's cached configuration. Fresh module
+evidence and deployments need the larger source fingerprint. Map occurrence
+locations/include chains: selected static scope 1198 becomes 1218, Nextcloud
+1745 becomes 1765. The rebound static proposal remains blocked with 229 findings.
+See [ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md) and the current
+hashes/private evidence index in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.

@@ -44,6 +44,14 @@ on the importing machine if a snapshot path is missing. Relative Apache includes
 use the current established ServerRoot; nginx uses the supplied entrypoint's
 configuration prefix, including when the entrypoint is an alias.
 
+Check the inventory as well as captured bytes: unchanged hashes do not detect an
+omitted active include. The optional positive parsed-file checker in
+[ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md) compares a privately
+collected non-serving Apache dump with its capture manifest. Its output cannot
+resolve conditions or approve policy, and missing dump entries cannot prove
+inactive files. A larger snapshot requires fresh module/deployment fingerprints;
+map selected sites by source location/include chain rather than reusing old IDs.
+
 `--root` and `--snapshot-root` are mutually exclusive. `--root` retains ordinary
 local-file semantics and acts as the include containment boundary. Choose it
 only when source absolute paths already mean the local paths being inspected.

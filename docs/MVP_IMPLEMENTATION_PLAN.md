@@ -287,6 +287,13 @@ baseline/blocked native export, a current public Nextcloud status and declared
 FPM socket association, plus unresolved custom-PHP/selected-app qualification.
 No fixture result substitutes for these application/deployment gates.
 
+Checkpoint 35 reconciles positive parsed-file coverage with the installed Apache
+syntax-test dump, finds/captures an omitted configuration and refreshes source-
+bound module/deployment evidence. The current snapshot inspects 137 files/2,344
+rules/125 VirtualHost occurrences; the selected static proposal remains blocked.
+This closes that observed capture gap, not M0 or effective-policy qualification.
+See [ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md).
+
 **Done when:** The initial stack and significant trust boundaries have documented decisions, with integration risks assigned to explicit tests; each real site has requirements, unknowns and a native/fallback candidate; deployment budgets have recorded values. Offline M1 work can proceed while environment evidence is pending, but production gates cannot.
 
 ### M1 — Build foundations and read-only discovery

@@ -7,10 +7,40 @@ in this snapshot**, not permanent site identifiers or unique domains.
 
 ## Evidence binding
 
-A fresh target read confirms all **137 configuration files/165,669 bytes** still
-match the protected capture, including all resolved alias targets. The current
+Checkpoint 35 reconciles the snapshot against a non-serving installed Apache
+parsed-config dump. It identifies one omitted 1,105-byte file containing two
+VirtualHosts. The current capture has **138 config files/166,774 bytes**;
+inspection traverses **137 files/2,344 rules/125 VirtualHost occurrences**, with
+no syntax diagnostics. One captured config remains outside traversal. Old
+snapshots/evidence remain intact; this observation does not establish when the
+omitted file became active.
+
+Current unresolved source fingerprint:
+`c361ebfd6f3ba9bbac57b4c60f6a89ed1c46451973218d22342621573397638e`.
+Fresh source-bound module evidence still reports 94 modules/resolves 11 true
+symbol conditions and binds one MIME asset. Current evidence-aware fingerprint:
+`2b5fae86f4dd1ef9d770628d5a14494e4132aba835bcf7b09de17c55ecdadf96`.
+All 138 config hashes/alias targets match before/after that module query. A final
+separate read also verifies those files plus the MIME asset (139 files).
+
+The two parsed dumps match exactly: 134,373 bytes, 2,158 directive entries,
+124 positively named files and 125 VirtualHost occurrences. Their SHA-256 is
+`eb7b82f00be5ea8188c38ecdda8f905f2edd2c629025f1d8709fbf9d7726d9db`.
+The old manifest fails positive file coverage; the larger manifest passes. The
+dump elides includes/loaders and does not prove inactive files, condition results
+or effective request policy. It supplies no compiler override. See
+[ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md).
+
+All 125 VirtualHost source file/line keys and their multiplicities match the
+parsed dump through recorded aliases. This correlates occurrences, not their
+arguments, merged request policy or migration compatibility.
+
+### Earlier bindings (checkpoints 31–34)
+
+Target reads confirmed all **137 configuration files/165,669 bytes** still
+matched the earlier protected capture, including resolved alias targets. That
 inspector traverses 136 files/2,324 rules/123 VirtualHost occurrences with no
-syntax diagnostics. One captured file remains outside traversal. The current
+syntax diagnostics. One captured file remains outside traversal. Its unresolved
 source fingerprint is
 `a8ea1fdee08c3dcbad10d8560ca2ea05c74df1f777deb921b45479851d76638e`.
 
@@ -32,7 +62,7 @@ No target condition is proved false. Ordinary inspection without evidence still
 has the unresolved fingerprint above. The observation describes the installed
 binary's query, not the running master's cached DSO byte identity.
 
-The private navigation index groups directives by actual parent occurrence IDs.
+The checkpoint-31 private navigation index groups directives by its parent occurrence IDs.
 Its argument extraction is heuristic and explicitly marked for navigation only;
 conversion decisions below come from the existing compiler. No conditional,
 module, variable, directory policy or runtime handler is evaluated by that index.
@@ -41,8 +71,8 @@ module, variable, directory policy or runtime handler is evaluated by that index
 
 | Work item | Observed evidence | Next required result |
 |---|---|---|
-| Static, scope 1198 | Four flat regular files: HTML, CSS, JavaScript, SVG; 45,065 bytes total; no links, hidden entries or truncated metadata walk. Five checked TLS GETs match the captured source bytes. | Resolve wildcard aliases, address/listener/name ownership, inherited conditional policy, MIME activation and effective directory/options/access-file behavior; then generate and qualify the native candidate. |
-| Nextcloud fallback, scope 1745 | Literal DocumentRoot matches the identified 34.0.2 tree. Checked TLS GET `/status.php` reports installed 34.0.2, maintenance false and no database upgrade needed. The literal source Unix FastCGI handler matches one captured pool; its listener belongs to the current PHP-FPM 8.3.36 master. | Review effective routing/handler and enabled-app/configuration policy; draft the actual private Apache fallback listener/trust/limits/rollback changes, then qualify staging. Existing controlled 268-case evidence remains applicable only to its disposable instance. |
+| Static, scope 1218 (formerly 1198) | Four flat regular files: HTML, CSS, JavaScript, SVG; 45,065 bytes total; no links, hidden entries or truncated metadata walk. Five checkpoint-31 TLS GETs match the captured source bytes. | Resolve wildcard aliases, address/listener/name ownership, inherited conditional policy, MIME activation and effective directory/options/access-file behavior; then generate and qualify the native candidate. |
+| Nextcloud fallback, scope 1765 (formerly 1745) | Literal DocumentRoot matches the identified 34.0.2 tree. Checkpoint-31 checked TLS GET `/status.php` reports installed 34.0.2, maintenance false and no database upgrade needed. Source handler/pool/socket/process association was checked separately then. | Review effective routing/handler and enabled-app/configuration policy; draft the actual private Apache fallback listener/trust/limits/rollback changes, then qualify staging. Existing controlled 268-case evidence remains applicable only to its disposable instance. |
 | Other PHP | Index/handler declarations exist in several scopes. Unrecognized handler names and inherited rules are not treated as FPM evidence. | Identify the selected custom application, its approved entry points, database/external effects, effective handler and representative disposable test data before executing any production script in a fixture. |
 | Selected Node/Next.js application | Proxy declarations alone do not establish the framework/build or a suitable app corpus. | Associate a real selected application with its source/build, endpoint and lifecycle, then run its applicable staging suite. CoreX qualification does not substitute for this selection. |
 
@@ -122,6 +152,20 @@ Private final proposal report SHA-256:
 `0f3997ea1d30fff9b2cb3ff2b2acb5854758d99d3a13a66614574225e0d40dfb`.
 This is a converter correction, not a new production request or staging pass.
 
+Checkpoint 35's larger snapshot invalidates the previous deployment binding.
+Map the same source occurrence by file/line/include chain (1198 → 1218), then
+explicitly rebind to the new evidence-aware fingerprint. The proposal still has
+**229** findings in the same code categories and emits no runnable file. No
+policy gate is relaxed to reconcile the source set. Replay uses checkpoint 34's
+unchanged optimized executable; Rust/runtime/dependency code is unchanged.
+
+Current private proposal report SHA-256:
+`7ff5e03ef67d6c7fe2fca470f28b4e2449e7f127207d5ad11b41d2b8984e45f9`.
+Current inspection JSON SHA-256:
+`718bb47389e5f911df1c63b17502d8b8e7848881c03b8314d0da8b374a2a3167`.
+Current evidence JSON SHA-256:
+`8f7f15e130aeddf2fa3bca383feda916f452c5177e10fcfcbb1ab3fe87911f02`.
+
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches
 the same Apache VirtualHost as its configured address. See
@@ -179,6 +223,16 @@ files 0600. They are not release artifacts and must not be committed.
   blocked export/provenance and digest/count summary. Earlier numbered attempts
   retain controller path/schema/expected-exit diagnostics; they are not final
   conversion evidence.
+- `effective-config35/`, `effective-config35-reconciled/`: bounded collectors,
+  identical private parsed dumps, before/after source verification, omitted-file
+  capture, old/new coverage reports, occurrence map and final 139-file check.
+  An earlier final-byte-check attempt confused a physical snapshot identity with
+  a remote MIME alias; its diagnostic is retained separately from the successful
+  `final-byte-check-final.json` receipt, which uses the original asset receipt.
+- `all-active-files35/`, `all-active-files-manifest35.json`,
+  `discovery35-unresolved.json`, `discovery35.json`, `module-observation35/`,
+  `module-evidence35.json`, `static-candidate35-stale/`, `static-candidate35-final/`:
+  larger snapshot, fresh source-bound module facts and blocked/rebound proposal.
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains
@@ -188,5 +242,6 @@ files 0600. They are not release artifacts and must not be committed.
 No target files were written or temporary serving listeners started in these
 inventory/replay checkpoints. The only production HTTP requests were five known
 public static reads and one public Nextcloud status read in checkpoint 31;
-checkpoint 33 adds only the read-only configuration/module query. Accepted
+checkpoint 33 adds the read-only module query; checkpoint 35 adds non-serving
+parsed-config/module queries and source-byte checks/capture. Accepted
 workload budgets and full M0/M2–M6 release gates remain open.

@@ -1680,3 +1680,60 @@ in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
 This advances M5 source identity handling. Actual selected wildcard/static and
 application qualification, accepted budgets and release/recovery/cutover gates
 remain open. No production request or target-host mutation occurs.
+
+## Checkpoint 35 — reconcile parsed source coverage
+
+Investigating remaining filename-style module guards exposes an inventory gap
+before any condition support is widened. Two bounded non-serving installed
+Apache syntax-test dumps are identical: 134,373 bytes, 2,158 directive entries,
+124 positively named files and 125 VirtualHost occurrences. The previous local
+inspection has 123 occurrences. One omitted 1,105-byte configuration file
+contains the two extra sites; unchanged hashes for the already captured files
+could not detect that omission. No activation time is inferred for the file.
+
+Preserve the earlier snapshot and capture a larger private one: **138 config
+files/166,774 bytes**. The original 137 file hashes/alias targets stay unchanged;
+the additional file is verified around the second syntax-test query. A fresh
+module query verifies all 138 config files before/after; a final separate read
+verifies those plus the MIME asset (139 files). The preliminary final-byte check
+used a local snapshot identity for a remote MIME alias; retain its failure and
+use the original asset receipt for the successful final check.
+
+Verify all 137 old/138 new logical config copies locally, with no symlinks and
+unchanged old snapshot bytes. The artifact-mode check corrects one new navigation
+index's default permissions; all new snapshot/query directories and files then
+verify as 0700/0600. Target permissions are unchanged.
+
+Implement an original bounded positive-file coverage checker with exact path
+spellings, location/section validation, fixed input/work limits, argument/path
+redaction, no-follow regular-file reads and private create-new output. It detects
+the old manifest's missing file and accepts the larger manifest. Missing dump
+entries never establish inactive files or false guards; reports always keep
+`qualifies_policy` and `deployable` false. The checker never runs Apache or
+supplies compiler condition overrides. The reference mod_info implementation
+informs format/elision boundaries; no code/comments/examples/tests are copied.
+See [ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md).
+
+Five new Python tests cover real failure modes: omitted/aliased files, no lexical
+symlink-path equivalence, private/redacted output, malformed/deep/oversized input,
+overwrite/symlink/nonregular-file rejection and exit status. The complete Python
+suite passes **24 tests** with resource warnings treated as errors. Rust/runtime,
+Cargo graph and unsafe policy are unchanged; their last complete validation is
+checkpoint 34's 187 Rust tests and safety/dependency checks. No redundant Rust
+rebuild or full-suite claim is made for these Python/inventory changes.
+
+Fresh inspection has **137 files/2,344 rules/125 VirtualHost occurrences**, one
+captured config outside traversal and no syntax diagnostics. All 125 site
+file/line keys and multiplicities match the parsed dump through recorded aliases;
+this does not compare arguments or establish effective request policy. Fresh
+94-module evidence still resolves 11 true symbol conditions/binds the MIME asset
+under a new fingerprint. Map the same source locations/include chains: static
+1198 → 1218 and Nextcloud 1745 → 1765. Reject the old deployment binding before
+explicit rebinding; the static proposal still has **229 findings and no runnable
+file**. [SITE_CANDIDATES.md](SITE_CANDIDATES.md) records new hashes/private evidence.
+
+This closes the observed capture gap and advances M0/M5 evidence coherence.
+Filename guards, selected site/application policy, accepted production budgets
+and full release/recovery/cutover qualification remain open. No production HTTP
+request, persistent service/configuration/permission change or target listener
+is introduced; SSH work is read-only configuration capture/diagnostic queries.
