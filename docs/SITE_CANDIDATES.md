@@ -92,7 +92,7 @@ module, variable, directory policy or runtime handler is evaluated by that index
 | Static, scope 1212 (formerly 1218/1198) | Four flat regular files: HTML, CSS, JavaScript, SVG; 45,065 bytes total; no links, hidden entries or truncated metadata walk. Five checkpoint-31 TLS GETs match the captured source bytes. | Resolve wildcard aliases, address/listener/name ownership, inherited conditional policy and effective directory/options/access-file behavior; then generate and qualify the native candidate. |
 | Nextcloud fallback, scope 1767 (formerly 1765/1745) | Literal DocumentRoot matches the identified 34.0.2 tree. Checkpoint-31 checked TLS GET `/status.php` reports installed 34.0.2, maintenance false and no database upgrade needed. Source handler/pool/socket/process association was checked separately then. | Review effective routing/handler and enabled-app/configuration policy; draft the actual private Apache fallback listener/trust/limits/rollback changes, then qualify staging. Existing controlled 268-case evidence remains applicable only to its disposable instance. |
 | Other PHP | Index/handler declarations exist in several scopes. Unrecognized handler names and inherited rules are not treated as FPM evidence. | Identify the selected custom application, its approved entry points, database/external effects, effective handler and representative disposable test data before executing any production script in a fixture. |
-| Selected Node/Next.js application | Proxy declarations alone do not establish the framework/build or a suitable app corpus. | Associate a real selected application with its source/build, endpoint and lifecycle, then run its applicable staging suite. CoreX qualification does not substitute for this selection. |
+| Selected Node/Next.js candidate, scope 1306 | Source TCP target/socket/Node process/systemd parent chain associated; installed Next.js 16.4.0 and build metadata observed. Four checked public TLS GETs return 200, but three referenced assets are absent from four conventional locations under that process cwd. | Resolve serving-build/asset origin and effective source policy, then prepare the disposable corpus in [NEXTJS_STAGING.md](NEXTJS_STAGING.md). This provisional association and source-only baseline do not complete the application gate. |
 
 ## Static baseline and blocked proposal
 
@@ -297,6 +297,12 @@ files 0600. They are not release artifacts and must not be committed.
 - `discovery37.json`, `static-candidate37-final/`, `validation37/`: unchanged
   inspection bytes, identical deployment, blocked optimized replay and final
   local validation/code/artifact digests. This checkpoint adds no target query.
+- `application-association38/`: bounded socket/process/package observations,
+  provisional route 1306/systemd association, public certificate/four GETs,
+  unresolved asset/build comparison, collector/reader snapshots and digest
+  summary. Final comparison is `asset-match-qualified-reader.json`; failed and
+  intermediate attempts are retained separately. See
+  [NEXTJS_STAGING.md](NEXTJS_STAGING.md).
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains
@@ -304,8 +310,9 @@ files 0600. They are not release artifacts and must not be committed.
   that part of the evidence.
 
 No target files were written or temporary serving listeners started in these
-inventory/replay checkpoints. The only production HTTP requests were five known
-public static reads and one public Nextcloud status read in checkpoint 31;
+inventory/replay checkpoints. Production HTTP requests comprise five known
+public static reads and one public Nextcloud status read in checkpoint 31,
+plus four public Next.js page/asset reads in checkpoint 38;
 checkpoint 33 adds the read-only module query; checkpoint 35 adds non-serving
 parsed-config/module queries and source-byte checks/capture. Accepted
 workload budgets and full M0/M2–M6 release gates remain open.

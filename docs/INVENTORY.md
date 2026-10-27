@@ -117,6 +117,21 @@ static proposal now has 214 findings and no runnable file, with its own same-
 cohort name overlap still blocking. This local analysis adds no target query;
 see [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md#literal-address-cohorts).
 
+Checkpoint 38 maps 49 literal proxy-route occurrences to 29 distinct target
+ports for navigation only. The bounded live observation finds 21 Node runtimes,
+16 direct Node socket owners and 16 processes with installed Next.js metadata.
+Eleven distinct cwd values contain that framework package; none of these counts
+is a deduplicated application inventory or proof of effective routing.
+
+Selected candidate scope 1306 has a source TCP target/listener/Node/systemd parent
+association and installed Next.js 16.4.0 metadata. Four verified public TLS GETs
+return 200. Three referenced assets are absent from four conventional locations
+beneath the process cwd, so serving-build identity remains unresolved. All 146
+captured source/component paths match before/after the queries. The bounded
+reader, exact evidence limits and next staging corpus are in
+[NEXTJS_STAGING.md](NEXTJS_STAGING.md). No service, permissions or application
+data is changed, and no target listener is introduced.
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.
@@ -203,6 +218,7 @@ These observations do not select Zubio budgets or establish workload capacity.
 
 The current [site candidate index](SITE_CANDIDATES.md) records an actual four-file
 static baseline, a blocked native proposal, source/runtime Nextcloud association
-and concrete remaining application selections. All 137 original configuration
-hashes and resolved aliases are freshly rechecked unchanged on the target.
-123 VirtualHost occurrences remain distinct from a deduplicated site inventory.
+and the provisional Next.js candidate with its unresolved serving-build origin.
+Current evidence-aware inspection covers 138 captured configs and 125
+VirtualHost occurrences, distinct from a deduplicated site inventory. Custom-PHP
+selection and effective application/deployment qualification remain open.

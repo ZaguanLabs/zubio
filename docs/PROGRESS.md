@@ -1860,3 +1860,49 @@ site/application qualification, accepted budgets and release/recovery/cutover
 gates remain open. No production request, target query, persistent service/
 configuration/permission change or target listener is introduced. All added
 serving fixtures are local owned loopback instances.
+
+## Checkpoint 38 — Next.js candidate and public baseline
+
+Advance the distinct M0/M3 application gate. Navigation over the unchanged
+source finds 49 literal proxy-route occurrences/29 target ports. A bounded
+read-only live socket/process observation finds 21 Node runtimes, 16 direct
+Node listener owners and 16 processes with installed Next.js metadata across
+11 cwd values. These are associations, not effective routing or unique apps.
+No process arguments, environment variables or application code are read/run.
+
+Select scope 1306 provisionally: its declared TCP target corresponds to a
+Node-owned listener, with installed Next.js 16.4.0 and build metadata. Stable
+PID/start/executable/cwd checks and a three-process parent chain associate it
+with an active systemd service. Hash the executable as data. All 146 captured
+source/component paths remain unchanged before/after the queries.
+
+Capture four public source-only GETs: `/` and three referenced static assets,
+all 200, totaling 647,579 bytes over TLS 1.3/HTTP/1.1. Independently confirm the
+numeric dial address, retain public Host/SNI, verify certificate/hostname and
+pin the extracted public leaf. Supply no credentials/cookies, follow no
+redirects and perform no writes. HTML markers suggest Next.js responses but
+prove neither running framework version nor incremental delivery.
+
+The three assets cannot be read at corresponding paths under four conventional
+build locations in that Node cwd. All twelve reads remain unresolved. Preserve
+the initial default-layout failure and subsequent bounded comparisons; do not
+invent a match or a cause. Public-response/process/build origin and effective
+inherited source policy remain gates before application staging. No production
+restart, permission/configuration change, package install or serving fixture
+is introduced.
+
+Add an original stdlib metadata reader with cwd-descriptor anchored opens,
+bounded relative symlink traversal, total component-work/byte bounds, stable
+regular-file reads, process-identity checks and filtered package fields. It
+does not execute app scripts or claim a sandbox against privileged directory
+reparenting. Five targeted regressions plus the existing suite pass: **34 Python
+tests**, ResourceWarning treated as an error. Rust/runtime/dependencies are
+unchanged; checkpoint 37's 195-test/full external-runtime validation remains
+the latest Rust validation. No new release-binary qualification is implied.
+
+[NEXTJS_STAGING.md](NEXTJS_STAGING.md) records exact identities, limitations and
+ordered identity/workflow/disposable comparison gates, including authentication,
+navigation, real incremental responses and resource/lifecycle evidence. Update
+the candidate/inventory/plan indexes. Private evidence stays ignored with
+0700 directories/0600 files. This is a completed inventory/tooling checkpoint;
+M0/M3, real source conversion and full release/recovery/cutover remain open.

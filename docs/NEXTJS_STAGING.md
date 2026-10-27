@@ -1,0 +1,128 @@
+# Selected Next.js application: identity and staging gate
+
+Status: checkpoint 38, 27 October 2026. Public baseline captured; serving-build
+identity and native staging remain unqualified. This advances M0/M3 without
+completing either milestone. No production configuration is changed.
+
+## Observed candidate
+
+Use occurrence **1306** in source fingerprint
+`43061c362aba89b83f70e29dfb43bd58176ff0ae0d1609c0d468eb93d78036c7`.
+IDs are snapshot-local; retain the source span/include chain privately when
+remapping future captures.
+
+The literal root ProxyPass target corresponds to a local TCP listener owned by
+a Node process. Its cwd contains installed Next.js **16.4.0** package metadata
+and a 21-byte `.next/BUILD_ID`. Process start time, executable and cwd identity
+stay stable during observation. A three-process parent chain reaches the active
+systemd service's main PID within its control group. The executable is hashed
+as data. No Node command, package script, application configuration, environment
+or database is executed/read. This associates a source declaration, endpoint,
+process and on-disk metadata; it does not establish the running build or assess
+framework security.
+
+The public baseline uses the source's numeric address, independently confirmed
+on a target interface, and its public Host/SNI. Certificate/hostname verification
+remain enabled, with an additional public leaf-certificate pin. Four independent
+TLS 1.3/HTTP/1.1 GETs return 200: `/` and three referenced `/_next/static/` assets,
+totaling **647,579 response-body bytes**. No credentials, cookies, writes or
+redirect following are used. HTML contains static references and a
+`self.__next_f` marker. These are observations, not a streaming, navigation,
+authentication or framework-version test.
+
+**The three referenced assets are not found** at corresponding paths under the
+process cwd in `.next/static/`, `public/_next/static/`,
+`.next/standalone/.next/static/` or `out/_next/static/`. All twelve bounded reads
+remain unresolved with FileNotFoundError. A non-executing inspection of inline
+Flight data establishes no matching build field either; it is not a framework
+protocol parser or proof that such a field must exist. Alternative layouts,
+stale processes/builds, asset handling and effective proxy selection remain
+hypotheses to investigate. Do not infer the cause or qualify a build yet.
+
+All **146 captured source/component paths** retain expected hashes and resolved
+targets before/after the metadata, service and final asset queries. This does
+not establish Apache's cached configuration or effective inherited request
+policy. Root access is limited to bounded read-only metadata commands; HTTP
+requests run without root. No restart, package installation, permission change,
+temporary target listener or application-source edit occurs.
+
+## Next work, in order
+
+1. Resolve public-response/process/build identity. Review effective proxy
+   ordering/inherited rules, deployment layout and lifecycle metadata; identify
+   the exact serving asset/build origin and compare bytes with bounded reads.
+   Do not execute package scripts or restart production during inventory.
+   Preserve this negative result if the deployment changes.
+2. Record actual application workflows/external effects: anonymous routes,
+   authentication/sessions, navigation, forms/actions, incremental responses,
+   APIs and persistence. Record feature applicability after inspection; the
+   installed framework does not establish an available streaming/write route.
+3. Prepare an isolated instance of the identified build, with disposable data
+   and controlled external services. Read the application's repository rules
+   before builds/source changes. Record build/executable hashes, UID,
+   start/stop commands, endpoints, cleanup and corpus. Production accounts and
+   data are not fixtures.
+4. Qualify source access/authentication, routing, redirects, forwarding, limits
+   and destination/name ownership. Generate through the importer and retain
+   unsupported findings. Handcrafted runtime fixtures cannot qualify source
+   conversion. Do not remove rules or bypass Apache access controls for a pass.
+5. Compare isolated Apache and Zubio using the same application build/data and
+   public authority, both client HTTP versions and the applicable corpus below.
+   Use its real backend transport; claim Unix support for this app only after
+   verifying it. Generic TCP/Unix and CoreX tests remain separate evidence.
+6. Apply recorded M0 workload/resource/recovery budgets under staging load.
+   Record differences, resource cleanup, restart and drain behavior. Prepare
+   rollback and an observation window before actual deployment changes. Do not
+   invent performance-superiority thresholds.
+
+## Required corpus and evidence
+
+| Area | Concrete pass condition | Current evidence |
+|---|---|---|
+| Page/assets | Same intended build; status, body semantics, asset hashes, content types and cache/validator behavior agree. | Four source-only GETs; asset/build origin unresolved. |
+| URLs/navigation | Deep links, query/encoding, redirects and actual client navigation preserve authority and behavior. | Not run. |
+| Authentication | Disposable account login/logout, cookie attributes, authenticated navigation and revoked-session denial agree. | Workflows/fixture not selected. |
+| Forms/actions/API | Actual requests preserve bodies, CSRF/session decisions, redirects, errors and disposable state changes. | Routes/external effects unknown. |
+| Incremental responses | A controlled app route produces multiple observable chunks before completion through both proxies; slow-reader backpressure, deadlines and cancellation release resources. | HTML marker supplies no timing evidence. |
+| Upgrades | If used by this app, WebSocket handshake/subprotocol, bidirectional bytes, closure and cancellation agree. | Applicability unknown; generic tests exist. |
+| Identity/routing | Spoofed forwarding headers cannot alter client/protocol/authority decisions; source access restrictions and host/address isolation remain enforced. | Effective source policy unqualified. |
+| Lifecycle/resources | Count keep-alive/reuse; dead/slow/restarted backend, queued cancellation, reload/drain and pressure meet recorded budgets without leaks. | Service association only. |
+
+Retain manifests, semantic assertions, first/chunk/completion timings, backend
+counters, resource samples, tool/build identities and cleanup receipts. Record
+a justified not-applicable decision or keep a gate open; inconvenient routes
+cannot simply be omitted.
+
+## Reader and private evidence
+
+`scripts/node_application_inventory.py` reads data; it does not run remote
+commands or load application code. Opens anchor to the live cwd descriptor.
+Absolute/above-root symlink traversal is rejected; internal relative package
+links are supported. Symlink count, total component work and bytes are bounded;
+files must be regular/stable and descriptors are closed. This is not a sandbox
+against concurrent privileged filesystem reparenting or proof of in-memory
+code identity. Output includes hashes/bounded package identity/framework fields;
+scripts, arbitrary dependencies and environment fields are omitted. Keep all
+output private.
+
+Five reader tests and the existing suite pass: **34 Python tests**, with
+ResourceWarning treated as an error. They cover internal/escaping/absolute/
+cyclic links, FIFOs, size/work/byte bounds, sensitive-field omission and stale
+process identity. No Rust/runtime/dependency code changes in this checkpoint.
+
+Ignored `private/fidelity-inventory/application-association38/` retains
+navigation hypotheses, sockets/processes, filtered packages, service/parent
+chain, public certificate/HTTP bodies, asset comparisons, collector/reader
+snapshots and digest summary. Directories are 0700; files 0600. Failed initial
+and intermediate asset attempts remain separate from the final
+`asset-match-qualified-reader.json` receipt; its unresolved result is deliberate.
+
+Final reader SHA-256:
+`0fda2ca441681187c7d3738fb0cbc00197e1de9f8c805f49c77f5fe50b2f45f4`.
+Public baseline receipt SHA-256:
+`fdfdb8ac83443a9fabcd0b1c638bfe85a46e0df5c78162c4a26e8808226cafd9`.
+Final asset comparison receipt SHA-256:
+`5e993fbd84025449c8b381e73a8c37eebc09db73a9d3cc2b85eec87e8693f695`.
+Initial package/service reads use the separately preserved earlier reader;
+the final asset query uses the tested bounded reader and rechecks identical
+selected package/build/process metadata. Each receipt retains exact identities.

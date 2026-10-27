@@ -284,7 +284,10 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 Current real-site evidence and the next concrete migration work items are in
 [SITE_CANDIDATES.md](SITE_CANDIDATES.md): a verified four-asset static Apache
 baseline/blocked native export, a current public Nextcloud status and declared
-FPM socket association, plus unresolved custom-PHP/selected-app qualification.
+FPM socket association, plus a provisional Next.js process/service association
+and four public TLS reads. Serving-build origin remains unresolved; see
+[NEXTJS_STAGING.md](NEXTJS_STAGING.md). Custom-PHP selection and actual
+application qualification remain open.
 No fixture result substitutes for these application/deployment gates.
 
 Checkpoint 35 reconciles positive parsed-file coverage with the installed Apache
@@ -346,6 +349,12 @@ logout/CSRF and a 5 MiB-plus resumable chunk assembly/cancellation sequence. See
 [NEXTCLOUD_FALLBACK.md](NEXTCLOUD_FALLBACK.md) and its separate case exports.
 Actual sync clients, multiplexed application pressure, lifecycle and actual
 deployment configuration remain open; this does not complete M3.
+
+Checkpoint 38 adds a real Next.js candidate's source/endpoint/process/service
+association and checked public page/asset baseline. Missing corresponding
+on-disk assets prevent serving-build qualification. The ordered identity,
+disposable workflow and comparison gates are in
+[NEXTJS_STAGING.md](NEXTJS_STAGING.md); no selected-app staging pass is claimed.
 
 ### M4 — Implement PHP-FPM safely
 
