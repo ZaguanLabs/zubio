@@ -2,3 +2,6 @@ probe,transport,protocol,passed,client_phase,stdout_reads,wire_bytes,completion_
 live-001-tcp,tcp,2,True,done,17,6292,23,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,5745,15,1337.549,1,0,True,1,1,2
 live-001-unix,unix,2,False,done,10,2440,,,,,,,,,,,,,,,
 unix-diagnostic-001-unix,unix,2,True,done,15,7246,27,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,6699,13,1029.285,1,0,True,1,1,2
+bounded-probe-001-unix,unix,2,True,done,9,6292,23,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,5745,7,950.371,1,0,True,1,1,2
+bounded-probe-002-unix,unix,2,True,done,18,6041,22,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,5494,16,1087.195,1,0,True,1,1,2
+bounded-probe-003-unix,unix,2,True,done,15,7007,26,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,6460,13,1012.429,1,0,True,1,1,2

@@ -2709,3 +2709,33 @@ witnesses, not an all-green probe run, reliability acceptance or a reproduced
 server defect. The unclassified failure remains category 2 alongside actual
 workflows, accepted budgets/security review and final deployment qualification.
 Server/importer/existing test/security implementation remains unchanged.
+
+
+## MVP acceptance qualification — bounded Unix H2 recurrence investigation
+
+Keep the initial failed Unix H2 record and run at most three additional
+Unix-only selected-model probes, stopping on the first failure. All three pass
+the unchanged exact-answer, stop/usage/DONE, incremental-content, H2 and
+same-connection health assertions. Reported completion tokens are 23, 22 and 26,
+each within the requested 32-token bound. The failure does not recur; its
+original missing predicate and cause remain unknown. Do not clear the finding,
+claim reliability or infer a server defect from these observations.
+
+Expand only failure diagnostics and collect native status before the unchanged
+verdict. AST review preserves request/parser/success logic; delayed synthetic
+SSE qualifies the diagnostic client before real probes. Each live pool reports
+one connect, one reuse, two complete responses, no failures/waiters/active
+requests/spool reservations, and one idle connection with 196,608 buffer bytes
+before shutdown. Keep those live reservations distinct from process cleanup.
+
+Final read-only identity and persistent-health guards match all three before
+checks. Every owned frontend stops, temporary roots are removed and a fresh
+query finds zero owned namespaces. Retained files contain no API key and have
+private permissions; correct one local harness file's mode before sealing the
+supplement. No existing service/socket/configuration or server/importer/test/
+security implementation changes. Publish the expanded
+[six-probe record](MVP_UAT_COREX_HTTP2.md) and
+[CSV](MVP_UAT_COREX_HTTP2_RESULTS.csv), with separate protected evidence and
+acceptance snapshot. Feature-complete MVP status remains unchanged; actual
+workflows, accepted load limits, independent review and final deployment
+qualification remain open.

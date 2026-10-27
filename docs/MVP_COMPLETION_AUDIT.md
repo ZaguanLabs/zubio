@@ -137,7 +137,9 @@ both frontends; it is not evidence of a missing Zubio range implementation.
 
 The later [live H2 CoreX checks](MVP_UAT_COREX_HTTP2.md) add TCP/Unix success
 witnesses but retain an initial failed/unclassified Unix probe. Its cause remains
-a category-2 finding; a passing follow-up does not clear it. No reproducible
+a category-2 finding; a passing follow-up and three additional bounded Unix
+probes do not clear it. Those three probes pass unchanged assertions without
+reproducing the failure. No reproducible
 Zubio defect has been localized from that probe, and no server change is made.
 
 - The clean B1/B2 candidate, workload template and [UAT checklist](MVP_UAT.md)
