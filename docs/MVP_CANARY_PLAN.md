@@ -5,10 +5,11 @@ Astro static HTML, Next.js, Nextcloud and PHP. Their domain mapping and current
 configuration observations stay in protected
 `private/mvp-acceptance-72d2562/production-canary/`.
 
-**Current state: two persistent private canaries are running on fidelity:
-static HTML and Astro, both through Apache fallback; no public switch.**
+**Current state: three persistent private canaries are running on fidelity:
+static HTML, Astro and Next.js, all through Apache fallback; no public switch.**
 [First-site activation](MVP_FIRST_PRIVATE_CANARY.md) and
-[actual Astro qualification](MVP_ASTRO_PRIVATE_CANARY.md) supersede their
+[actual Astro qualification](MVP_ASTRO_PRIVATE_CANARY.md) and
+[actual Next.js qualification](MVP_NEXTJS_PRIVATE_CANARY.md) supersede their
 preparation-only states.
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
@@ -28,7 +29,7 @@ endpoint before the first Zubio → Apache deployment.
 |---|---|---|
 | 1 | Static HTML | Root/assets, MIME/cache/validators/ranges, redirects and protected paths; first native-handler candidate after the proxy canary |
 | 2 | Astro HTML | Generated routes/assets, links and error behavior; private fallback qualified, native policy gaps remain explicit before accepting a native static deployment |
-| 3 | Next.js | Real navigation/assets/API/auth and applicable streaming/upgrades; bind this target's actual backend before native proxy acceptance |
+| 3 | Next.js | Private public-page/assets/navigation checks pass against the actual backend; authenticated workflows and applicable full streaming/upgrades remain open |
 | 4 | PHP | Identify approved entry points and actual workflow; validate forms/session/uploads with disposable data before native FPM acceptance |
 | 5 | Nextcloud | Keep Apache as the application backend; validate login/DAV/uploads, merged trust and relevant clients with an isolated account/data set |
 
@@ -113,4 +114,6 @@ reload when removing the new backend and remains unrehearsed. No public switch
 or original vhost edit occurs. The second site's
 [private Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) subsequently passes its actual
 build/browser corpus while preserving unsupported native policy through Apache.
-Owner acceptance and the other three selected sites follow separately.
+The [actual Next.js canary](MVP_NEXTJS_PRIVATE_CANARY.md) also passes scoped
+public-page/assets/browser checks. Its encoded-separator compatibility difference
+remains explicit. Owner acceptance and PHP/Nextcloud qualification follow separately.

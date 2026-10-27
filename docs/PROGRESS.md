@@ -3723,3 +3723,38 @@ config/results and verify earlier blog/TLS evidence manifests unchanged. Publish
 listener/DNS change, public switch or new implementation feature occurs. Owner
 acceptance, the remaining three profiles, final public trust/identity/renewal,
 budgets, independent review and complete inverse/rollout remain open.
+
+
+## Actual Next.js private canary qualification
+
+Continue the approved private deployment work with the fixed reproduced executable
+and a new loopback-only third unit/backend. Extract only the selected main TLS
+vhost, excluding its authentication sibling. Preserve 143 pre-existing Apache
+include hashes, original master identity and both previous canary generations/
+installed manifests. Validate native configuration, full-context Apache syntax,
+actual unit/sandbox/binary, regenerated forwarding identity and spoof removal.
+No runtime, importer, dependency or existing test changes occur.
+
+Resolve the serving retained release from bounded text markers rather than the
+working-tree build. Pin actual process/start identity and metadata before/after;
+all 58 sampled public assets match release-file bytes. Nine public pages and the
+assets pass 142 H1/H2 observations/300 HTTP requests. Four additional requests
+establish original 404/candidate 400 for an encoded separator; do not mark that
+legacy behavior compatible or weaken frontend guards. Two original page controls
+establish shuffled card order; retain exact normalized content/links/assets/forms
+and header comparisons rather than asserting cross-request raw HTML hashes.
+
+Three fresh-profile trust controls and four trusted discovery-page clicks pass
+with normal TLS 1.3/H2. Component evidence covers small tree prefetches; an extra
+full-component replay receives an original 307 and remains unqualified. Preserve
+the earlier browser provenance failure and metadata-read caller failure; the
+continuations retain strict TLS checks and the existing reader cap. Inspect the
+root screenshot and pass the disposable launcher's headless check. Authentication,
+business writes, authenticated realtime and full PWA behavior remain unqualified.
+
+Verify 1,305 exported files/22,999,624 bytes; remove both owned staging trees and
+the temporary uploaded leaf-key copy. Earlier 703/69/2,617-file evidence manifests
+still verify. All three services remain ready, disabled at boot. Publish the
+[Next.js handoff](MVP_NEXTJS_PRIVATE_CANARY.md). Owner acceptance, PHP/Nextcloud,
+budgets, final identity/trust/renewal, independent review and public switch/full
+inverse remain open; the source MVP remains feature-complete for UAT.
