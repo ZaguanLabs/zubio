@@ -159,6 +159,12 @@ start/completion isolation. Its [three-way benchmark repeat](MVP_UAT_COREX_BENCH
 remains unexecuted because fidelity fails the original host-CPU preflight;
 older performance results are not relabeled as fixed-artifact qualification.
 
+Its [pinned static-file repeat](MVP_UAT_STATIC.md#fixed-executable-repeat) passes
+44 TLS H1/H2 checks under the service sandbox, with exact historical asset/case
+identities, resource drain and fresh cleanup. It uses the captured native
+allowlist profile; it does not refresh or qualify current production policy,
+public names or final service/content/certificate access.
+
 **Historical validation:** the ordinary UAT executable SHA-256
 `054f436bbe832c832153e33672c00cc3fda1a36257fb4060852c53074e8e2adc`
 passed 212 Rust tests including eleven enabled external fixtures and 41 Python

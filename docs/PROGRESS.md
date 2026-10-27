@@ -3469,3 +3469,27 @@ result or capacity approval is inferred, no threshold is relaxed and no further
 automatic retry is made in this checkpoint. Production remains untouched.
 Application/load decisions, final service/renewal/cutover and independent review
 remain open. No implementation, existing test, dependency or security changes.
+
+## Fixed-candidate static content — pinned profile acceptance
+
+Repeat the existing corrected 44-case static corpus on reproduced source-72d2562
+executable 11d8558d. Verify the exact historical controller, helpers and capture
+before launch. Use the same four captured assets/timestamps/MIME values and
+explicit five-URL allowlist with deny remainder. No fresh production HTTP or
+configuration/content baseline is queried; current policy is not inferred.
+
+All TLS H1/H2 GET/HEAD, representation/validator/range and protected/unlisted-path
+assertions pass. The complete case/status/size/body-hash sequence matches the
+historical result. Native accounting records 32 complete responses/twelve
+rejections/zero partials. The original sandbox/check/doctor and runtime-path
+guards pass. All request/connection/buffer/spool/upstream resources drain; stop
+unloads the owned unit and removes its tree. A fresh read-only check confirms
+no tree, loaded unit, MainPID or matching worker.
+
+Publish [the fixed-artifact supplement](MVP_UAT_STATIC.md#fixed-executable-repeat)
+and 44 new rows. Verify source/unit/export/cleanup identities, preserve the sealed
+package and earlier drift findings, and retain the updated private acceptance
+ledger. Current inherited policy, public names/browser behavior, final file/key
+access/renewal, accepted load, independent review and authorized cutover remain
+open. No implementation, existing test, dependency, importer or security change;
+production remains untouched.

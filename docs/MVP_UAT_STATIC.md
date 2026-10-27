@@ -1,5 +1,10 @@
 # Native staging with actual static assets
 
+**Artifact note:** the initial record below belongs to `c77e42a`. A separate
+[fixed-executable repeat](#fixed-executable-repeat) now passes the unchanged
+44-case corpus using the pinned asset capture. Historical live observations
+are not promoted to current production-policy qualification.
+
 27 October 2026. The reproduced MVP executable passes **44 H1/H2 checks** using
 the selected site's four actual regular files: HTML, CSS, JavaScript and SVG,
 45,065 bytes total. Fresh verified-TLS Apache responses and filesystem reads
@@ -77,3 +82,52 @@ access, renewal, accepted capacity and public switch/inverse remain unqualified.
 Unsupported conversion findings remain blocking for their bound snapshots;
 the importer is unchanged. Reviewed native policy or whole-site Apache fallback
 remains possible without requiring complete automatic fidelity conversion.
+
+## Fixed-executable repeat
+
+27 October 2026. **All 44 TLS H1/H2 cases pass on the reproduced fixed binary.**
+Application source: `72d2562c914f1d1e72a3ba03de685cfa5f44be85`.
+Executable SHA-256:
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+The [candidate record](MVP_FIXED_CANDIDATE.md) pins the build.
+
+Verify the corrected historical controller, all three helpers and the original
+content capture against their retained hashes before launch. Reuse its four
+captured HTML/CSS/JavaScript/SVG files, 45,065 bytes total, including timestamps
+and literal MIME metadata. No fresh production HTTP/configuration/content
+capture occurs. The same explicit five-URL native allowlist and deny remainder
+apply; this adds no importer semantics or implicit file exposure.
+
+Use an owned transient service on fidelity with fixture TLS, loopback listener
+and private runtime. The shipped sandbox/resource controls remain; substitute
+the existing unprivileged test identity and owned paths, adding the original
+sandbox probe. Native check/doctor, effective runtime-path checks and the probe
+pass. No persistent unit or production listener/service/configuration/key/
+permission/data change occurs.
+
+[44 new rows](MVP_FIXED_STATIC_RESULTS.csv) match the complete historical
+case/protocol/method/status/length/body-hash sequence. GET/HEAD, literal MIME,
+`nosniff`/`no-cache`, native weak-ETag/date conditions, exact ranges/416/weak
+If-Range behavior and denied unlisted/protected paths retain their original
+assertions. These native choices do not establish Apache representation or
+whole-site policy equivalence.
+
+Native accounting is 32 admitted/completed responses, twelve rejections and
+zero partials. Final connections, active requests, buffers, spool, upstreams,
+uploads, handshakes and blocking tasks are zero. Stop takes 51.409 ms; runtime
+and fixture tree are removed and the unit unloads. A fresh read-only target
+check finds no tree, loaded unit, MainPID or matching worker. This is bounded
+functional evidence, not a performance budget.
+
+Protected inputs, capture, exact controller/helpers, results, journal, exported-
+field verification, acceptance ledger and cleanup are under ignored
+`private/mvp-acceptance-72d2562/static/`. Raw result SHA-256:
+`d09219ad10d3a888e03d6b0a85b716392c5cf30a4ce85b88a61e675dde6df9ab`.
+Source/dependency/shipped-unit identities and the
+[sealed handoff](MVP_FIXED_CANDIDATE_PACKAGE.md) remain unchanged.
+
+The earlier configuration drift and incomplete effective-policy qualification
+remain explicit. Public names/aliases, current inherited security/content policy,
+browser behavior, final cross-account file/key access, renewal, accepted load,
+independent review and authorized public switch/inverse remain open. No server,
+existing test, dependency, importer behavior or security invariant changes.

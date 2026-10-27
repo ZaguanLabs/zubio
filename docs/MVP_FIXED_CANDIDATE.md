@@ -95,6 +95,13 @@ Its [three-way CoreX benchmark repeat](MVP_UAT_COREX_BENCHMARK.md#fixed-executab
 has not started: fidelity fails the unchanged low-CPU host preflight. No new
 performance result is claimed and the earlier cohort retains its own identity.
 
+The [pinned static-content repeat](MVP_UAT_STATIC.md#fixed-executable-repeat)
+passes all 44 TLS H1/H2 cases with the original four-file capture and exact
+allowlist. Content/header/validator/range/deny assertions, sandbox preflight,
+resource drain and fresh cleanup pass. No new production baseline is queried;
+current whole-site policy, public names and final file/certificate access remain
+unqualified.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under
