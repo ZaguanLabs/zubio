@@ -5,7 +5,8 @@ Astro static HTML, Next.js, Nextcloud and PHP. Their domain mapping and current
 configuration observations stay in protected
 `private/mvp-acceptance-72d2562/production-canary/`.
 
-**Current state: targets baselined; no persistent canary or public switch yet.**
+**Current state: first-site proposal validated without activation; no persistent
+canary or public switch yet.**
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
 the redirect or supplying credentials. [Five redacted observations](MVP_CANARY_BASELINE.csv)
@@ -56,3 +57,48 @@ subject to that backend and access validation. Public canary traffic additionall
 requires the final certificate/listener/renewal arrangement, independent review,
 an authorized concrete switch/inverse and agreed observation windows. No public
 cutover date or whole-host Apache replacement is established by this plan.
+
+## Prepared first-site configuration
+
+The protected `private/mvp-canary-site1/` proposal contains the actual first
+site's backend diff, Zubio configuration, systemd unit, separate test PKI,
+six-file upload set with checksums, and activation/complete inverse runbook.
+It uses the reproduced fixed executable, not a new application build. The local
+CA private key and all production certificate keys are excluded from the upload.
+
+| Component | Proposed private arrangement |
+|---|---|
+| Frontend | Zubio TLS on `127.0.0.1:18443`; explicit client trust in a separate test CA |
+| Backend | Dedicated Apache HTTP vhost on `127.0.0.1:18081`, using the actual site's TLS-vhost application/access directives |
+| Service | Existing non-root test identity, shipped sandbox with concrete paths, private runtime and bounded limits; start without enabling at boot |
+| Certificates | Separate fourteen-day test leaf; expected short-expiry doctor observation, no production renewal claim |
+| Inverse | Stop the new unit, verify installed-file hashes, remove only the new Apache fragment, validate/reload Apache, then remove owned files after health/socket checks |
+
+An earlier proposed backend port is already occupied by a non-loopback Apache
+listener; leave it untouched. Both replacement proposal ports are free during
+preparation. On fidelity, full native `check` and `doctor`, `systemd-analyze
+verify`, and Apache baseline/candidate syntax checks all pass in a relocated
+temporary tree. Apache checks retain the verified running master's invocation
+argument and evaluate the candidate in the complete installed configuration.
+Removing the explicit candidate include returns to the baseline syntax input.
+The temporary tree is removed, the selected source hash and Apache unit identity
+are unchanged, and neither proposed port is bound. Protected receipts retain
+these assertions and their limits.
+
+This is configuration preparation, not serving or rollback rehearsal. Final-path
+permissions, systemd execution, binds and effective inherited/`.htaccess` HTTPS
+policy require actual checks after activation. Retaining vhost text alone does
+not prove compatibility. Before the existing-service reload, recheck all guards
+and review pending Apache changes: a reload applies the complete current disk
+configuration. Do not infer equivalence to the running configuration from syntax
+success. No access rule, redirect or assertion is relaxed to obtain a pass.
+
+The next action is authorization of this concrete private change: install only
+new canary files, gracefully reload Apache to add the loopback backend, then
+start the new private Zubio unit. The inverse includes a further Apache reload
+when removing that backend. DNS, public listeners and original vhost files have
+no proposed changes. After activation, compare bounded GET/HEAD roots/assets,
+MIME/cache/validators/ranges, redirects and protected paths against the public
+Apache baseline before declaring this site's canary accepted. The prepared SSH
+forward/curl recipe preserves the real Host/SNI and certificate verification;
+browser access instructions still need validation. Other sites follow separately.

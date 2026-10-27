@@ -3581,3 +3581,28 @@ backend/service/TLS/rollback proposal before existing-service changes. No
 persistent canary, listener switch, Apache reload or application mutation occurs
 in this checkpoint. No implementation, existing test or security policy changes.
 The separate CI fixture investigation is deferred behind canary preparation.
+
+## First-site private canary proposal — validated without activation
+
+Prepare the source-bound first-site Apache backend diff, concrete fixed-binary
+Zubio configuration, sandboxed non-root unit, separate fourteen-day test leaf,
+checksum-labelled upload set and activation/complete inverse runbook. Keep the
+local CA key and production private keys out of the upload. Discover an occupied
+non-loopback Apache port and leave it unchanged; select two free loopback ports.
+
+On fidelity, stage only owned temporary files and run systemd unit verification,
+full native check/doctor and baseline/candidate Apache syntax validation using
+the verified running master's invocation argument. All pass. Preserve the
+expected short-lived test-certificate doctor observation. Confirm the selected
+source hash and Apache unit identity are unchanged, both proposed ports remain
+unbound and the complete temporary tree is removed. SELinux is observed disabled;
+no host policy changes. Seal protected payload hashes and preparation receipts.
+
+Update [the canary plan](MVP_CANARY_PLAN.md#prepared-first-site-configuration)
+with this result and its limits. Existing Apache reload authorization is the
+next activation step, not another feature prerequisite. The runbook guards
+against input drift and pending unrelated configuration changes; syntax alone
+does not prove effective policy or running/disk equivalence. No persistent
+installation, service start, Apache reload, public switch, application mutation,
+implementation change or test/security-invariant change occurs. Actual serving,
+inverse rehearsal and site acceptance remain open.
