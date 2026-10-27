@@ -2575,3 +2575,35 @@ No server/importer/test/dependency/security implementation or production change.
 The candidate is ready for UAT, not accepted or production-qualified; remaining
 actual workloads, agreed capacity, security review and final deployment gates
 remain explicit.
+
+
+## MVP acceptance qualification — reproduced artifact CoreX comparison
+
+Run the unchanged three-way harness on fidelity with the actual reproduced
+c77e42a executable and the same hash-qualified CoreX 0.53.10/Apache/module
+inputs. All actors are disposable, ordinary-user, nice 10 and loopback/private
+socket only. A synthetic local provider exercises CoreX's real chat handler
+without real inference, production credentials/data or service changes.
+
+The complete cohort passes 54 one-client trials, 42,898 measured requests and
+216 warmups; every answer and connection-policy assertion passes. All 19,100 native warm
+requests reuse existing connections without new connects; 10,001 fresh requests
+connect individually with zero reuse. Record throughput/tails, user/system CPU,
+RSS/FD and queue evidence. Unix/TCP median throughput differences range from
+-0.15% to +6.25% in this short fixture; no general superiority or production
+capacity is inferred. Expected offered load and accepted budgets remain open.
+
+The initial attempt stops after 17 trials because the nested fixture control
+socket exceeds the OS pathname bound. Retain its failed evidence; shorten only
+the private root and add a path-length guard. No server/harness/fixture/security
+assertion changes. Transfer and verify all 205 successful evidence files,
+15,170,927 bytes; stop all owned children and confirm empty runtimes. After
+ownership/hash-bound namespace removal, a fresh target check proves both runs'
+resources absent. Production services/listeners/configuration remain unchanged.
+
+Publish [the candidate record](MVP_UAT_COREX_BENCHMARK.md) and
+[54-row export](MVP_UAT_COREX_BENCHMARK_RESULTS.csv). Earlier cohorts and the
+immutable UAT package retain their original identities. Remaining qualification
+covers actual workflows, accepted capacity, mixed/slow/H2 and sustained
+stream/restart loads, security review and final deployment/observation gates.
+This is category-2 evidence, with MVP feature/importer scope still frozen.

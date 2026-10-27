@@ -110,6 +110,7 @@ run the reproduced artifact.
 | Next.js read-only comparison | 50 paired H1/H2 comparisons pass; 100 Apache/Zubio responses, 50 direct-origin references and two denied unknown paths. Source/application guards match before and after. The upstream invalid-range 500 remains an unmet 416 application expectation; wider navigation/auth/forms/incremental timing remain untested. |
 | Disposable Nextcloud corpus on fidelity | All 268 H1/H2 cases pass with the verified target PHP/FPM 8.3.36 runtime and publisher-verified Nextcloud 34.0.2 archive. This covers controlled session/CSRF, DAV, binary and resumable uploads, not the deployed site's trust/apps/storage/client profile. |
 | Live CoreX TCP/Unix SSE | One selected-model inference per transport passes through the same identified CoreX instance using temporary non-root Zubio TLS/H1 listeners. Both answers arrive incrementally, terminate correctly within the requested 32-token bound and allow subsequent health on the same TLS connection; each pool records one connect/one reuse. This does not establish H2 streaming load, capacity, or public-API instance association. |
+| Controlled CoreX three-way performance | The same reproduced executable passes 54 one-client trials/42,898 measured requests plus 216 warmups on fidelity, using a disposable CoreX instance and synthetic provider. Apache/TCP, Zubio/TCP and Zubio/Unix have checked connection policies, bodies, timing and CPU/RSS/FD evidence. This is not accepted capacity or a real inference benchmark. |
 | Cleanup | Next.js owns no remaining children or temporary namespace. Nextcloud actors stop, the runtime empties and its owned target namespace is removed. Production services/configuration are unchanged. |
 
 Redacted observations are in [the Next.js CSV](MVP_UAT_NEXTJS_RESULTS.csv) and
@@ -120,6 +121,10 @@ reports and cleanup receipts are protected under ignored
 not-tested areas explicitly. These results do not complete application UAT or
 authorize deployment. Do not repeat passing checks merely to increase coverage
 counts; address the remaining applicable workflows and release gates.
+The [candidate performance record](MVP_UAT_COREX_BENCHMARK.md) and
+[54-row export](MVP_UAT_COREX_BENCHMARK_RESULTS.csv) retain its methodology,
+failed initial fixture attempt, complete cohort and verified cleanup separately
+from earlier artifacts and production-workload acceptance.
 
 The CoreX repeat also verifies before/after executable/process/socket identity
 and direct TCP/Unix persistence. Both owned Zubio children exit cleanly and their

@@ -66,3 +66,7 @@ capacity/security acceptance, final identity/access/renewal and public cutover.
 The [operational results](MVP_OPERATIONS_QUALIFICATION.md) qualify disposable
 fixtures, not those remaining deployment decisions. Nothing installs or enables
 a service, and no production change is made.
+
+The later [candidate-specific performance supplement](MVP_UAT_COREX_BENCHMARK.md)
+uses this exact executable and has its own result export/evidence. It is recorded
+separately; the archive, manifest and checksum above remain unchanged.

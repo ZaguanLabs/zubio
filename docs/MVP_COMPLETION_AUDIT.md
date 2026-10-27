@@ -164,6 +164,10 @@ both frontends; it is not evidence of a missing Zubio range implementation.
 - Agree workload/resource budgets, then measure mixed traffic, slow clients,
   HTTP/2 pressure, memory/FD/spool ceilings and recovery on the final candidate.
   Controlled CoreX benchmark results do not establish production capacity.
+  The reproduced MVP executable now has its own
+  [controlled three-way cohort](MVP_UAT_COREX_BENCHMARK.md): 54 one-client trials,
+  42,898 measured requests, verified bodies/reuse and zero response failures.
+  Actual offered load, accepted limits and broader stress remain unqualified.
 - Complete security review and broader fuzz/stress runs and final applicable
   advisory/license/source checks. Actual CI execution passes
   [run 1045](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1045) for the
