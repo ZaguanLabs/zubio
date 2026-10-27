@@ -2488,3 +2488,34 @@ qualification; no server/test/security implementation or production service
 changes. Final account/access, real renewal integration, sandboxed FPM/Apache/
 storage failure, actual workloads, capacity/security acceptance and public
 cutover remain open.
+
+
+## MVP acceptance qualification — PHP-FPM and real upload-storage failure
+
+The pinned reproduced `c77e42a` executable passes 32 observations under the
+restricted transient service. Actual PHP-FPM 8.3.36 matches its prior qualified
+executable hash and serves only the disposable script over TCP/Unix. H1/H2
+known/unknown-length uploads verify 65,536 binary bytes, exact CONTENT_LENGTH,
+digest and script execution counts. Stopped FPM returns 502 without replay;
+rebinding restores service.
+
+Add a private nested 2 MiB tmpfs inside the test service mount namespace, keeping
+all shipped sandbox protections. Prove namespace/capacity isolation before
+filling it to actual ENOSPC. Eight buffered upload cases return 507 with no
+backend connection attempt or PHP execution. Static serving/control remain
+available; all reservations drain, deleting the owned filler restores exact
+available capacity and eight recovery uploads succeed. No host filesystem is
+filled or host mount installed. All 32 observations give exactly 20 PHP calls.
+
+Native/sandbox preflight passes; FPM stops gracefully and the transient unit
+unloads. Fresh target inspection confirms all five attempts' trees/units absent
+and no recorded FPM session members. Four fixture failures remain failed
+evidence; correct their layout/script-name/client handling without changing
+server/test/security implementation or expected behavior.
+
+Publish [the 32 rows](MVP_UAT_FPM_STORAGE_RESULTS.csv) and
+[the operational record](MVP_OPERATIONS_QUALIFICATION.md); retain exact tools,
+identities, counters, journal and cleanup privately. Final service/filesystem
+access, actual custom PHP workflows, Apache fallback failure, renewal integration,
+capacity/security acceptance and public cutover remain open. MVP scope remains
+frozen and production services/configuration are unchanged.

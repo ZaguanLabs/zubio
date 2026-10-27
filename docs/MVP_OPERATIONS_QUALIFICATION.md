@@ -54,7 +54,7 @@ home-access denial as a test error. Correct those fixture errors without changin
 server code, assertions about server behavior or sandbox protections. All three
 attempts' resources are confirmed absent.
 
-## Evidence and remaining gates
+## Expired certificates and HTTP backend recovery
 
 A subsequent rehearsal adds expired-certificate and owned HTTP-backend failure
 checks under the same service sandbox and candidate identity. Generate a matching
@@ -80,6 +80,58 @@ and resources are removed; a fresh target query verifies cleanup. Result SHA-256
 `067a4e0b9adc78aae59e489fcb9114e4019851e680c9cd1385ba5a35c461d95c`.
 No server code, production backend or upstream socket is changed.
 
+## PHP-FPM and full upload storage
+
+The same reproduced executable passes [32 additional observations](MVP_UAT_FPM_STORAGE_RESULTS.csv)
+under the service sandbox, with a separate disposable PHP-FPM 8.3.36 process
+serving TCP and Unix pools. Its executable hash matches the runtime previously
+qualified with Nextcloud:
+`d500d82521c1b1ae796c143cd89ff8b58ff254875a36690b31d4ca2f1571e4c7`.
+The synthetic PHP script counts executions and reports the exact request length
+and SHA-256. Every upload is 65,536 deterministic binary bytes; both clients
+verify TLS/hostname and negotiated H1/H2. This is not the actual custom PHP app.
+
+| Phase | Observations |
+|---|---|
+| Healthy uploads | Eight successful known/unknown-length H1/H2 uploads across TCP/Unix; exact measured CONTENT_LENGTH, body length and digest. |
+| Stopped FPM | Four unknown-length uploads return 502, execute no script and make exactly one connection attempt each. Static serving remains available. |
+| FPM rebound on the same endpoints | Four uploads succeed and execute the script exactly once each. |
+| Full private runtime | Eight known/unknown-length uploads return 507 without a connection attempt or script execution. Static serving and private status remain available. |
+| Storage recovered | Eight uploads succeed after removing the owned filler; exact payload and execution counts remain correct. |
+
+For the real disk-full case, add a 2 MiB tmpfs **inside the disposable service's
+mount namespace**, beneath its writable runtime tree. Confirm its exact capacity,
+different mount namespace and absence of its control socket from the host view
+before filling it. Observe actual ENOSPC after writing 2,097,152 bytes and zero
+available blocks. No host filesystem is filled and no host mount is installed.
+The filler is written as the same non-root identity; namespace probes target
+only the verified unit PID/executable and drop to that identity before running.
+The shipped sandbox protections and resource limits remain enabled.
+
+Both known and unknown-length uploads use the documented explicit request
+buffering setting, so storage failure must precede backend admission. After
+every case, active requests, upstream connections, waiters, blocking tasks and
+spool reservations settle to zero. Each final pool records 12 attempts, ten
+connections/complete responses and two expected classified connection failures.
+There are exactly 20 PHP executions overall. Removing the filler restores the
+exact pre-test available capacity. No failed upload serves script source.
+
+Native check/doctor and the in-sandbox privilege/filesystem probe pass. Stop
+takes 27.491 ms; FPM exits gracefully and the unit unloads. A fresh target query
+confirms all five attempts' staging trees/units are absent and no recorded FPM
+session members remain. Four initial fixture failures are retained: mount-layout
+visibility, an incorrect approved script name, sequential-client handling of an
+early final response, and decoding curl's already-decoded response twice. Fix
+those private fixtures without changing server code or relaxing expected
+statuses, payload checks or sandbox protections.
+
+Successful result SHA-256:
+`fd53a93e33434682131bcffb525a1c532fde814babfbb5ce26cf19a7421f2cbc`.
+This qualifies the bounded failure/recovery behavior, not production filesystem
+capacity, large-upload acceptance, load or the final service account.
+
+## Evidence and remaining gates
+
 Protected evidence lives under ignored
 `private/mvp-acceptance-c77e42a/operations/`. Each attempt preserves its exact
 controller/helpers, input hashes, preflight, command failures, bounded journal,
@@ -89,8 +141,8 @@ No private fixture paths, account details, journal contents or key material are
 published here.
 
 Still qualify the final service account and actual certificate/backend access,
-real certificate-renewal integration, FPM/Apache/spool failure and recovery under
-the service sandbox, agreed load/resource budgets,
+real certificate-renewal integration, Apache fallback failure/recovery under
+the service sandbox, the final runtime filesystem and agreed load/resource budgets,
 actual application workflows, security review and the specific public listener
 switch and inverse. Earlier runtime fixtures retain their own scope and identity.
 This rehearsal does not complete those gates or authorize production changes.

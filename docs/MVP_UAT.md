@@ -143,8 +143,13 @@ and public cutover remain unqualified.
 An extended run verifies expired-certificate rejection and disposable TCP/Unix
 HTTP-backend stop/rebind recovery over H1/H2. All twelve
 [backend observations](MVP_UAT_BACKEND_RECOVERY_RESULTS.csv) pass with exact
-connection counts and released reservations. FPM/Apache/storage failure under
-the service sandbox and actual renewal integration still require qualification.
+connection counts and released reservations. Another
+[32 FPM/storage observations](MVP_UAT_FPM_STORAGE_RESULTS.csv) pass with actual
+PHP-FPM over TCP/Unix, stopped/rebound backends and real ENOSPC in a private
+service-namespace runtime mount. Full storage returns 507 without contacting
+FPM; capacity and quotas recover. The actual custom PHP app, final filesystem/
+account access, sandboxed Apache failure and actual renewal integration remain
+unqualified.
 
 After functional UAT, accept measured workload/resource budgets and complete
 mixed-load/security/fuzz/CI checks, final-artifact reproducibility, restricted
