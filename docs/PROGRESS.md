@@ -2329,3 +2329,42 @@ This is a separate release recipe/artifact from the ordinary UAT executable;
 do not transfer its application/test qualification by implication. No production
 service or configuration is changed. Further implementation remains frozen
 except for a reproduced original-feature defect or explicit scope change.
+
+## MVP acceptance qualification — pinned candidate application repeats
+
+Use the already reproduced `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
+executable, SHA-256
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`,
+for direct application qualification. No server/importer/test implementation,
+dependency, security policy or production configuration changes.
+
+The unchanged Next.js checker passes 50 paired comparisons across H1/H2:
+100 Apache/Zubio responses, 50 direct-origin references and two denied unknown
+paths. Six unsatisfiable-range cases retain upstream 500 rather than expected
+416; runtime parity passes while application expectations remain failed.
+Before/after guards match 146 source/component paths, the selected process/
+package/build metadata and three public/filesystem asset hashes. Four pools
+record six connects, 44 reuses and 50 complete responses; no partial/active
+requests, failures, waiters or spool reservations remain. Both owned children
+and their temporary namespace are removed. No inference or mutation is issued.
+
+The existing disposable Nextcloud suite passes 268 cases, 134 per frontend
+protocol, on fidelity. Confirm the actual versioned PHP/FPM 8.3.36 binaries,
+20 extensions, Apache/curl and 17 modules by their prior qualified hashes; an
+initial generic-command identity mismatch is retained, not treated as a pass.
+Use the same publisher-verified Nextcloud 34.0.2 archive and two independent
+temporary application/data instances. Session/CSRF, DAV, binary and resumable
+uploads pass. Zubio completes 134 requests, with 124 Apache responses over two
+connects/122 reuses and ten FPM responses. All five helper/probe identities and
+23 transferred evidence files/175,043 bytes verify. Actors stop, runtime empties
+and an ownership/binary-bound cleanup removes the target namespace.
+
+Publish separate redacted candidate result CSVs and update the UAT,
+reproducibility and application guides. Exact evidence and explicit failed/
+not-tested acceptance statuses remain protected under ignored
+`private/mvp-acceptance-c77e42a/`. Historical results remain separate. Actual
+application workflows, custom-PHP selection, CoreX real-model SSE on this
+artifact, deployed Nextcloud trust/clients, agreed load/resource budgets,
+independent security review, remote CI and operational/rollback/cutover gates
+remain open. These are category-2 qualification tasks. Compatibility expansion
+remains frozen, and no production service/configuration change occurs.

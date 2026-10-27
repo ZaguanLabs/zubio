@@ -1,7 +1,8 @@
 # Real Next.js read-only proxy comparison
 
-Status: checkpoint 42, 27 October 2026. Runtime comparison passes; source
-conversion, the wider application suite and deployment remain unqualified.
+Status: MVP candidate repeat, 27 October 2026. Runtime comparison passes; the
+wider application suite and deployment remain unqualified. Broader source
+conversion is post-MVP under the [completion audit](MVP_COMPLETION_AUDIT.md).
 The original checkpoint-39 evidence below is preserved; the validated-authority
 repeat and its new artifact identity are recorded below. Checkpoint 42's
 source-applicability work does not rerun or change those runtime results.
@@ -104,7 +105,7 @@ runtime/dependencies; its latest full Rust suite was checkpoint 37's 195 tests
 with all nine external fixtures enabled. Checkpoint 40's migration-only change
 and expanded 197-test validation are recorded separately in PROGRESS.md.
 
-## Remaining migration work and evidence
+## Post-MVP conversion research and historical evidence
 
 The checkpoint-39 source-bound native proposal for occurrence 379 retains **224 findings**:
 187 unmapped-rule, 33 conditional, three variable and one source-listener.
@@ -121,11 +122,12 @@ be planned. No native file is emitted. Current counts/hashes are in
 [SITE_CANDIDATES.md](SITE_CANDIDATES.md). The runtime results above continue to
 describe their exact checkpoint-37 binary, not the new conversion artifact.
 
-Next: resolve effective filesystem applicability and proxy policy, support the actual Host/pooling/
-reverse-mapping requirements without waiving unknown rules, generate a real
-candidate, then qualify the documented workflows with disposable data, actual
-navigation/incremental timing and accepted resource/lifecycle budgets. See
-[NEXTJS_STAGING.md](NEXTJS_STAGING.md).
+Further conversion research would resolve effective filesystem applicability and
+proxy policy, including Host/pooling/reverse-mapping behavior, without waiving
+unknown rules. It is not a prerequisite for MVP UAT. Application acceptance uses
+reviewed native policy or explicit whole-site fallback, with disposable data,
+actual navigation/incremental timing and accepted resource/lifecycle budgets.
+See [NEXTJS_STAGING.md](NEXTJS_STAGING.md).
 
 [NEXTJS_READONLY_RESULTS.csv](NEXTJS_READONLY_RESULTS.csv) contains 100 redacted
 response rows, including the unmet 416 expectations. Exact inputs, tool hashes,
@@ -179,8 +181,9 @@ The protected source/contracts replay with byte-identical inspection. Narrow
 Apache Host/worker defaults now qualify; **221 findings** remain (184 unmapped,
 33 conditional, three variable and one static-contract). Inherited filesystem
 applicability, ProxyPassReverse and other unknown policy still block native
-output. The runtime file remains handcrafted. Next steps are source qualification,
-generated staging, disposable application workflows and accepted release budgets.
+output. The runtime file remains handcrafted. Source conversion remains a
+separate research track; disposable application workflows and accepted release
+budgets remain acceptance/release work.
 
 [NEXTJS_READONLY_AUTHORITY_RESULTS.csv](NEXTJS_READONLY_AUTHORITY_RESULTS.csv)
 contains this repeat's 100 redacted response rows. Preserve the original
@@ -214,5 +217,31 @@ not waived by the successful handcrafted runtime experiment. See
 This checkpoint changes migration/provenance and test fixtures, with **203 Rust
 tests**, eleven external runtimes enabled, and **41 Python tests** passing.
 The HTTP runtime and dependencies are unchanged. No new selected-application
-request or target query/change is made. Checkpoint 41 remains the latest live
-read-only comparison with its own exact binary/report identities above.
+request or target query/change is made. At checkpoint 42, checkpoint 41 remains
+the latest live comparison with its own exact binary/report identities above.
+
+## Feature-complete MVP candidate repeat
+
+Run the unchanged checker and corpus against the reproduced executable from
+application revision `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`, SHA-256
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+All **50 paired comparisons** pass again: 25 per client protocol, 100 frontend
+responses, 50 direct-origin references and two denied unknown paths. The six
+unsatisfiable-range cases preserve the origin's 500; expected 416 remains unmet.
+Runtime and source-header parity pass; application expectations and deployment
+qualification remain false.
+
+The four pools record six connects, 44 reuses and 50 completed responses, with
+zero failures, waiters, partial/active requests or spool reservations. Both
+owned children are reaped and their temporary namespace is removed. Before and
+after guards match all 146 source/component paths, the selected process/package/
+build metadata and all three public/filesystem asset hashes. No application
+restart, authenticated/mutating request or production change occurs.
+
+[MVP_UAT_NEXTJS_RESULTS.csv](MVP_UAT_NEXTJS_RESULTS.csv) retains this run's
+100 redacted response rows separately from the historical results. Private
+inputs, tool snapshots and guards are in
+`private/mvp-acceptance-c77e42a/nextjs/`. Report SHA-256:
+`6dc43bb664019b5c9582cad7db4d5810f9541894fde0b4fac1723b5e46cfade4`.
+Actual navigation/hydration, applicable auth/forms/APIs, incremental-delivery
+timing and accepted load/lifecycle budgets remain open.

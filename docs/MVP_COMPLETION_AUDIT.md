@@ -148,6 +148,11 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   CoreX socket permissions/restart/streaming; deployed Nextcloud trust, DAV,
   uploads, discovery and sync clients. Existing fixtures are evidence, not a
   substitute for these tests.
+- Candidate-specific repeats now pass 50 paired Next.js read-only comparisons
+  and all 268 disposable Nextcloud H1/H2 cases using the reproduced `c77e42a`
+  executable. [MVP_UAT.md](MVP_UAT.md) records exact identities and limits. The
+  upstream Next.js range expectation remains failed; actual wider workflows
+  and deployment acceptance remain open. Neither result qualifies conversion.
 - Agree workload/resource budgets, then measure mixed traffic, slow clients,
   HTTP/2 pressure, memory/FD/spool ceilings and recovery on the final candidate.
   Controlled CoreX benchmark results do not establish production capacity.

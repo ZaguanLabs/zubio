@@ -88,6 +88,31 @@ Use [the verifier](VERIFICATION.md) for finite deterministic comparisons;
 dedicated test boundaries. Earlier application results keep their recorded
 binary identities; they do not automatically qualify this candidate.
 
+## Recorded candidate qualification — 27 October 2026
+
+The separately reproduced executable from application revision
+`c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
+evidence. Its SHA-256 is
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+It differs from the ordinary optimized UAT build above because the
+[release recipe](REPRODUCIBLE_BUILD.md) remaps build paths. The 212/41 full-suite
+results retain their ordinary-build identity; these application checks explicitly
+run the reproduced artifact.
+
+| Check | Result and limit |
+|---|---|
+| Next.js read-only comparison | 50 paired H1/H2 comparisons pass; 100 Apache/Zubio responses, 50 direct-origin references and two denied unknown paths. Source/application guards match before and after. The upstream invalid-range 500 remains an unmet 416 application expectation; wider navigation/auth/forms/incremental timing remain untested. |
+| Disposable Nextcloud corpus on fidelity | All 268 H1/H2 cases pass with the verified target PHP/FPM 8.3.36 runtime and publisher-verified Nextcloud 34.0.2 archive. This covers controlled session/CSRF, DAV, binary and resumable uploads, not the deployed site's trust/apps/storage/client profile. |
+| Cleanup | Next.js owns no remaining children or temporary namespace. Nextcloud actors stop, the runtime empties and its owned target namespace is removed. Production services/configuration are unchanged. |
+
+Redacted observations are in [the Next.js CSV](MVP_UAT_NEXTJS_RESULTS.csv) and
+[the Nextcloud CSV](MVP_UAT_NEXTCLOUD_RESULTS.csv). Exact inputs, frozen tools,
+reports and cleanup receipts are protected under ignored
+`private/mvp-acceptance-c77e42a/`; its acceptance ledger retains failed and
+not-tested areas explicitly. These results do not complete application UAT or
+authorize deployment. Do not repeat passing checks merely to increase coverage
+counts; address the remaining applicable workflows and release gates.
+
 ## Release remains separate
 
 After functional UAT, accept measured workload/resource budgets and complete

@@ -328,4 +328,39 @@ source-rule provenance. TCP/Unix/TLS metadata fixtures and an isolated real Apac
 file/auth/client-IP comparison pass. The dedicated disposable application checker
 now supplies the limited target evidence above; it does not qualify the complete
 production deployment. Record failures and keep
-the site on Apache until all applicable [M3/M5/release gates](MVP_IMPLEMENTATION_PLAN.md) pass.
+the site on Apache until applicable application/security/release qualification
+passes. Broader conversion research is post-MVP under the
+[completion audit](MVP_COMPLETION_AUDIT.md).
+
+## Feature-complete MVP candidate repeat
+
+The existing controlled suite passes all **268 cases**, 134 each over HTTP/1.1
+and HTTP/2, on fidelity using the reproduced executable from application revision
+`c77e42a36dcd76ea7dc6dc270da80b4b09a66321`. Tested binary SHA-256:
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+The five helper/probe source hashes match the committed checker inputs. The
+same publisher-verified Nextcloud 34.0.2 archive and versioned PHP/FPM 8.3.36,
+curl, Apache, 20 extensions and 17 Apache module identities match the earlier
+qualified inputs. Generic PHP command names identify different executables;
+the test selects the actual versioned runtime after hash verification.
+
+Two separate disposable application/data instances exercise the existing
+PHP, session/CSRF, DAV, binary and resumable-upload corpus. No production
+application source, database, account or configuration is used. Zubio records
+134 completed requests: 124 Apache responses over two connects/122 reuses and
+ten FPM responses. Partial/active requests, spool reservations, waiters and
+connect failures settle to zero. All actors stop; a separate ownership and
+binary-identity check confirms no remaining children and removes the entire
+temporary target namespace after transferring evidence.
+
+[MVP_UAT_NEXTCLOUD_RESULTS.csv](MVP_UAT_NEXTCLOUD_RESULTS.csv) contains this
+run's redacted observations. All 23 transferred evidence files, 175,043 bytes,
+match their transfer manifest. Inputs, source snapshots, reports and cleanup
+receipts remain under ignored `private/mvp-acceptance-c77e42a/nextcloud/`.
+Retained report SHA-256:
+`3182407444d67fdddc40b71b6de4c618a2b12cefbe0ddb611a98b37ab38e797e`.
+
+This repeats controlled fallback qualification for the MVP artifact; it does
+not establish the deployed site's trusted-proxy profile, enabled apps, external
+storage, actual sync clients, production-size uploads, load capacity or rollback.
+Native Nextcloud hosting remains outside the MVP.

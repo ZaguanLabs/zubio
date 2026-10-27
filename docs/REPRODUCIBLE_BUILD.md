@@ -87,7 +87,23 @@ be created, such as an unknown revision or existing output directory. Failed
 records must not be relabeled as releases or overwritten; fix the cause and use
 a new output directory.
 
-## Release gate
+## Recorded candidates and release gate
+
+On 27 October 2026, the same checker/recipe builds application revision
+`c77e42a36dcd76ea7dc6dc270da80b4b09a66321` twice from fresh source/target
+directories. Both artifacts are **10,240,280 bytes**, SHA-256
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+Checker SHA-256 remains
+`3410a529ab950a148dff151a48c90079a502061ff18555b7583e4bae4331de89`;
+source archive SHA-256 is
+`652bb3130acb4d683f8f58ba87ec6dbd92eae95aa831152816bdbf6bab22a45d`.
+Both artifacts pass version and UAT-template schema checks. Protected reports,
+logs and executables are in ignored `private/mvp-repro-c77e42a/`.
+This qualifies the recorded recipe on this host. Direct application checks of
+this executable are recorded in [MVP_UAT.md](MVP_UAT.md); the ordinary optimized
+build's full-suite results retain their own artifact identity.
+
+### Earlier revision
 
 Local qualification on 26 October 2026 builds application revision
 `4028969ab412a3814692fb8eec2c2f7d78a4d9c0` with the final recipe. The two
@@ -101,6 +117,8 @@ Protected report/logs/artifacts are under ignored
 `private/reproducibility-checkpoint22-final/`. This qualifies that exact application
 revision and recipe on this host; it is not a deployment approval or a claim
 that later commits have already been rebuilt.
+
+### Requirements before activation
 
 Keep the complete evidence directory with the approved release record, alongside
 ownership safety/negative-control, formatting, Clippy, full applicable tests,
