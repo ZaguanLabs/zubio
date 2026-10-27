@@ -61,6 +61,11 @@ range/manifest failures, source-policy drift and other recorded findings open.
 B3's fix does not retrospectively classify those observations. Earlier browser,
 Nextcloud, pressure, performance and operational passes retain their older
 executable identities; the fixed candidate needs the remaining qualification.
+Later supplements independently qualify the fixed executable for the
+[268-case disposable Nextcloud corpus](MVP_FIXED_NEXTCLOUD.md) and
+[isolated operations/recovery corpus](MVP_FIXED_OPERATIONS.md). They preserve
+the older results and do not establish deployed profiles, capacity or review
+approval.
 Client membership display conditions are not proof of server authorization.
 
 Review still needs a person or team independent of implementation, with an

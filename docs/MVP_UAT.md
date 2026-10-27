@@ -123,6 +123,13 @@ baseline/134 native observations across H1/H2 and verified runtime/cleanup.
 Deployed trust, apps/storage/clients and wider release gates remain open. This
 new supplement does not replace the historical rows below.
 
+The same fixed executable also passes the
+[isolated service/recovery repeat](MVP_FIXED_OPERATIONS.md): 15 lifecycle groups,
+12 HTTP-backend observations, 32 FPM/storage cases and six Apache fallback cases.
+Fresh cleanup and five sandbox preflights pass. Restoration switches between
+two builds of the same fixed source; final service/certificate/renewal and public
+cutover/inverse acceptance remain open.
+
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
 evidence. Its SHA-256 is

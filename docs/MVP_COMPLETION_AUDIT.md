@@ -21,6 +21,10 @@ fixed source, artifact and unchanged dependency/notice inputs for qualification.
 The same reproduced fixed executable now also passes a
 [268-case disposable Nextcloud/PHP repeat](MVP_FIXED_NEXTCLOUD.md); the deployed
 application's trust, enabled apps/storage and sync-client acceptance remain open.
+Its [isolated operations repeat](MVP_FIXED_OPERATIONS.md) also passes existing
+lifecycle, backend/FPM/Apache recovery and private storage-exhaustion checks.
+Final service identity, renewal and public cutover/inverse remain category 2;
+this does not add a feature prerequisite or establish source-version downgrade.
 
 | Remaining work | Decision |
 |---|---|

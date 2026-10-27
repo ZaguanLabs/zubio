@@ -1,5 +1,10 @@
 # Isolated service qualification
 
+**Historical artifact:** the results below retain their `c77e42a` identity and
+do not qualify the later fixed executable. Its separate
+[operations repeat](MVP_FIXED_OPERATIONS.md) now passes the existing corpus,
+with distinct restoration-artifact identities and explicit deployment limits.
+
 27 October 2026. The reproduced MVP candidate passes an isolated systemd
 lifecycle rehearsal on fidelity. This qualifies the bounded fixture below;
 application acceptance and production cutover remain open.

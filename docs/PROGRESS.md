@@ -3337,3 +3337,29 @@ as a supplement to the unchanged sealed handoff. Deployed merged/env trust,
 apps/storage/clients, production upload sizes and final service/load/review/
 deployment gates remain open. No implementation, existing test, dependency,
 security policy or production-service change.
+
+## Fixed-candidate operations — isolated service and failure recovery
+
+Bind the existing lifecycle, FPM/storage and Apache controllers to reproduced
+source-72d2562 executable 11d8558d. All original controller/probe/helper hashes
+and assertions match. Pass 15 lifecycle groups, twelve HTTP-backend observations,
+32 FPM/storage cases and six Apache fallback cases. Five sandbox preflights pass.
+Reload preserves an admitted 7.5 MB response; invalid/mismatched/expired inputs
+retain service. TCP/Unix backends and FPM recover after stop/rebind. A private
+2 MiB service-namespace mount reaches ENOSPC: uploads reject before backend
+execution, static/control stay healthy and restored capacity recovers uploads.
+Explicit whole-site Apache fallback also recovers without replay.
+
+Restore binary/config/certificate between ordinary and reproduced builds of the
+same B3-fixed source; this does not establish source-version/schema downgrade
+or actual public-listener inverse. Retain an initial runner setup failure and
+its cleanup separately; correct staging/probe selection and gate all inputs
+before the authoritative batch. A fresh read-only check finds all four owned
+units unloaded, trees absent and no matching workers. Production is untouched.
+
+Publish [the fixed operations report](MVP_FIXED_OPERATIONS.md) and 65 redacted
+rows. Verify source/unit/fixture identities, exports and unchanged sealed package;
+update the private acceptance ledger without clearing unrelated findings. Final
+service identity, backend/key access, renewal, accepted workload budgets,
+independent review and authorized cutover/observation remain open. No server
+implementation, existing test, dependency or security invariant changes.

@@ -60,6 +60,14 @@ checker assertions and runtime hashes match; cleanup passes. This is bounded
 fresh-instance acceptance, not qualification of the deployed site's policy,
 storage, sync clients or final service profile.
 
+The same executable also passes the unchanged
+[isolated operations corpus](MVP_FIXED_OPERATIONS.md): 15 lifecycle groups,
+12 HTTP-backend observations, 32 FPM/storage cases and six Apache fallback cases.
+Five sandbox preflights, private 2 MiB ENOSPC/recovery, rejected reloads,
+binary/config/certificate restoration and fresh cleanup pass. Both restoration
+builds use fixed source `72d2562`; source-version downgrade and final deployment
+identity/certificate/cutover qualification remain open.
+
 ## Handoff and remaining gates
 
 Protected source/build reports, compiler logs and both executables are under
