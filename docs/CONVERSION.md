@@ -4,9 +4,11 @@
 HTTP proxy subsets of both source formats, including literal address/response headers, or an
 explicitly selected whole-site Apache fallback, into staging configuration. It
 does not activate it or approve a production migration. Broader PHP/routing,
-broader access/header policy, active `.htaccess` analysis and the full real-site
-corpus remain required M5 work. Unknown behavior never becomes a fallback
-automatically.
+access/header policy and active `.htaccess` conversion are post-MVP compatibility
+work. Real-site acceptance of the selected native policy or explicit whole-site
+fallback remains required before deployment. Complete automatic conversion is
+not a feature-completion gate; see the [completion audit](MVP_COMPLETION_AUDIT.md).
+Unknown behavior remains blocking and never becomes a fallback automatically.
 
 ## Bind explicit deployment choices to the snapshot
 

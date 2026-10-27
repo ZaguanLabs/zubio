@@ -4,6 +4,32 @@ Date: 27 October 2026. **B1 and B2 are implemented and validated. A reproduced
 aborted-upload defect is also fixed. The MVP is feature-complete for user
 acceptance testing; acceptance and production qualification remain open.**
 
+## Current decision
+
+Rechecked committed candidate `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
+against the original functional requirements and retained validation evidence.
+
+| Remaining work | Decision |
+|---|---|
+| **1. MVP blockers** | **None currently established.** Logging controls, site upload caps and the reproduced aborted-upload defect are closed. No further implementation is required to offer this candidate for UAT. |
+| **2. Acceptance and release qualification** | Still required: reviewed application configurations and actual workflows, agreed load/resource budgets and measurements, security review, CI, service/certificate validation and rollback/cutover rehearsal. These are not missing server features. |
+| **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
+
+The minimum UAT handoff already exists: a validated executable, the
+[workload template](../config/zubio-uat.example.toml), and the
+[acceptance checklist](MVP_UAT.md). Replace placeholder deployment values with
+reviewed staging values and run full preflight before workload testing. No
+importer expansion is needed. A documented unsupported rule remains blocking;
+use reviewed native policy or explicit whole-site Apache fallback rather than
+claiming that rule was converted.
+
+This recheck changes documentation only. It verifies all 136 files in the pinned
+UAT source archive against the checkout, the candidate executable hash and the
+retained passing validation record. It does not rerun or claim completion of
+actual application acceptance. The ordinary UAT executable and the separately
+reproduced executable have different build recipes and identities; prior test
+results retain their recorded artifact identity.
+
 ## Basis and evidence
 
 Audit against the original [functional specification](ZUBIO_PROJECT_SPEC.md),
@@ -12,16 +38,17 @@ specification (`c6aa193250b1ac9b422587e2c5491ef8ea9bd099`) already requires
 configurable access logs and appropriate per-site limits. Later importer
 research does not add MVP prerequisites.
 
-The verified baseline is checkpoint 42,
+The initial audit baseline was checkpoint 42,
 `fd0bd8420d7c466e8234db2955f09fbd47a62584`. Its optimized executable SHA-256 is
 `3033eb0eaff17d86f6e40c4b8a526a69d5aac301c37551c0999512175a0f4348`.
 Inspect the implementation, actual assertions and retained validation logs:
 **203 Rust tests, eleven enabled external-runtime fixtures, zero ignored,
 41 Python tests**, unsafe-code negative controls, Clippy, release build and
 dependency checks passed. These are baseline results, not results for the
-current working tree. The in-progress, uncommitted proxy MIME/charset prototype
-is frozen, not fully validated and excluded from this assessment and UAT scope.
-No implementation code or tests were changed during this audit.
+current candidate. The proxy MIME/charset prototype is frozen in a separate
+research worktree, not fully validated and excluded from main and UAT scope.
+No implementation code or tests were changed during the initial audit or this
+documentation recheck; the separately recorded B1/B2 milestones closed its gaps.
 
 Read-only schema probes against that exact executable accept the ordinary proxy
 configuration and reject native logging controls and site body-limit overrides
@@ -125,8 +152,12 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   HTTP/2 pressure, memory/FD/spool ceilings and recovery on the final candidate.
   Controlled CoreX benchmark results do not establish production capacity.
 - Complete security review and broader fuzz/stress runs, fresh advisory/license/
-  source checks, real CI execution and reproducibility for the final revision.
-  Reproducibility evidence for an older revision does not qualify the final one.
+  source checks and real CI execution. Two clean offline builds of candidate
+  `c77e42a` already match on this host: 10,240,280 bytes, SHA-256
+  `1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+  Evidence is retained in ignored `private/mvp-repro-c77e42a/`; the
+  [reproducibility recipe and limits](REPRODUCIBLE_BUILD.md) apply. Requalify
+  changed release inputs; this result does not establish workload acceptance.
 - Rehearse the restricted service, certificate renewal/reload, backend failures,
   restart, observability and rollback; obtain approval for concrete production
   changes, then cut over progressively with agreed observation windows.
@@ -159,3 +190,8 @@ validation complete the functional work identified here. The workload template
 and acceptance checklist define the handoff for **feature-complete MVP UAT**.
 Passing category-2 workload/release gates is a separate claim. The full project
 goal remains open.
+
+Further implementation requires a reproducible original-feature defect or an
+explicitly approved scope change. A conversion finding outside the documented
+subset does not itself reopen feature-complete MVP status. Existing security
+invariants, tests and unsupported/blocking classifications remain mandatory.

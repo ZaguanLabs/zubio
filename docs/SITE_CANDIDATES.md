@@ -5,6 +5,12 @@ Names, addresses, filesystem paths, certificates, source values and detailed
 reports remain in ignored private storage. Scope IDs below identify **occurrences
 in this snapshot**, not permanent site identifiers or unique domains.
 
+Scope: the [MVP completion audit](MVP_COMPLETION_AUDIT.md) governs remaining
+work. The conversion findings and research steps below remain valid evidence,
+but broader compatibility is post-MVP. They are not prerequisites for a
+feature-complete UAT candidate. Actual site acceptance requires reviewed native
+policy or explicit whole-site fallback; unresolved imports stay blocking.
+
 ## Evidence binding
 
 Checkpoint 35 reconciles the snapshot against a non-serving installed Apache

@@ -52,7 +52,15 @@ policy. Root access is limited to bounded read-only metadata commands; HTTP
 requests run without root. No restart, package installation, permission change,
 temporary target listener or application-source edit occurs.
 
-## Next work, in order
+## Application acceptance and separate conversion research
+
+The [completion audit](MVP_COMPLETION_AUDIT.md) controls MVP scope. Application
+workflow, isolation, load and lifecycle checks below are acceptance/release
+qualification. Broader inherited-policy resolution and automatic conversion are
+post-MVP research, not an ordered prerequisite for UAT. A reviewed native
+configuration or explicit whole-site fallback can be tested without claiming
+that unsupported source rules were translated. Keep all source findings and
+security requirements visible.
 
 1. The optional Listen label is now qualified. Resolve occurrence 379's inherited
    filesystem applicability and effective proxy policy, then record its precise
@@ -69,10 +77,11 @@ temporary target listener or application-source edit occurs.
    before builds/source changes. Record build/executable hashes, UID,
    start/stop commands, endpoints, cleanup and corpus. Production accounts and
    data are not fixtures.
-4. Qualify source access/authentication, routing, redirects, forwarding, limits
-   and destination/name ownership. Generate through the importer and retain
-   unsupported findings. Handcrafted runtime fixtures cannot qualify source
-   conversion. Do not remove rules or bypass Apache access controls for a pass.
+4. Qualify access/authentication, routing, redirects, forwarding, limits and
+   destination/name ownership for the reviewed native or fallback staging policy.
+   Separately, optional conversion research must generate through the importer
+   and retain unsupported findings. Handcrafted runtime fixtures cannot qualify
+   source conversion. Do not remove rules or bypass access controls for a pass.
 5. Compare isolated Apache and Zubio using the same application build/data and
    public authority, both client HTTP versions and the applicable corpus below.
    Use its real backend transport; claim Unix support for this app only after
@@ -86,10 +95,12 @@ temporary target listener or application-source edit occurs.
 
 For selected occurrence 379, the page/asset/validator/range/HEAD and bounded RSC
 representation comparison has the evidence and limits in
-[NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its next gates are the actual source
-effective policy, converted configuration and isolated workflow/incremental/
+[NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its remaining acceptance gates are
+reviewed effective access/trust policy and an isolated workflow/incremental/
 navigation/lifecycle corpus. The table describes this current selection;
-the earlier occurrence 1306 evidence above remains separate.
+the earlier occurrence 1306 evidence above remains separate. Converted
+configuration qualifies conversion only; actual application acceptance can use
+reviewed native configuration or explicit whole-site fallback.
 
 | Area | Concrete pass condition | Current evidence |
 |---|---|---|

@@ -2303,3 +2303,29 @@ gaps are closed: **feature-complete for user acceptance testing**. Actual worklo
 load/security/final-release/operations/rollback/cutover gates remain open. Further
 implementation requires a reproduced original-feature defect or explicit scope
 change, not a desire for broader Apache compatibility.
+
+## MVP audit recheck — scope and UAT handoff
+
+Recheck committed candidate `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
+against the original requirements and retained evidence without implementation
+or test changes. All 136 files in its UAT source archive match the checkout; the
+retained executable matches its validated hash. The final validation record
+contains 212 passing Rust tests, zero failed/ignored, eleven enabled external-
+runtime fixtures and 41 passing Python tests. Existing safety checks and all ten
+validation steps passed. These are retained candidate results, not a new test run.
+
+No functional blocker is currently established. The workload template and UAT
+checklist are delivered; reviewed actual staging values and full preflight are
+the minimum preparation before application testing. Workload acceptance, load
+budgets, security review, real CI, operational validation and rollback remain
+category 2. Broader Apache/nginx conversion and feature generalizations remain
+category 3. Correct older documentation that described conversion research as
+required MVP work; preserve unsupported/blocking outcomes and security policy.
+
+Verify the retained two-build reproducibility report for this exact source:
+both artifacts are 10,240,280 bytes with SHA-256
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+This is a separate release recipe/artifact from the ordinary UAT executable;
+do not transfer its application/test qualification by implication. No production
+service or configuration is changed. Further implementation remains frozen
+except for a reproduced original-feature defect or explicit scope change.

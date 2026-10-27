@@ -27,8 +27,9 @@ completion gate. Both importers must correctly support their documented subset,
 report unsupported behavior and keep unresolved/security-sensitive conversion
 blocked. Reviewed handwritten native configurations and explicit whole-site
 Apache fallback remain valid UAT paths; neither relabels an unresolved import.
-Freeze further feature/compatibility expansion until the audit's blockers are
-closed and a clean candidate is delivered for user acceptance testing.
+Feature/compatibility expansion remains frozen during acceptance and release
+qualification. Reopen implementation only for a reproducible original-feature
+defect or an explicitly approved scope change.
 
 ### Scope decisions
 
@@ -44,7 +45,7 @@ closed and a clean candidate is delivered for user acceptance testing.
 | Access policies | Explicit deny rules and straightforward source-address restrictions; preserve existing response security headers | New authentication framework; unsupported auth remains on Apache |
 | Operations | TOML, CLI, structured logs, local health/status, systemd unit, rollback | Admin GUI, database, public management API, plugin system |
 
-Unix-socket HTTP upstreams are mandatory; they are separate from FastCGI socket support. Aliases, internal rewrites or precompressed assets enter the MVP only when the inventory demonstrates a need and the same safety/verification gates pass. Otherwise their source rules receive a blocking finding or a whole-site fallback. Optional compression and listing policy from the specification are deliberately settled as disabled for this release.
+Unix-socket HTTP upstreams are mandatory; they are separate from FastCGI socket support. Additional alias, internal-rewrite or precompressed-asset semantics beyond the documented subset are post-MVP. Unsupported source rules receive a blocking finding or an explicit whole-site fallback. Optional compression and listing policy from the specification are deliberately settled as disabled for this release.
 
 ## 2. Safe application code and reviewed dependencies
 
@@ -293,7 +294,7 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 
 **Deliverables:** `docs/SAFETY_POLICY.md`, `docs/DEPENDENCY_REVIEW.md`, `docs/INVENTORY.md`, `docs/BASELINE.md`, integration-risk notes and selected dependency versions/features. Keep private snapshots, keys and credentials outside git.
 
-Current real-site evidence and the next concrete migration work items are in
+Current real-site evidence and historical conversion research are in
 [SITE_CANDIDATES.md](SITE_CANDIDATES.md): a verified four-asset static Apache
 baseline/blocked native export, a current public Nextcloud status and declared
 FPM socket association, plus a selected Next.js process/asset association and
@@ -539,11 +540,18 @@ Report completed throughput **and errors**, p50/p95/p99 latency, proxy and CoreX
 - Automated production edits, certificate issuance, live-port swaps, service provisioning or destructive migration verification.
 - Zero-downtime binary/listener replacement, clustering, load balancing, edge caching, dynamic compression, HTTP/3 and a management UI.
 
-New requests enter the MVP only if they are needed by the real inventory, are necessary to preserve a security boundary, or resolve an existing gate. Record each addition, its test and its dependency impact. Discovery of an unsupported workload can justify Apache fallback; it cannot justify silent partial native migration.
+New features and compatibility generalizations are post-MVP unless the user
+explicitly approves a scope change. Reproduced defects in original required
+features remain blockers; record the failing case, focused fix and validation.
+An unsupported source rule outside the documented subset does not establish a
+server defect. Discovery of an unsupported workload can justify explicit Apache
+fallback; it cannot justify silent partial native migration.
 
-## 8. Release checklist and immediate next actions
+## 8. Production release qualification checklist
 
-The MVP is complete only when all of the following have evidence attached:
+The feature-complete MVP is available for UAT. Production release qualification
+requires evidence for all of the following; this list must not be used to
+reclassify broader conversion research as missing MVP functionality:
 
 - [ ] Every Zubio-owned Rust target, including build/test/fuzz/generated code, passes forbid enforcement; no project-owned unsafe or bypass helper is introduced.
 - [ ] The exact release graph/features and significant runtime/native/build/test trust boundaries have recorded review decisions; no applicable unresolved security vulnerability remains.
@@ -557,7 +565,10 @@ The MVP is complete only when all of the following have evidence attached:
 - [ ] Atomic reload, bounded shutdown, validated restart and production rollback have been rehearsed and documented.
 - [ ] Independent security review is complete and selected production sites pass their observation windows.
 
-**Start with these concrete tasks:** document the local-code/dependency boundary; review and pin the Tokio/Hyper/Rustls stack and crypto provider; initialize the minimal project with forbid/advisory/source checks; prepare the protected inventory template and baseline corpus. Verify protocol and filesystem integration in M2. Do not start a dependency rewrite or a separate unsafe-free feasibility programme.
+**Current next action:** use [MVP_UAT.md](MVP_UAT.md) to qualify the pinned
+candidate against reviewed staging workloads. The foundation and implementation
+tasks above are historical milestone criteria, not a new work queue. Use the
+[completion audit](MVP_COMPLETION_AUDIT.md) for current remaining-work categories.
 
 ## 9. Reference implementation findings and consequences
 
