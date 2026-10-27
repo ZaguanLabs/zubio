@@ -58,6 +58,12 @@ from the older application commit. This external delivery report/receipt is a
 later supplement, excluded from the already sealed archive; the packaged
 `UAT_HANDOFF.md` explains its layout and source overrides.
 
+The current [operator instructions](MVP_UAT.md#candidate-and-preparation) are a
+later supplement to that frozen documentation snapshot. They make the fixed
+`bin/zubio` hash/path primary and place superseded validation in its historical
+section. Version and template-schema commands are checked against the retained
+fixed bundle; its archive and payload remain unchanged.
+
 The [candidate record](MVP_FIXED_CANDIDATE.md) distinguishes ordinary-build source
 validation, CI and the reproduced executable's own RSC checks. Earlier application
 passes retain their artifact identities; packaging creates no new workflow pass.

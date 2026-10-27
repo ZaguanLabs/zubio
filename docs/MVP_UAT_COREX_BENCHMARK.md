@@ -161,3 +161,12 @@ under ignored `private/mvp-acceptance-72d2562/performance/`. Do not relax the ga
 stop unrelated work, relabel old measurements, or claim a new performance result.
 The comparison remains unexecuted pending a fresh passing host preflight.
 Production services, configuration, permissions and data remain unchanged.
+
+A later independent preflight passes at 8.412% aggregate CPU, but the separate
+attempt's unchanged startup preflight again rejects CPU use above 15% before
+launch. Preserve both observations under ignored
+`private/mvp-acceptance-72d2562/performance-preflight-002/` and
+`performance-002/`. A brief quiet sample is not a successful benchmark or a
+reserved host allocation. No test namespace or measured cohort is created by
+either rejected attempt; leave the comparison pending rather than retrying
+automatically to obtain a pass.

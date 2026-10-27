@@ -3445,3 +3445,27 @@ Verify source/export/cleanup identities and preserve the sealed package and
 all prior findings. No implementation, existing test, dependency, security-policy
 or production-service change. Benchmark, accepted load budgets, application/
 deployment decisions and independent review remain open.
+
+## Fixed-candidate operator handoff — explicit current executable
+
+Correct the primary UAT preparation instructions, which still displayed the
+superseded 054f436b executable and 212-test record after the newer-candidate
+notice. Make source 72d2562, reproduced binary 11d8558d and the verified current
+package/receipt primary; move the older build's validation into the historical
+section. Use explicit bundle-relative executable paths so an older PATH entry
+cannot select a different build. Separate 213-test local source validation from
+202-test CI plus eleven ignored external fixtures; both have 41 Python tests.
+Link the current record from README without perpetuating the older count.
+
+Verify the sealed archive, payload executable/template hashes and the documented
+version/schema commands against the fixed bundle. No runtime/service starts;
+the immutable package is unchanged. Preserve receipts privately and keep all
+later application results as separate supplements.
+
+The target performance preflight briefly passes at 8.412% CPU, but its separate
+attempt's startup guard again rejects above 15% before launching any fixture.
+Retain both rejected attempts and the passing read-only observation. No benchmark
+result or capacity approval is inferred, no threshold is relaxed and no further
+automatic retry is made in this checkpoint. Production remains untouched.
+Application/load decisions, final service/renewal/cutover and independent review
+remain open. No implementation, existing test, dependency or security changes.

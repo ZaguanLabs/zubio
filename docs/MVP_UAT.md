@@ -15,24 +15,34 @@ builds, successful CI and its own scoped RSC repeat; wider gates remain open.
 
 ## Candidate and preparation
 
-The [historical supplement-3 handoff](MVP_UAT_PACKAGE.md) preserves the earlier
-executable, source/notice inventory, offline dependencies and bounded evidence.
-Use the [fixed candidate's identity](MVP_FIXED_CANDIDATE.md) for new qualification;
-the [updated UAT/review handoff](MVP_FIXED_SECURITY_REVIEW.md) preserves its
-source, executable and unchanged dependencies. Retain separate source, documentation,
-workflow and artifact identities. Failed/untested areas are not cleared by
-packaging or by another candidate's results.
+Use the [fixed UAT/review package](MVP_FIXED_CANDIDATE_PACKAGE.md) and its
+[external receipt](MVP_FIXED_PACKAGE_RECEIPT.csv). Application source is
+`72d2562c914f1d1e72a3ba03de685cfa5f44be85`; its reproduced executable is
+`bin/zubio`, SHA-256
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+Verify the archive and payload identities before use. From the verified extracted
+bundle root, check the executable and template using:
 
-Use a clean committed main revision containing B1 access-log control, B2 site
-upload caps, the aborted-upload completion fix and B3 H2 cancellation. The frozen
-MIME prototype is excluded. Retain the executable hash, exact configuration and test receipts.
-An ordinary optimized UAT build is not a claim of final release reproducibility.
+```console
+sha256sum ./bin/zubio
+./bin/zubio --version
+./bin/zubio check --config ./config/zubio-uat.example.toml --schema-only --json
+```
 
-Validated UAT binary SHA-256:
-`054f436bbe832c832153e33672c00cc3fda1a36257fb4060852c53074e8e2adc`.
-The candidate's manifest pins its committed revision and file identities. Full
-validation passes 212 Rust tests (eleven external-runtime fixtures, zero ignored)
-and 41 Python tests, plus unsafe-code, Clippy, build and dependency checks.
+The hash must match the value above; `--version` alone does not distinguish
+these builds. These exact commands pass against the retained fixed bundle.
+Use its explicit executable path for the staging commands below.
+
+The [candidate record](MVP_FIXED_CANDIDATE.md) separates matching clean offline
+builds from source validation: 213 Rust tests including eleven enabled external
+fixtures and 41 Python tests. Exact-source CI run 1076 passes 202 Rust/41 Python
+tests, leaving those eleven external fixtures ignored. Artifact-specific workload
+receipts retain their own scope. The [review instructions](MVP_FIXED_SECURITY_REVIEW.md)
+preserve unresolved findings; packaging supplies no approval.
+
+The [historical supplement-3 package](MVP_UAT_PACKAGE.md) contains B3 and is
+superseded for new acceptance. Retain separate source, documentation, workflow
+and artifact identities. The frozen MIME prototype remains excluded.
 
 [zubio-uat.example.toml](../config/zubio-uat.example.toml) supplies four workload
 profiles in one loopback-only instance: native static files; Next.js/TCP and
@@ -53,11 +63,11 @@ listeners, permissions or services for this test.
 Run in order, using the candidate executable:
 
 ```console
-zubio --version
-zubio check --config /protected/uat.toml --schema-only --json
-zubio check --config /protected/uat.toml --json
-zubio doctor --config /protected/uat.toml --json
-zubio run --config /protected/uat.toml
+./bin/zubio --version
+./bin/zubio check --config /protected/uat.toml --schema-only --json
+./bin/zubio check --config /protected/uat.toml --json
+./bin/zubio doctor --config /protected/uat.toml --json
+./bin/zubio run --config /protected/uat.toml
 ```
 
 The unedited template can pass only schema validation. Missing resource/permission
@@ -149,7 +159,13 @@ start/completion isolation. Its [three-way benchmark repeat](MVP_UAT_COREX_BENCH
 remains unexecuted because fidelity fails the original host-CPU preflight;
 older performance results are not relabeled as fixed-artifact qualification.
 
-The separately reproduced executable from application revision
+**Historical validation:** the ordinary UAT executable SHA-256
+`054f436bbe832c832153e33672c00cc3fda1a36257fb4060852c53074e8e2adc`
+passed 212 Rust tests including eleven enabled external fixtures and 41 Python
+tests, plus the recorded safety/build/dependency checks. It contains B3 and is
+superseded. These counts are not the fixed candidate's validation record.
+
+The separately reproduced historical executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime
 evidence. Its SHA-256 is
 `1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
