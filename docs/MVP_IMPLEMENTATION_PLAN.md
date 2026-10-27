@@ -366,6 +366,14 @@ retains 224 findings and emits no native configuration. Wider workflows,
 incremental timing, converted staging and accepted lifecycle/resource budgets
 remain open; see [NEXTJS_READONLY.md](NEXTJS_READONLY.md).
 
+Checkpoint 40 qualifies the optional HTTP/HTTPS Listen label through real
+Apache/native TLS comparisons, preserving separate effective TLS and unique
+binding checks. Implicit TLS remains blocked rather than downgraded. The same
+real-site contracts retain 213 static and 223 Next.js findings; neither emits
+a native file. The selected app now needs inherited filesystem applicability
+and actual proxy defaults/Host/reuse/reverse mapping qualified before generated
+staging. See [ADR_CONVERSION.md](ADR_CONVERSION.md#apache-listen-protocol-labels).
+
 ### M4 — Implement PHP-FPM safely
 
 **Depends on:** M2; M3's shared stream/admission behavior where reused.

@@ -199,7 +199,10 @@ pub(super) fn evaluate(source: &Report, r: &Rule) -> (Disposition, &'static str,
         (SourceKind::Nginx, "http" | "events", true) => r.parent.is_none() && a.is_empty(),
         (SourceKind::Nginx, "server", true) => p.as_deref() == Some("http") && a.is_empty(),
         (SourceKind::Nginx, "location", true) => p.as_deref() == Some("server") && a == ["/"],
-        (SourceKind::Apache, "listen" | "serverroot", false) => r.parent.is_none() && a.len() == 1,
+        (SourceKind::Apache, "listen", false) => {
+            r.parent.is_none() && apache_listen_key(a).is_some()
+        }
+        (SourceKind::Apache, "serverroot", false) => r.parent.is_none() && a.len() == 1,
         (SourceKind::Apache, "servername", false) => apache_scope && a.len() == 1,
         (SourceKind::Apache, "serveralias", false) => {
             p.as_deref() == Some("virtualhost") && !a.is_empty()
@@ -400,20 +403,25 @@ fn apache_listener(source: &Report, scope: usize) -> Result<(String, String), Is
     let mut matching = source
         .rules
         .iter()
-        .filter(|r| r.parent.is_none() && name(source, r) == "listen" && r.code == "R_BEHAVIOR")
-        .filter_map(|r| {
-            let values = args(source, r.id);
-            values
+        .filter(|r| r.parent.is_none() && name(source, r) == "listen")
+        .filter(|r| {
+            args(source, r.id)
                 .first()
-                .filter(|_| values.len() == 1)
                 .and_then(|v| listen_key(v))
-        })
-        .filter(|listen| {
-            listen.rsplit(':').next() == address.rsplit(':').next()
-                && (listen.starts_with("*:") || address.starts_with("*:") || *listen == address)
+                .is_some_and(|listen| {
+                    listen.rsplit(':').next() == address.rsplit(':').next()
+                        && (listen.starts_with("*:")
+                            || address.starts_with("*:")
+                            || listen == address)
+                })
         });
-    let listen = matching.next().filter(|_| matching.next().is_none())
+    let declaration = matching.next().filter(|_| matching.next().is_none())
         .ok_or_else(|| fail("source VirtualHost must resolve to exactly one unconditional literal Listen cohort"))?;
+    let listen = apache_listen_key(args(source, declaration.id))
+        .filter(|_| declaration.code == "R_BEHAVIOR")
+        .ok_or_else(|| {
+            fail("selected Listen requires an unconditional literal HTTP or HTTPS declaration")
+        })?;
     Ok((listen, address))
 }
 
@@ -930,6 +938,20 @@ fn fallback_inner(
         php: vec![],
         slash_rules: BTreeSet::new(),
     })
+}
+
+fn apache_listen_key(values: &[String]) -> Option<String> {
+    // These labels select HTTP handling/accept policy, not an SSLEngine value.
+    // Effective TLS and certificate references are qualified separately.
+    match values {
+        [address] => listen_key(address),
+        [address, protocol]
+            if protocol.eq_ignore_ascii_case("http") || protocol.eq_ignore_ascii_case("https") =>
+        {
+            listen_key(address)
+        }
+        _ => None,
+    }
 }
 
 fn listen_key(value: &str) -> Option<String> {

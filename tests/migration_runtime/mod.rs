@@ -5,7 +5,7 @@ mod php;
 use super::real_fpm::{RealFpm, json_response};
 use super::{
     Result, apache, common, deployment, file_deployment, inspect, nginx, nginx_locations,
-    php_deployment, php_source, redirect_source, scopes, static_source,
+    php_deployment, php_source, redirect_source, scopes, static_source, tls_material,
 };
 use std::{
     fs,
@@ -549,6 +549,16 @@ fn source_command(
             }
             if source_text
                 .lines()
+                .any(|line| line.starts_with("SSLCertificateFile "))
+            {
+                source_command.arg("-C").arg(format!(
+                    "LoadModule ssl_module {}",
+                    modules.join("mod_ssl.so").display()
+                ));
+                source_command.arg("-C").arg("SSLSessionCache none");
+            }
+            if source_text
+                .lines()
                 .any(|line| line.starts_with("ProxyPassMatch ") && line.contains("fcgi://"))
             {
                 source_command.arg("-C").arg(format!(
@@ -634,6 +644,84 @@ fn source_command(
         }
     }
     Ok(source_command)
+}
+
+#[test]
+#[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
+fn real_apache_listen_protocol_labels_and_implicit_tls_boundary() -> Result {
+    use zubio::{discovery::SourceKind, migration, verify};
+    if rustix::process::geteuid().is_root() {
+        return Err("source comparison fixture must run unprivileged".into());
+    }
+    for (protocol, explicit) in [("HtTpS", true), ("http", true), ("https", false)] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(&scratch, false)?;
+        let launch = common::process_lock();
+        let baseline_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+        let baseline = baseline_port.local_addr()?;
+        let candidate_port = common::reserve_listener("127.0.0.1:0", &launch)?;
+        let candidate = candidate_port.local_addr()?;
+        let (cert, key) = tls_material(&scratch, &launch)?;
+        let key_before = fs::read(&key)?;
+        let mut source_text = apache(&format!(
+            "{}SSLCertificateFile {cert:?}\nSSLCertificateKeyFile {key:?}",
+            if explicit { "SSLEngine On\n" } else { "" },
+        ))
+        .replace("127.0.0.1:18080", &baseline.to_string())
+        .replace("http://127.0.0.1:5880/", &backend.apache);
+        source_text = source_text.replace(
+            &format!("Listen {baseline}"),
+            &format!("Listen {baseline} {protocol}"),
+        );
+        let source = inspect(&scratch, SourceKind::Apache, &source_text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "https://public.test")],
+        )
+        .replace("127.0.0.1:19090", &candidate.to_string());
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert_eq!(compiled.report.candidate_ready, explicit, "{compiled:?}");
+        let output = scratch.path().join("export");
+        compiled.write_output(&output)?;
+        let source_command = source_command(SourceKind::Apache, &source_text, &scratch)?;
+        drop(baseline_port);
+        let mut source_process = Process::start(source_command, &scratch, "source", &launch)?;
+        source_process.ready(baseline)?;
+        let mut native = if explicit {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+            command
+                .arg("run")
+                .arg("--config")
+                .arg(output.join("zubio.toml"));
+            drop(candidate_port);
+            let mut process = Process::start(command, &scratch, "candidate", &launch)?;
+            process.ready(candidate)?;
+            Some(process)
+        } else {
+            assert!(!output.join("zubio.toml").exists());
+            drop(candidate_port);
+            None
+        };
+        drop(launch);
+        let cases = scratch.write("cases.toml", "schema_version = 1\nrequest_timeout_ms = 2000\nrun_timeout_ms = 10000\n[[cases]]\nid = 'literal-label'\nauthority = 'public.test'\nmethod = 'GET'\npath = '/listen-label?owned=1'\nexpected_status = 200\n")?;
+        // The omitted-SSLEngine case probes the source alone: its implicit TLS
+        // is real, while the converter must refuse to emit a plaintext candidate.
+        let report = verify::run(verify::Options {
+            disposable: false,
+            baseline: format!("https://{baseline}"),
+            candidate: format!("https://{}", if explicit { candidate } else { baseline }),
+            cases,
+            ca_file: Some(cert),
+        })?;
+        assert!(
+            report.passed,
+            "protocol={protocol} explicit={explicit}: {report:?}"
+        );
+        assert_eq!(fs::read(&key)?, key_before);
+        drop(native.take());
+    }
+    Ok(())
 }
 
 #[test]
@@ -1618,7 +1706,7 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
                 SourceKind::Apache => format!("<VirtualHost _default_:{}>\nProxyPass / {} disablereuse=on\n</VirtualHost>\n<VirtualHost {other_address}>\nServerName public.test\nProxyPass / {} disablereuse=on\n</VirtualHost>\n{}",baseline.port(),other_backend.apache,other_backend.apache,apache("")
                     .replace("127.0.0.1:18080", &baseline.to_string())
                     .replace("http://127.0.0.1:5880/", &backend.apache)
-                    .replace(&format!("Listen {baseline}"),&format!("Listen {baseline}\nListen {other_address}\nListen {default_address}"))),
+                    .replace(&format!("Listen {baseline}"),&format!("Listen {baseline} HtTp\nListen {other_address} http\nListen {default_address} HTTP"))),
                 SourceKind::Nginx => nginx("")
                     .replace("127.0.0.1:18080", &baseline.to_string())
                     .replace("http://127.0.0.1:5880", &backend.nginx)

@@ -115,7 +115,15 @@ Apache requires:
 - One literal address in each selected top-level VirtualHost, resolving to
   exactly one unconditional literal global `Listen`. Multiple Listen declarations
   on distinct resolved endpoints/ports are supported; a port-only Listen can
-  cover a specific numeric VirtualHost address. Site-local ServerName and optional literal
+  cover a specific numeric VirtualHost address. An optional literal `http` or
+  `https` Listen protocol label is accepted case-insensitively. Address/port
+  ambiguity is checked before qualifying that label, so an unknown protocol or
+  malformed duplicate cannot disappear from matching. Hostname/unknown binds,
+  nonzero IPv6 scope IDs, extra arguments and non-HTTP labels remain blocking,
+  including fallback. The label is separate from effective SSLEngine/certificate
+  policy; it does not independently enable native TLS. Implicit module-driven
+  TLS activation with certificate references remains unqualified and cannot
+  produce a plaintext export. Site-local ServerName and optional literal
   ServerAlias values for emission. ServerName may carry explicit HTTP(S) scheme
   and canonical port hints, preserved by public origin. Wildcard/regex/IP/default
   names are not emitted; see [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md).

@@ -70,6 +70,39 @@ The explicit deployment contract chooses this policy and staging exposure. All
 reports still say `deployable: false`; compatibility of a candidate never clears
 application, inventory, renewal, resource, rollback or release gates.
 
+## Apache Listen protocol labels
+
+The selected actual Next.js proposal exposed a valid two-argument Listen that
+the initial subset rejected. Qualify literal `http`/`https` labels independently
+of the numeric address, case-insensitively. Both native and explicit fallback
+plans share this parser and unique source-cohort check. Match address/port
+declarations before validating their full argument shape, so a malformed or
+unknown-protocol duplicate cannot be ignored while another declaration wins.
+Unresolved contexts and non-HTTP protocols remain blocking; no DNS lookup,
+module execution or unresolved-rule override is introduced.
+
+These labels affect source protocol handling and accept optimizations. They do
+not replace effective SSLEngine/certificate qualification. Explicit SSLEngine
+On can serve TLS with either label; a label alone does not authorize generating
+TLS or plaintext. Apache can also activate TLS implicitly when its protocol and
+certificate defaults permit it. That valid source case remains unqualified:
+the converter blocks output rather than silently exporting a plaintext site.
+
+Independent native/fallback regressions cover label case, port/address aliases,
+unknown/empty/extra labels, invalid binds, conditional declarations and duplicate
+addresses carrying different/unknown labels. The existing three-address real
+Apache proxy comparison uses explicit mixed-case HTTP labels over TCP/Unix.
+A new real Apache TLS fixture checks explicit SSL with HTTP and HTTPS labels
+against generated Zubio, then probes Apache's implicit TLS alone and verifies
+that no native configuration is emitted for that unresolved case. Test keys stay
+inside owned temporary storage and are unchanged by conversion.
+
+The supplied Apache 2.4.69 manual
+`docs/manual/mod/mpm_common.html.en` (Listen), `server/listen.c` and
+`modules/ssl/ssl_engine_init.c` inform these invariants. No implementation,
+examples, comments or tests are copied from them. This qualifies a declaration
+shape, not other Protocols/TLS/module defaults or complete application policy.
+
 ## Reference source review
 
 Read the supplied Apache 2.4.69 `modules/proxy/mod_proxy.c`, `proxy_util.c` and

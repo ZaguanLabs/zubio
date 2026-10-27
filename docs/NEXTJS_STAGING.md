@@ -1,9 +1,9 @@
 # Selected Next.js application: identity and staging gate
 
-Status: checkpoint 39, 27 October 2026. Selected occurrence 379 now has matching
+Status: checkpoint 40, 27 October 2026. Selected occurrence 379 has matching
 filesystem/public assets and a passing read-only Apache/Zubio runtime comparison;
 see [NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its source-bound export retains
-224 findings and emits no native file. Broader application/source/deployment
+223 findings and emits no native file. Broader application/source/deployment
 qualification remains open. No production configuration is changed.
 
 ## Earlier candidate, occurrence 1306
@@ -53,8 +53,9 @@ temporary target listener or application-source edit occurs.
 
 ## Next work, in order
 
-1. Resolve selected occurrence 379's source-listener/effective-policy findings
-   and record its precise build/source/lifecycle contract. Matching public and
+1. The optional Listen label is now qualified. Resolve occurrence 379's inherited
+   filesystem applicability and effective proxy policy, then record its precise
+   build/source/lifecycle contract. Matching public and
    filesystem assets do not prove Apache's cached configuration or all in-memory
    code. Keep occurrence 1306's unresolved serving-build origin explicit before
    migrating that deployment. Do not restart production to fix inventory.
@@ -85,7 +86,7 @@ temporary target listener or application-source edit occurs.
 For selected occurrence 379, the page/asset/validator/range/HEAD and bounded RSC
 representation comparison has the evidence and limits in
 [NEXTJS_READONLY.md](NEXTJS_READONLY.md). Its next gates are the actual source
-listener/policy, converted configuration and isolated workflow/incremental/
+effective policy, converted configuration and isolated workflow/incremental/
 navigation/lifecycle corpus. The table describes this current selection;
 the earlier occurrence 1306 evidence above remains separate.
 
@@ -120,7 +121,8 @@ output private.
 The five reader tests remain part of the current **41 Python tests**, with
 ResourceWarning treated as an error. They cover internal/escaping/absolute/
 cyclic links, FIFOs, size/work/byte bounds, sensitive-field omission and stale
-process identity. No Rust/runtime/dependency code changes in this checkpoint.
+process identity. The reader's introduction in checkpoint 38 changed no Rust/
+runtime/dependency code; checkpoint 40 changes only migration code and fixtures.
 
 Ignored `private/fidelity-inventory/application-association38/` retains
 navigation hypotheses, sockets/processes, filtered packages, service/parent

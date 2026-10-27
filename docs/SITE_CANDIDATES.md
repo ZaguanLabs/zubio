@@ -92,7 +92,7 @@ module, variable, directory policy or runtime handler is evaluated by that index
 | Static, scope 1212 (formerly 1218/1198) | Four flat regular files: HTML, CSS, JavaScript, SVG; 45,065 bytes total; no links, hidden entries or truncated metadata walk. Five checkpoint-31 TLS GETs match the captured source bytes. | Resolve wildcard aliases, address/listener/name ownership, inherited conditional policy and effective directory/options/access-file behavior; then generate and qualify the native candidate. |
 | Nextcloud fallback, scope 1767 (formerly 1765/1745) | Literal DocumentRoot matches the identified 34.0.2 tree. Checkpoint-31 checked TLS GET `/status.php` reports installed 34.0.2, maintenance false and no database upgrade needed. Source handler/pool/socket/process association was checked separately then. | Review effective routing/handler and enabled-app/configuration policy; draft the actual private Apache fallback listener/trust/limits/rollback changes, then qualify staging. Existing controlled 268-case evidence remains applicable only to its disposable instance. |
 | Other PHP | Index/handler declarations exist in several scopes. Unrecognized handler names and inherited rules are not treated as FPM evidence. | Identify the selected custom application, its approved entry points, database/external effects, effective handler and representative disposable test data before executing any production script in a fixture. |
-| Selected Node/Next.js application, scope 379 | Installed Next.js 16.3.4; source endpoint/process/service association, held-connection ownership and three matching filesystem/public assets. Fifty read-only Apache/Zubio comparisons pass across HTTP/1.1/2, with direct-origin references; an upstream invalid-range 500 remains explicit. | Resolve 224 source-proposal findings (187 unmapped, 33 conditional, three variable, one listener); no native file is emitted. Qualify the wider disposable application/navigation/streaming/lifecycle corpus in [NEXTJS_READONLY.md](NEXTJS_READONLY.md) and [NEXTJS_STAGING.md](NEXTJS_STAGING.md). |
+| Selected Node/Next.js application, scope 379 | Installed Next.js 16.3.4; source endpoint/process/service association, held-connection ownership and three matching filesystem/public assets. Fifty checkpoint-39 read-only Apache/Zubio comparisons pass across HTTP/1.1/2, with direct-origin references; an upstream invalid-range 500 remains explicit. | Checkpoint 40 resolves the Listen label and retains 223 findings: 186 unmapped, 33 conditional, three variable and one static contract. Qualify inherited filesystem policy for a root proxy, actual proxy defaults/Host/reuse/reverse mapping, then the wider application corpus. No native file is emitted; see [NEXTJS_READONLY.md](NEXTJS_READONLY.md) and [NEXTJS_STAGING.md](NEXTJS_STAGING.md). |
 | Earlier Node candidate, scope 1306 | Installed/reported Next.js 16.4.0 and actual connection owner agree; three direct backend assets match public responses. Assets remain absent from checked build locations/known Node cwd values. | Retain the unresolved serving-build origin before migrating this deployment; do not treat occurrence 379's result as its qualification. |
 
 ## Static baseline and blocked proposal
@@ -218,6 +218,25 @@ Current private proposal report SHA-256:
 Inspection/evidence hashes remain the checkpoint-36 values above. See
 [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md#literal-address-cohorts).
 
+Checkpoint 40 qualifies the optional HTTP/HTTPS Listen label and retains the
+unique literal binding and separate effective TLS checks. Inspection bytes,
+source/module fingerprints and both existing deployment contracts are unchanged.
+The static proposal has **213 findings**: one host overlap, 175 unmapped-rule,
+33 conditional, three variable and one site-name. The Next.js proposal has
+**223**: 186 unmapped-rule, 33 conditional, three variable and one static-contract.
+Its listener check passes; planning now reaches inherited filesystem declarations
+that cannot yet be discarded for a proxy. Native source/Host/reuse/URL policy and
+all other unknown rules remain unqualified. Neither proposal emits a native file.
+
+Checkpoint-40 optimized binary SHA-256:
+`dc3e96153e61d38dd7b79cd98d2a7d0296dce0b40ad19ac450c5f7abcaacd48d`.
+Static proposal report SHA-256:
+`4d13441fbaed361292c57f250bf2152058ff2f1f0edaf2e0fbf086c777f5f9a3`.
+Next.js proposal report SHA-256:
+`29233e427fea043bb03c97ecb238febaaac27d241f9f6953df85e685b45c5161`.
+This is an offline replay of the protected source, with no target query/request.
+The checkpoint-39 runtime experiment retains its own recorded binary identity.
+
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches
 the same Apache VirtualHost as its configured address. See
@@ -311,6 +330,10 @@ files 0600. They are not release artifacts and must not be committed.
   process/asset guard, digest manifest and blocked `native-proposal/`.
   Earlier numbered runtime attempts are development evidence; they are not the
   final comparison. See [NEXTJS_READONLY.md](NEXTJS_READONLY.md).
+- `checkpoint40/`: 138-config/MIME local byte verification, byte-identical
+  inspection, unchanged static/Next.js deployment contracts, blocked optimized
+  replays and digest/count summary, plus full local validation logs. It introduces
+  no new target query or application request.
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains

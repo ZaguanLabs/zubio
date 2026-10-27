@@ -1981,3 +1981,60 @@ inventory/plan indexes. Private evidence and development attempts stay ignored
 with 0700 directories/0600 files. This advances M0/M3/M5 without completing
 application workflows, converted staging, accepted budgets or full release/
 recovery/cutover qualification.
+
+## Checkpoint 40 — qualify literal Listen protocol labels
+
+The selected Next.js source uses valid two-argument Listen syntax with an HTTPS
+label. The initial subset accepted only one argument. Qualify optional literal
+HTTP/HTTPS labels case-insensitively, retain numeric binding normalization and
+share the parser between native/fallback paths. Match address/port declarations
+before full argument qualification so a malformed/unknown-protocol duplicate
+cannot disappear while another declaration wins. Invalid/hostname/nonzero-scope
+binds, conditional/unknown declarations, extra arguments and non-HTTP protocols
+remain blocking. No source rule is removed or operator override added.
+
+The label is distinct from SSLEngine/certificate state. Independent fixtures
+show explicit SSLEngine On serves TLS with either label. A valid source can also
+enable TLS implicitly from protocol/certificate defaults; the new real Apache
+fixture probes that source alone and confirms the converter emits no plaintext
+or native file for the unresolved case. This preserves the existing conservative
+implicit-TLS boundary rather than guessing activation from a suffix.
+
+One new native/fallback regression covers valid labels, numeric port aliases,
+unknown/empty/extra labels, bad binds and conflicting/conditional declarations.
+Extend the existing three-address real Apache TCP/Unix proxy comparison with
+mixed-case explicit HTTP labels. Add one real Apache TLS test for explicit HTTP/
+HTTPS labels and the valid-but-blocked implicit activation. Share the owned
+certificate helper under the existing subprocess launch lock. Test keys stay
+unchanged; fixtures use owned temporary paths and loopback listeners only.
+The supplied Apache manual/listener/SSL initialization code inform invariants;
+no implementation/comments/examples/tests are copied.
+
+Full validation passes **197 Rust tests with all ten external-runtime fixtures
+enabled and zero ignored**, ten owned roots/unsafe compiler negative control,
+strict Clippy, optimized build, formatting and **41 Python tests** with resource
+warnings treated as errors. Offline locked fetch and diff checks also pass.
+Audit checks 170 pinned packages against 1,378 advisories at RustSec revision
+`3279c99911354c400e1d41e47c7d60e39258b147`, with zero findings/warnings.
+Cargo-deny passes with its six existing duplicate-version warnings. Dependencies/
+features and HTTP runtime code are unchanged; owned Rust still forbids unsafe
+code. Remote CI remains unverified.
+
+Verify all 138 protected config copies and the MIME asset locally. Replay the
+same module facts and unchanged static/Next.js deployment contracts with the
+final optimized binary. Inspection is byte-identical to checkpoint 37, retaining
+the source fingerprint and occurrence IDs. The static proposal has **213**
+findings (175 unmapped, 33 conditional, three variable, one host overlap and one
+site-name). The Next.js proposal has **223** (186 unmapped, 33 conditional,
+three variable and one static-contract). Listener qualification now passes;
+planning encounters inherited filesystem declarations before its actual proxy
+requirements. Neither proposal emits a native configuration. Do not discard
+those declarations or call the handwritten runtime comparison converted.
+
+Final artifact/report identities are in [SITE_CANDIDATES.md](SITE_CANDIDATES.md),
+the protocol/TLS boundary in [ADR_CONVERSION.md](ADR_CONVERSION.md#apache-listen-protocol-labels).
+This advances M5 selection/qualification without completing actual native sites,
+application workflows, accepted budgets or release/recovery/cutover gates.
+No target query, production HTTP request or target configuration/permission/
+listener change is introduced. Checkpoint 39's live application comparison
+retains its recorded checkpoint-37 binary identity.

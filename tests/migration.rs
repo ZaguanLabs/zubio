@@ -8,7 +8,7 @@ mod source_runtime;
 
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 use zubio::{
@@ -751,6 +751,41 @@ fn fallback_deployment(report: &Report, runtime: &Path, scope: usize, endpoint: 
     format!(
         "{profile}[sites.fallback]\nauthority_policy = 'validated_request'\nhttps_policy = 'trusted_forwarded'\nclient_ip_policy = 'trusted_forwarded'\napplication_policy = 'retained_apache'\n[sites.fallback.endpoint]\n{endpoint}\n"
     )
+}
+
+fn tls_material(
+    scratch: &common::Scratch,
+    _launch: &common::ProcessLock,
+) -> Result<(PathBuf, PathBuf)> {
+    let cert = scratch.path().join("cert.pem");
+    let key = scratch.path().join("key.pem");
+    let status = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=public.test",
+            "-addext",
+            "subjectAltName=DNS:public.test",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-keyout",
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    assert!(status.success());
+    Ok((cert, key))
 }
 
 #[test]
@@ -2149,6 +2184,68 @@ fn disjoint_source_ports_keep_same_named_sites_separate() -> Result {
 }
 
 #[test]
+fn apache_listen_protocol_labels_preserve_binding_and_frontend_policy_fences() -> Result {
+    let scratch = common::Scratch::new()?;
+    for listen in [
+        "Listen 127.0.0.1:18080 http",
+        "Listen 18080 HTTP",
+        "Listen *:018080 HtTp",
+        "Listen 127.0.0.1:18080 https",
+    ] {
+        let text = apache("").replace("Listen 127.0.0.1:18080", listen);
+        for fallback in [false, true] {
+            let source = inspect(&scratch, SourceKind::Apache, &text)?;
+            let scope = scopes(&source)[0];
+            let profile = if fallback {
+                fallback_deployment(
+                    &source,
+                    scratch.path(),
+                    scope,
+                    "transport='tcp'\naddress='127.0.0.1:28080'",
+                )
+            } else {
+                deployment(&source, scratch.path(), &[(scope, "http://public.test")])
+            };
+            let compiled = migration::compile(source, profile.as_bytes());
+            assert!(compiled.report.candidate_ready, "{listen}: {compiled:?}");
+            let native: toml::Value =
+                toml::from_str(compiled.candidate().ok_or("missing listener candidate")?)?;
+            assert!(!native["listeners"][0]["https"].as_bool().unwrap_or(false));
+        }
+    }
+    for listen in [
+        "Listen 18080 other-protocol",
+        "Listen 18080 http extra",
+        "Listen 18080 \"\"",
+        "Listen backend.test:18080 http",
+        "Listen 0 https",
+        "Listen 18080 http\nListen *:018080 https",
+        "Listen 18080 http\nListen 127.0.0.1:18080 other-protocol",
+        "Listen 18080 http\nListen 127.0.0.1:18080 http extra",
+        "Listen 18080 http\n<IfModule unobserved_module>\nListen 18080 https\n</IfModule>",
+    ] {
+        let text = apache("").replace("Listen 127.0.0.1:18080", listen);
+        for fallback in [false, true] {
+            let source = inspect(&scratch, SourceKind::Apache, &text)?;
+            let scope = scopes(&source)[0];
+            let profile = if fallback {
+                fallback_deployment(
+                    &source,
+                    scratch.path(),
+                    scope,
+                    "transport='tcp'\naddress='127.0.0.1:28080'",
+                )
+            } else {
+                deployment(&source, scratch.path(), &[(scope, "http://public.test")])
+            };
+            let compiled = migration::compile(source, profile.as_bytes());
+            assert!(compiled.candidate().is_none(), "{listen}: {compiled:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
     let scratch = common::Scratch::new()?;
     for second in [
@@ -2697,36 +2794,9 @@ fn export_is_private_create_new_and_outside_the_source_namespace() -> Result {
 
 #[test]
 fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -> Result {
-    let _launch = common::process_lock();
+    let launch = common::process_lock();
     let scratch = common::Scratch::new()?;
-    let cert = scratch.path().join("cert.pem");
-    let key = scratch.path().join("key.pem");
-    let status = Command::new("openssl")
-        .args([
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:P-256",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=public.test",
-            "-addext",
-            "subjectAltName=DNS:public.test",
-            "-addext",
-            "basicConstraints=critical,CA:FALSE",
-            "-keyout",
-        ])
-        .arg(&key)
-        .arg("-out")
-        .arg(&cert)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    assert!(status.success());
+    let (cert, key) = tls_material(&scratch, &launch)?;
     let key_before = fs::read(&key)?;
     for (kind, text) in [
         (
@@ -2768,6 +2838,35 @@ fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -
         assert_eq!(fs::read(&key)?, key_before);
 
         if kind == SourceKind::Apache {
+            for protocol in ["http", "HtTpS"] {
+                let explicit = text.replace(
+                    "Listen 127.0.0.1:18080",
+                    &format!("Listen 127.0.0.1:18080 {protocol}"),
+                );
+                let source = inspect(&scratch, kind, &explicit)?;
+                let profile = deployment(
+                    &source,
+                    scratch.path(),
+                    &[(scopes(&source)[0], "https://public.test")],
+                );
+                assert!(
+                    migration::compile(source, profile.as_bytes())
+                        .report
+                        .candidate_ready
+                );
+                let implicit = explicit.replace("SSLEngine On\n", "");
+                let source = inspect(&scratch, kind, &implicit)?;
+                let profile = deployment(
+                    &source,
+                    scratch.path(),
+                    &[(scopes(&source)[0], "https://public.test")],
+                );
+                assert!(
+                    migration::compile(source, profile.as_bytes())
+                        .candidate()
+                        .is_none()
+                );
+            }
             for name in ["public.test:443", "https://PUBLIC.test:0443"] {
                 let canonical =
                     text.replace("ServerName public.test", &format!("ServerName {name}"));

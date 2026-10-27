@@ -142,6 +142,14 @@ Its source-bound proposal has 224 findings, including unresolved listener
 ownership, and emits no native file. No build/restart/mutating request or target
 setting change is performed. See [NEXTJS_READONLY.md](NEXTJS_READONLY.md).
 
+Checkpoint 40 qualifies the source's optional literal HTTP/HTTPS Listen label.
+The identical protected snapshot/module facts/deployment contracts replay with
+byte-identical inspection. The static proposal has 213 findings; the selected
+Next.js proposal has 223. Its listener check now passes and planning reaches an
+inherited static-contract gate. No native file is emitted. No new target query
+or application request is made; see [ADR_CONVERSION.md](ADR_CONVERSION.md#apache-listen-protocol-labels)
+and the current [candidate evidence](SITE_CANDIDATES.md).
+
 For each actual site record:
 
 - Public names, aliases, canonical origin, listener/address/default-host behavior.

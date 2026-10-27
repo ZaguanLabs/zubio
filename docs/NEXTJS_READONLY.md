@@ -96,12 +96,14 @@ Seven additional targeted tests bring the suite to **41 Python tests**, with
 ResourceWarning treated as an error. They cover public-path/identity boundaries,
 GET/HEAD-only corpus generation, range slices, exact response/cache/cookie/RSC
 oracles, root-only redirects, origin error visibility, representation/range
-metadata and HTTP/2 HEAD length semantics. Rust/runtime/dependencies are unchanged; the latest full Rust suite
-remains checkpoint 37's 195 tests with all nine external fixtures enabled.
+metadata and HTTP/2 HEAD length semantics. That checkpoint changed no Rust/
+runtime/dependencies; its latest full Rust suite was checkpoint 37's 195 tests
+with all nine external fixtures enabled. Checkpoint 40's migration-only change
+and expanded 197-test validation are recorded separately in PROGRESS.md.
 
 ## Remaining migration work and evidence
 
-A fresh source-bound native proposal for occurrence 379 retains **224 findings**:
+The checkpoint-39 source-bound native proposal for occurrence 379 retains **224 findings**:
 187 unmapped-rule, 33 conditional, three variable and one source-listener.
 The listener cannot yet resolve to one unconditional literal Listen cohort.
 Local unsupported policy includes ProxyPreserveHost/ProxyPass/ProxyPassReverse,
@@ -109,7 +111,14 @@ TLS/protocol/encoded-path declarations and other inherited behavior. **No native
 configuration is emitted.** The successful runtime file is handwritten, with
 an explicit captured HSTS mapping, and cannot qualify conversion.
 
-Next: resolve source listener/effective policy, support the actual Host/pooling/
+Checkpoint 40 replays the identical source/contract with a corrected Listen
+protocol qualifier. The listener finding clears; **223 findings** remain,
+including an inherited static-contract gate before the actual proxy policy can
+be planned. No native file is emitted. Current counts/hashes are in
+[SITE_CANDIDATES.md](SITE_CANDIDATES.md). The runtime results above continue to
+describe their exact checkpoint-37 binary, not the new conversion artifact.
+
+Next: resolve effective filesystem applicability and proxy policy, support the actual Host/pooling/
 reverse-mapping requirements without waiving unknown rules, generate a real
 candidate, then qualify the documented workflows with disposable data, actual
 navigation/incremental timing and accepted resource/lifecycle budgets. See
