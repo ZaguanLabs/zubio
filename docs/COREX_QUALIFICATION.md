@@ -271,6 +271,13 @@ configuration, listener, socket lifecycle or permission is changed.
 
 ## Protected evidence and remaining gates
 
+The reproduced MVP artifact also has [live HTTP/2 observations](MVP_UAT_COREX_HTTP2.md)
+over TCP and Unix. Both transports have a successful strict streaming/persistence
+probe, but the initial Unix probe fails an unclassified client assertion and
+remains failed evidence. A passing follow-up does not clear that finding or
+qualify sustained streaming/reliability. No production restart or socket change
+is performed; all temporary resources are removed.
+
 Evidence is ignored and protected under `private/`:
 
 - `corex-tools/manifest.json`, `go-build-info.txt` and `source-review.json` bind

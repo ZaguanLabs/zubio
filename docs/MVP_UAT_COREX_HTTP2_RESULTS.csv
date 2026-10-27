@@ -1,0 +1,4 @@
+probe,transport,protocol,passed,client_phase,stdout_reads,wire_bytes,completion_tokens,stream_status,answer_matches,incremental_content,content_bytes,content_sha256,body_bytes,sse_network_reads,elapsed_ms,stream_new_frontend_connections,health_new_frontend_connections,health_after_stream_same_h2_connection,upstream_connects,upstream_reuses,upstream_responses_complete
+live-001-tcp,tcp,2,True,done,17,6292,23,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,5745,15,1337.549,1,0,True,1,1,2
+live-001-unix,unix,2,False,done,10,2440,,,,,,,,,,,,,,,
+unix-diagnostic-001-unix,unix,2,True,done,15,7246,27,200,True,True,8,5a72abae13951ebbb2ab2ba1fe8b4516b3b0de4c41fc8a6b114d3bb0d758363c,6699,13,1029.285,1,0,True,1,1,2

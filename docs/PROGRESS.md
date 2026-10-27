@@ -2674,3 +2674,38 @@ four-file fixture, exact controller/input evidence and schema/full-preflight
 receipts are ready for content UAT. Remaining work is actual policy/workflow,
 identity/access/renewal, capacity/security review and authorized cutover, not
 complete automatic Apache conversion or further MVP feature expansion.
+
+
+## MVP acceptance qualification — live CoreX HTTP/2 observations
+
+Add bounded H2 evidence for the reproduced c77e42a executable using the selected
+fireworks/deepseek-v4p1-flash-1017 model through actual CoreX TCP/Unix endpoints.
+Use temporary non-root loopback frontends, explicit TLS trust/name verification
+and three total real inferences requesting at most 32 completion tokens each.
+Read-only before/after guards prove unchanged binary/process/listener ownership
+and persistent health/version responses. No existing service/socket is changed.
+
+Initial TCP passes exact answer, stop/usage/DONE and observed incremental content,
+with 23 completion tokens. Initial Unix reaches the client's done phase but
+fails an assertion; its diagnostic lacks the predicate detail, so the cause and
+usage remain unclassified. Preserve the failed run. Expand redacted exception
+diagnostics and make one targeted Unix follow-up: it passes unchanged assertions
+with 27 completion tokens. AST comparison verifies only exception diagnostics
+changed; request/parser/success assertions stay identical. Do not clear the
+original failed finding or attribute it to the provider or server without proof.
+
+Both client versions pass delayed synthetic SSE over the target H2 stack.
+Negative controls reject coalesced timing evidence, wrong protocol/connection/
+answer and missing terminal. Event observations use actual stdout-read identities.
+Successful probes reuse the frontend H2 connection for health and independently
+record one upstream connect, one reuse and two complete responses with no
+waiters/failures/active requests/spool reservations. Keys enter only stdin;
+raw response/reasoning data is not retained. All owned actors/roots stop and
+are removed; fresh cleanup and key-absence checks pass.
+
+Publish [the mixed-result record](MVP_UAT_COREX_HTTP2.md) and
+[all three probes](MVP_UAT_COREX_HTTP2_RESULTS.csv). This supplies TCP/Unix success
+witnesses, not an all-green probe run, reliability acceptance or a reproduced
+server defect. The unclassified failure remains category 2 alongside actual
+workflows, accepted budgets/security review and final deployment qualification.
+Server/importer/existing test/security implementation remains unchanged.
