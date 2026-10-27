@@ -111,7 +111,7 @@ reviewed native configuration or explicit whole-site fallback.
 | Incremental responses | A controlled app route produces multiple observable chunks before completion through both proxies; slow-reader backpressure, deadlines and cancellation release resources. | Complete RSC bytes agree; no delivery-timing proof. |
 | Upgrades | If used by this app, WebSocket handshake/subprotocol, bidirectional bytes, closure and cancellation agree. | Applicability unknown; generic tests exist. |
 | Identity/routing | Spoofed forwarding headers cannot alter client/protocol/authority decisions; source access restrictions and host/address isolation remain enforced. | Four exact runtime routes and other-path denials checked; actual source/trust qualification remains open. |
-| Lifecycle/resources | Count keep-alive/reuse; dead/slow/restarted backend, queued cancellation, reload/drain and pressure meet recorded budgets without leaks. | Pool reuse/accounting and owned-fixture cleanup checked; actual application restart/load/budgets remain open. |
+| Lifecycle/resources | Count keep-alive/reuse; dead/slow/restarted backend, queued cancellation, reload/drain and pressure meet recorded budgets without leaks. | Pool reuse/accounting and cleanup checked. [18 disposable actual-build stop/rebind cycles](MVP_UAT_NEXTJS_LIFECYCLE.md) pass with H1/H2 recovery and descriptor return; RSS investigation is bounded. Final service lifecycle, sustained load and accepted budgets remain open. |
 
 The later [isolated actual-build fixture](MVP_UAT_NEXTJS_ISOLATED.md) captures
 selected source/manifests and runs the same application's copied build with

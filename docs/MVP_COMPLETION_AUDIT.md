@@ -176,6 +176,10 @@ Zubio defect has been localized from that probe, and no server change is made.
   body preservation despite two observed variable cross-request RSC values;
   failed initial comparison/control records remain. Browser/timing gates stay
   open; no server implementation change is justified by these observations.
+  [Actual-build backend lifecycle](MVP_UAT_NEXTJS_LIFECYCLE.md) also passes
+  18 disposable stop/rebind cycles and 820 expected frontend responses, with
+  descriptor return, exact recovery bodies and retained RSS investigation.
+  This is bounded recovery evidence, not final service/capacity acceptance.
 - The same reproduced artifact now passes two selected-model SSE checks through
   the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
   process identity and completed temporary-fixture cleanup. This closes the

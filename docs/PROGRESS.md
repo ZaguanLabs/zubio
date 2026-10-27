@@ -2822,3 +2822,47 @@ runs/controls and direct-repeat diagnostics privately. Browser hydration,
 interaction/navigation, controlled integrations, incremental timing, lifecycle/
 mixed-load budgets and independent review/final deployment remain open.
 Existing upstream-range and unclassified CoreX findings retain their status.
+
+
+## MVP acceptance qualification — actual-build backend restart and RSS investigation
+
+Keep Zubio unchanged while stopping/rebinding only disposable copies of the
+selected actual Next.js build. An H1 sampling observer and explicit H1/H2 asset/
+positive-search checks cover warmed pools, empty 502 responses and exact 200 recovery.
+Three immutable cohorts pass 18 restart cycles and 820 expected frontend
+observations: 154 intentional 502 and 666 exact 200 responses. Native accounting reconciles
+196 connect attempts plus 624 reuses; 42 connects, 154 refused attempts and 666
+complete upstream responses. Eighteen queue waits finish without rejection or
+timeout. Observed success gaps of 421.043–436.264 ms include deliberate probes,
+sampling, application initialization and queueing, not production restart latency.
+
+FDs return to baseline 13 after every cycle, with sampled peaks of 14–15. Live pools
+retain two idle connections and 393,216 buffer bytes; active/partial requests, spool
+reservations and waiters clear. The initial two-cycle cohort grows RSS by 290,816
+bytes. Eight cycles after concurrent conditioning still grow by 401,408 bytes, so
+retain these observations rather than claiming memory stability. Review the
+pinned source: Rustls 0.23.46's default 256-entry session cache/eviction, two TLS 1.3
+tickets and Zubio's 512-line logging queue are bounded-retention candidates.
+No TLS/cache/logging configuration or application implementation is changed.
+
+Test that hypothesis with 512 fresh verified TLS asset requests followed by
+concurrent conditioning and eight cycles. Warm-up RSS samples at 256–512 requests
+are identical; settled restart RSS fluctuates within 96 KiB above baseline and
+ends at 10,747,904 bytes, with the last two samples equal. This is finite-envelope
+support for warm-up/retention, not complete allocation attribution, sustained
+leak absence or accepted production capacity. Stop further repeats at the
+predeclared bound; no server fix is justified by the evidence.
+
+Publish [the lifecycle record](MVP_UAT_NEXTJS_LIFECYCLE.md),
+[308 individual response observations](MVP_UAT_NEXTJS_LIFECYCLE_RESULTS.csv) and
+[18 cycle summaries](MVP_UAT_NEXTJS_LIFECYCLE_CYCLES.csv). The 512 additional warm-up
+requests are verified/counted separately. All 55 selected source/index/config
+records, original process/package/build metadata, 354 copied build files and
+three dependency links remain unchanged. All three Zubio processes exit zero,
+all 21 disposable app generations and observers stop, and fresh cleanup proves
+no matching namespace/tree/worker. Runtime tool hashes match prior evidence.
+
+No server/importer/existing test/dependency/security implementation changes.
+This advances bounded actual-build recovery; final service identity/lifecycle,
+browser/integration workflows, incremental timing, sustained mixed load and
+accepted budgets, independent review and public deployment remain open.
