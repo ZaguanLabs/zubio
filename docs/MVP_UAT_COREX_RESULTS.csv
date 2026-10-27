@@ -1,0 +1,3 @@
+transport,frontend_http,status,content_bytes,body_bytes,reads,completion_tokens,answer_matches,incremental_content,terminal_done,health_same_tls_connection,upstream_connects,upstream_reuses,responses_complete,passed
+tcp,1.1,200,8,5494,24,22,true,true,true,true,1,1,2,true
+unix,1.1,200,8,5978,26,24,true,true,true,true,1,1,2,true

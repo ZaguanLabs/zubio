@@ -207,6 +207,41 @@ fixture sends a valid stream followed by continuous heartbeat progress: the real
 checker fails at 45 seconds, returns a failed private report and closes physical
 IO after exactly one connection. It makes no real inference.
 
+## Feature-complete MVP candidate repeat
+
+On 27 October 2026, repeat the existing bounded selected-model checker through
+temporary non-root Zubio TLS/HTTP1 listeners on fidelity. The tested application
+revision is `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`, reproduced binary
+SHA-256 `1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`.
+Fresh read-only guards bind the actual CoreX TCP/Unix listeners to the same
+expected deployed executable and process. Ordinary-user direct health/version/
+health requests match across persistent TCP/Unix connections before and after.
+
+Two inferences use `fireworks/deepseek-v4p1-flash-1017`, the same synthetic prompt,
+temperature zero and maximum 32 completion tokens, with no retries. Both return
+200 SSE, exactly `zubio-ok`, valid usage, a stop finish and terminal DONE. TCP/Unix
+report 22/24 completion tokens and 24/26 body reads; content arrives in a read
+before DONE. These are two functional observations, not comparative latency or
+throughput evidence. Each checker then confirms health on its original frontend
+TLS connection; each upstream pool records one connect, one reuse and two
+completed responses, with no active requests, waiters, failures or spool use.
+
+Both owned Zubio processes exit zero and their private namespace, binary,
+configs, key and certificate are removed. Before/after executable/process-start/
+socket identities match. Production CoreX and its sockets/permissions are not
+changed. The API key exists only in memory/explicit checker environment; a local
+check confirms it is absent from retained evidence. Raw stream payloads are not
+retained. This still does not associate the identified instance with the public
+API's configured target or qualify the final restricted service identity.
+
+[MVP_UAT_COREX_RESULTS.csv](MVP_UAT_COREX_RESULTS.csv) contains the two redacted
+observations. Private inputs, frozen checker/helper, direct persistence and
+identity guards are in `private/mvp-acceptance-c77e42a/corex/`. Result SHA-256:
+`3497a5a183adb31095e5d0b0b8fc990b788956f63f0ee1ef9a89677f373b6bc1`.
+Generic protocol/auth/restart and controlled benchmark evidence above/below
+retain their original artifact identities. Representative streaming/restart
+load, accepted resource budgets and actual service/rollback remain open.
+
 ## Controlled local chat benchmark
 
 The same inspected 0.53.10 executable serves normal authenticated chat requests

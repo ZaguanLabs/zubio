@@ -153,6 +153,12 @@ both frontends; it is not evidence of a missing Zubio range implementation.
   executable. [MVP_UAT.md](MVP_UAT.md) records exact identities and limits. The
   upstream Next.js range expectation remains failed; actual wider workflows
   and deployment acceptance remain open. Neither result qualifies conversion.
+- The same reproduced artifact now passes two selected-model SSE checks through
+  the actual CoreX TCP/Unix instance, with persistent health, stable endpoint/
+  process identity and completed temporary-fixture cleanup. This closes the
+  candidate-specific bounded live-stream repeat, not load/service acceptance.
+  Authenticated CI evidence establishes a Python-setup failure before checks;
+  repairing and passing that existing workflow remains category 2.
 - Agree workload/resource budgets, then measure mixed traffic, slow clients,
   HTTP/2 pressure, memory/FD/spool ceilings and recovery on the final candidate.
   Controlled CoreX benchmark results do not establish production capacity.

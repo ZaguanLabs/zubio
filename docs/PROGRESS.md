@@ -2368,3 +2368,35 @@ artifact, deployed Nextcloud trust/clients, agreed load/resource budgets,
 independent security review, remote CI and operational/rollback/cutover gates
 remain open. These are category-2 qualification tasks. Compatibility expansion
 remains frozen, and no production service/configuration change occurs.
+
+## MVP acceptance qualification — live CoreX streams and actual CI status
+
+Run the existing selected-model checker through the same reproduced `c77e42a`
+artifact, SHA-256
+`1a9b5a582967825814d72bc93ea8a22041b6fdc0f64d7d0983ed59e50c682a9e`,
+using two temporary non-root loopback Zubio TLS/H1 processes on fidelity. Fresh
+read-only process/descriptor/socket guards establish the same actual CoreX
+executable and both endpoints. Six ordinary-user persistent health/version
+requests match across TCP/Unix before and after streaming.
+
+Both selected-model inferences pass with incremental exact answers, valid stop/
+usage/DONE and 22/24 completion tokens within the requested 32-token cap. Each
+checker confirms health on the same frontend TLS connection; each pool records
+one connect/one reuse/two completed responses, zero waiters/failures/active
+requests/spool use. Both children exit zero and their temporary namespace is
+removed. Before/after binary/process-start/socket identities match. Retain
+private failed input-preparation attempts separately; qualified guards and all
+application assertions pass without weakening a check or retrying inference.
+The credential is absent from retained evidence; raw model payloads are not
+retained. No CoreX service, socket, permissions or production configuration is
+changed. Publish the two redacted candidate result rows and update UAT status.
+
+An existing authenticated `tea` profile permits actual Gitea observation without
+exposing its credentials. Candidate run 1039 and documentation run 1041 both
+have passing dependency jobs, but their Rust jobs fail at setup-python before
+all remaining checks. Python 3.12 is unavailable for that operating system.
+Replace the earlier unverified-CI statement with this actual failure; skipped
+tests are not passes. Retain private run/job/log evidence and keep CI repair/
+execution in category 2. Representative workload budgets, wider application
+acceptance, independent review and actual operations/rollback remain open.
+No Rust/importer/test/dependency changes are made by this qualification step.

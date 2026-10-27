@@ -68,10 +68,20 @@ ignored assertion hides failures. Parser-only suites do not need that helper.
 See [subprocess fixture coordination](ADR_PROCESS_FIXTURES.md) for the launch
 lock and readiness contract.
 
-Runner availability, repository Actions settings and branch protection have not
-been verified or changed; the repository API requires authentication. Remote
-check status is evidence only once the workflow actually runs; local passing
-commands must not be described as a remotely verified build.
+Authenticated observation on 27 October 2026 through an existing local `tea`
+profile establishes that Actions and a runner are available. For candidate
+`c77e42a`, [run 1039](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1039)
+passes its dependency job. The Rust job fails in setup-python: Python 3.12 is
+not available for the runner's operating system. Fetch, Python tests, formatting,
+owned-unsafe enforcement, Clippy, Rust tests and build are all skipped. The
+latest documentation run repeats that failure. This is a release qualification
+failure, not successful remote validation. Keep local results separate.
+
+Runner settings and branch protection have not been changed. Fix and qualify the
+existing CI runtime without dropping checks, lowering the required Python
+version or weakening safety policy. Private run/job/log evidence is retained
+under ignored `private/mvp-acceptance-c77e42a/ci/`. CLI-managed credentials remain
+outside reports and command arguments.
 
 An applicable unresolved vulnerability, owned unsafe code, failed required test
 or an unreviewed significant dependency boundary blocks a release. Fix or update
