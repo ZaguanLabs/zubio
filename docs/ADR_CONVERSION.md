@@ -7,7 +7,10 @@ Use a normalized occurrence/scope model and an explicit snapshot-bound deploymen
 contract. Recognized tokens alone do not establish effective policy. Unknown
 global rules block every site; local unknown rules block their owning scope.
 Unresolved name ownership can affect other sites and therefore blocks the whole
-selection. Source inheritance and request-target forms stay explicit.
+selection. Known overlaps block their involved scopes. Source inheritance and
+request-target forms stay explicit. Canonical name hints and restricted Apache
+suffix ownership analysis are in [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md);
+native wildcard routing remains unqualified.
 
 Source name ownership now distinguishes proven literal ports. Previously an
 ordinary HTTP/HTTPS pair with the same DNS name was rejected before either
@@ -16,13 +19,14 @@ their source port and checks source listener identity independently of selected
 public origin/staging exposure. Apache native/fallback paths share the same
 unique unconditional Listen match, including multiple distinct global listens
 and wildcard Listen covering a specific VirtualHost address. Normalize decimal
-port aliases before matching. Duplicate/unknown/same-port ownership remains
-blocking, including different-address names until address/default precedence is
-qualified; an export still cannot combine different source cohorts.
+port aliases before matching. Same-port overlaps block their involved scopes,
+including different-address names until address/default precedence is qualified.
+Unknown identities block the complete selection; an export still cannot combine
+different source cohorts.
 
 Independent tests select either backend from same-named sites on disjoint ports
 in both dialects, preserve HTTP versus HTTPS/TLS references, reject combined
-cohorts, and retain blocking for canonical duplicate ports, wildcard names,
+cohorts, and retain blocking for canonical duplicate ports, selected wildcard names,
 conditional/multi-address/hostname binds, ambiguous/missing Apache listens and
 multiple nginx listens. This is a source-selection correction, not broader
 wildcard/inheritance support or evidence that a real site is ready to migrate.

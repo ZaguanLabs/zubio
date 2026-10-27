@@ -346,17 +346,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             issue_ids: vec![],
         });
     }
-    let mut host_owners = BTreeMap::new();
     let all_scopes: Vec<_> = result.report.sites.iter().map(|s| s.scope).collect();
-    for scope in all_scopes {
-        match (proxy::ownership_port(&effective, scope), proxy::names(&effective, scope)) {
-            (Some(port), Ok(names)) => for name in names {
-                if host_owners.insert((port, name), scope).is_some() {
-                    result.problem("E_HOST_SELECTION", None, Some(scope), "same-port source name ownership requires address/first/default-host resolution; no partial selection can bypass that ambiguity");
-                }
-            },
-            _ => result.problem("E_HOST_SELECTION", None, Some(scope), "unresolved names or listener identity in any source site can overlap selected sites; resolve the complete source identity set"),
-        }
+    for issue in proxy::ownership_issues(&effective, &all_scopes) {
+        result.problem(issue.code, issue.scope, issue.rule, issue.reason);
     }
     for issue in proxy::structure(&effective) {
         result.problem(issue.code, issue.scope, issue.rule, issue.reason);

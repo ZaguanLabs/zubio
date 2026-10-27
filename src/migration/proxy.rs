@@ -1,4 +1,5 @@
 mod access;
+mod names;
 mod php;
 mod redirects;
 mod response_headers;
@@ -322,56 +323,17 @@ fn value<'a>(source: &'a Report, r: Option<&Rule>) -> Option<&'a str> {
 }
 
 pub(super) fn names(source: &Report, scope: usize) -> Result<Vec<String>, Issue> {
-    let key = if source.source_kind == SourceKind::Apache {
-        "servername"
-    } else {
-        "server_name"
-    };
-    let declarations: Vec<_> = source
-        .rules
-        .iter()
-        .filter(|r| r.parent == Some(scope) && name(source, r) == key)
-        .collect();
-    if declarations.len() != 1 {
-        return Err(issue(
-            scope,
-            Some(scope),
-            "E_SITE_NAMES",
-            "require one explicit site-local literal name declaration",
-        ));
-    }
-    let mut names = args(source, declarations[0].id).to_vec();
-    if source.source_kind == SourceKind::Apache {
-        for r in source
-            .rules
-            .iter()
-            .filter(|r| r.parent == Some(scope) && name(source, r) == "serveralias")
-        {
-            names.extend_from_slice(args(source, r.id));
-        }
-    }
-    if names.is_empty()
-        || names.len() > 100
-        || names
-            .iter()
-            .any(|n| !config::valid_hostname(n) || n.parse::<IpAddr>().is_ok())
-    {
-        return Err(issue(
-            scope,
-            Some(declarations[0].id),
-            "E_SITE_NAMES",
-            "literal ASCII DNS names only; wildcard/regex/IP/variable/default names remain unresolved",
-        ));
-    }
-    let mut unique = BTreeSet::new();
-    names.retain(|name| unique.insert(name.to_ascii_lowercase()));
-    Ok(names.into_iter().map(|n| n.to_ascii_lowercase()).collect())
+    names::literal(source, scope)
+}
+
+pub(super) fn ownership_issues(source: &Report, scopes: &[usize]) -> Vec<Issue> {
+    names::ownership(source, scopes)
 }
 
 /// Port is only a separation proof. Same-port address precedence remains blocked.
 pub(super) fn ownership_port(source: &Report, scope: usize) -> Option<u16> {
     let site = rule(source, scope)?;
-    if site.code != "R_BEHAVIOR" {
+    if !matches!(site.code, "R_BEHAVIOR" | "R_APACHE_SECTION_SUFFIX") {
         return None;
     }
     let address = match source.source_kind {
@@ -412,13 +374,20 @@ fn apache_address(source: &Report, scope: usize) -> Result<String, Issue> {
         .first()
         .filter(|_| values.len() == 1)
         .and_then(|v| listen_key(v))
-        .filter(|_| site.parent.is_none() && site.code == "R_BEHAVIOR")
+        .filter(|_| {
+            site.parent.is_none() && matches!(site.code, "R_BEHAVIOR" | "R_APACHE_SECTION_SUFFIX")
+        })
         .ok_or_else(|| fail("require one unconditional top-level literal VirtualHost address/port"))
 }
 
 fn apache_listener(source: &Report, scope: usize) -> Result<(String, String), Issue> {
     let address = apache_address(source, scope)?;
     let fail = |reason| issue(scope, Some(scope), "E_SOURCE_LISTENER", reason);
+    if rule(source, scope).is_none_or(|site| site.code != "R_BEHAVIOR") {
+        return Err(fail(
+            "legacy source section requires separate review before listener conversion",
+        ));
+    }
     let mut matching = source
         .rules
         .iter()
@@ -534,6 +503,7 @@ fn build_plan(
             "explicit public origin scheme must match source TLS policy",
         ));
     }
+    names::validate_origin(source, scope, &origin_uri)?;
     let mut redirects = redirects::plan(source, scope, ids)?;
     if (!redirects.is_empty() || redirect_policy.is_some())
         && redirect_policy.as_deref() != Some("zubio_redirect_v1")
@@ -923,6 +893,7 @@ fn fallback_inner(
             "fallback public scheme must match resolved source TLS activation",
         ));
     }
+    names::validate_origin(source, scope, &parsed)?;
     let authority = parsed
         .authority()
         .ok_or_else(|| fail("E_PUBLIC_ORIGIN", "fallback public authority is required"))?

@@ -105,6 +105,23 @@ Private final proposal report SHA-256:
 Evidence JSON SHA-256:
 `1f1a0c6c74bc522adfc6c54a1b4251a7da13f0401cf39b9450fc9ef670c6f632`.
 
+Checkpoint 34 normalizes Apache canonical name hints and analyzes restricted
+unselected suffix aliases without enabling native wildcard routing. Known name
+overlaps are attributed to involved scopes; unknown identity stays global.
+The final optimized replay uses the **identical** checkpoint-33 deployment,
+source fingerprint, evidence JSON and inspection report bytes. It retains
+**229** applicable findings: four host-selection, 173 unmapped-rule, 48 conditional,
+three variable and one site-name. The four host findings include unsupported-
+context identity, unresolved source identity/binding and a same-port overlap
+involving the selected scope. Selected wildcard routing and inherited/static
+policy remain unqualified. **No runnable configuration is emitted.**
+
+Checkpoint-34 optimized binary SHA-256:
+`91311a63654ffb50bfb809024cb140181b15d7933d5bd4840d550bac2a4030a7`.
+Private final proposal report SHA-256:
+`0f3997ea1d30fff9b2cb3ff2b2acb5854758d99d3a13a66614574225e0d40dfb`.
+This is a converter correction, not a new production request or staging pass.
+
 The address lesson also applies to the verifier: select the observed numeric
 endpoint independently of public authority/SNI. Do not assume `127.0.0.1` reaches
 the same Apache VirtualHost as its configured address. See
@@ -157,6 +174,11 @@ files 0600. They are not release artifacts and must not be committed.
 - `discovery33.json`, `static-candidate33-stale/`, `static-candidate33-final/`:
   final evidence-aware inspection, rejected stale binding and explicitly rebound
   blocked proposal. Earlier `discovery33-debug.*` files are development evidence.
+- `checkpoint34-replay.py`, `discovery34.json`, `static-candidate34-final/`:
+  captured-byte checks and final optimized replay, unchanged inspection bytes,
+  blocked export/provenance and digest/count summary. Earlier numbered attempts
+  retain controller path/schema/expected-exit diagnostics; they are not final
+  conversion evidence.
 - `php-source-associations31.json`, `nextcloud-live-association31.json`,
   `nextcloud-fpm-owner31.json`: source correlation, public status and separately
   completed socket/process ownership check. The initial combined record retains

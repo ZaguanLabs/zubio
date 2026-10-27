@@ -116,7 +116,9 @@ Apache requires:
   exactly one unconditional literal global `Listen`. Multiple Listen declarations
   on distinct resolved endpoints/ports are supported; a port-only Listen can
   cover a specific numeric VirtualHost address. Site-local ServerName and optional literal
-  ServerAlias values; no wildcard/regex/IP/default name interpretation.
+  ServerAlias values for emission. ServerName may carry explicit HTTP(S) scheme
+  and canonical port hints, preserved by public origin. Wildcard/regex/IP/default
+  names are not emitted; see [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md).
 - Explicit effective `ProxyRequests Off` and `ProxyPreserveHost Off`. Global
   values inherit into the virtual host; scalar overrides are resolved by scope.
   Repeated scalars at one scope conservatively block instead of guessing.
@@ -139,10 +141,13 @@ An unselected Apache VirtualHost with a literal different port is disjoint even
 when no Listen activates it; declaring a VirtualHost does not bind a socket.
 Selecting it still requires the unique matching Listen before output can exist.
 
-Same-port duplicate names remain blocking even on different addresses: IP/wildcard/
-default-host precedence has not been qualified for consolidation. Unresolved names,
-wildcards, conditions, hostname-based binds, multiple server-local listens or
-ambiguous/missing listener identity anywhere still block the selection. Distinct
+Same-port duplicate names block the involved scopes even on different addresses:
+address/default-host precedence has not been qualified for consolidation.
+Restricted Apache suffix aliases can prove disjointness for unselected sites;
+selected wildcard sites remain blocked. Unknown names, conditional identity,
+hostname-based binds, multiple server-local listens or ambiguous listener identity
+anywhere still block the complete selection. A selected Apache site additionally
+requires its unique matching Listen. Distinct
 ports do not waive an unknown security rule or authorize any live listener change.
 
 nginx requires:

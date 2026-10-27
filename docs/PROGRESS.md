@@ -1634,3 +1634,49 @@ handling. Filename aliases, other conditions/module defaults, inherited/static
 and application policy, accepted budgets and remaining release/cutover gates
 remain open. These observations do not identify the running master's cached DSO
 bytes or qualify the complete production deployment.
+
+## Checkpoint 34 — bounded source hostname ownership
+
+Separate name analysis from literal native/fallback emission. Normalize Apache
+site-local canonical name scheme/decimal-port hints, requiring public origin to
+preserve explicit hints. Reject malformed authority, schemes and permissive port
+garbage. Ownership continues to use the actual VirtualHost port, so changing a
+canonical port cannot conceal a same-port conflict.
+
+Analyze literal and restricted Apache `*.DNS` suffix aliases for unselected
+scopes. Preserve apex/label boundaries, case folding and multiple-label matching.
+Attribute known overlaps to involved scopes; unrelated selected scopes may
+proceed. Unknown syntax/bindings, conditional aliases and unsupported identity
+contexts remain global blockers. Selected wildcard sites remain blocked for
+native and explicit fallback. Legacy section identity can prove separation
+without clearing its review/selected-listener gate. Bound wildcard comparisons
+at 100,000 and fail the complete selection on exhaustion.
+
+Five new regression tests exercise original canonical/origin, suffix overlap,
+scoping/unknown context, legacy review and resource-limit fixtures. Extend the
+TLS regression and the reviewed real Apache ten-case fallback comparison with
+canonical scheme/port handling. The supplied Apache core/vhost implementation
+informs semantics only; nothing is copied. Exact boundary and limitations are
+in [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md).
+
+Final validation passes **187 Rust tests**, all nine external-runtime tests
+enabled with zero ignored, ten owned crate roots/unsafe compiler negative
+control, strict Clippy, formatting, optimized build and **19 Python tests**.
+Audit checks the unchanged 170-package graph against 1,378 advisories at RustSec
+revision `3279c99911354c400e1d41e47c7d60e39258b147`, with zero findings/warnings.
+Cargo-deny passes with its six existing duplicate-version warnings. All owned
+Rust still forbids unsafe code; dependencies/features and HTTP runtime are
+unchanged. Remote CI remains unverified.
+
+Verify captured config/MIME bytes and replay the identical private deployment
+with the final optimized binary. Source, evidence and inspection hashes stay
+unchanged. Applicable findings fall from 245 to **229**: four host-selection,
+173 unmapped-rule, 48 conditional, three variable and one site-name. No runnable
+configuration is emitted. Preserve the controller's failed preliminary attempts
+separately; their local schema/path/exit-code assumptions are corrected before
+the final replay. Final binary/report hashes and private evidence locations are
+in [SITE_CANDIDATES.md](SITE_CANDIDATES.md).
+
+This advances M5 source identity handling. Actual selected wildcard/static and
+application qualification, accepted budgets and release/recovery/cutover gates
+remain open. No production request or target-host mutation occurs.

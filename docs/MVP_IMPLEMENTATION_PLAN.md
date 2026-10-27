@@ -381,6 +381,14 @@ rebound real static proposal still has 245 findings and no runnable output.
 Source filename aliases, other conditions/module behavior and actual site
 qualification remain open; see [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md).
 
+Checkpoint 34 separates source hostname analysis from emitted literal routing:
+Apache canonical name/port hints preserve public origin; restricted unselected
+suffix aliases can prove disjointness; known overlaps affect their involved
+scopes. Unknown/conditional identity still blocks all selections, and selected
+wildcard sites remain blocked. Analysis has a fixed wildcard comparison budget.
+See [ADR_SOURCE_NAMES.md](ADR_SOURCE_NAMES.md) for the exact boundary. This does
+not clear actual site, application, resource or release gates.
+
 ### M6 — Qualify the release and perform progressive cutover
 
 **Depends on:** M0–M5 release gates and actual deployment authorization when implementation reaches this stage.
