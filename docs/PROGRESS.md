@@ -3084,3 +3084,35 @@ fallback proposal still remain. No vulnerability or automatic config edit is
 inferred from the current direct-Apache deployment's file settings. No native
 implementation/test/dependency/security-policy change, production HTTP/DB/occ
 request, application-code execution or service/permission mutation occurs.
+
+## MVP workload preparation — private actual-log demand observation
+
+Revisit the initial live Unix H2 result before another model call. Its saved
+failure contains phase/error/wire/read/exit metadata, not the failed stream
+predicates or usage. It cannot establish a cause retrospectively; retain the
+finding without new inference cost or server changes.
+
+Prepare workload-budget evidence from bounded read-only production-log
+inspection. Navigate from selected source declarations, verify all three
+selected current source hashes and read only known configuration paths for
+recognized literal format definitions. No complete active/effective Apache
+inventory is claimed. The selected Next.js stanza has no local CustomLog;
+one server-log declaration stays unsupported. One Nextcloud-associated log
+segment parses completely for its retained full lines and has recent records.
+
+Aggregate lookback counts/minute peaks/status/method/protocol/response-body
+bytes in remote memory. Retain only those aggregates and bounded read metadata;
+discard addresses/users/URLs/referrers/agents and never write raw log lines.
+Use nice10, at most8MiB/log and16MiB total, a finite source budget and60-second
+deadline; reject rotation/truncation and discard partial boundary records.
+Reader controls verify strict shapes, quoted escapes, counts and privacy.
+
+Publish [the observation scope](MVP_UAT_DEMAND_OBSERVATION.md); keep actual
+production figures and the budget-review draft private. The draft's proposed
+future staging rate is explicitly unaccepted and is not run. No complete
+traffic coverage, Next.js attribution, latency/concurrency/upload requirement
+or capacity acceptance follows. Request the actual custom PHP target/workflow
+and expected production demand from the owner while retaining prior findings.
+No production request, service/configuration/permission change, implementation,
+existing test, dependency or security-invariant change occurs. Remaining
+review/application/deployment gates still prevent a production-complete claim.

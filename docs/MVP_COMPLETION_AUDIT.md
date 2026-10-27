@@ -223,6 +223,10 @@ Zubio defect has been localized from that probe, and no server change is made.
   1,152 exact rejection/connection-close/no-backend-admission checks over
   TCP/Unix profiles and 44 positive proxy responses. This is finite header/
   pipeline evidence, not coverage-guided fuzzing or independent security review.
+  [A bounded actual-log observation](MVP_UAT_DEMAND_OBSERVATION.md) also supplies
+  a private partial Nextcloud traffic summary and budget-discussion draft.
+  It supplies no Next.js/whole-host demand, concurrency/upload/latency model or
+  accepted production limit. Owner workload/application decisions remain needed.
 - Complete security review and broader fuzz/stress runs and final applicable
   advisory/license/source checks.
   The [independent review packet](MVP_SECURITY_REVIEW.md) now pins the candidate,
