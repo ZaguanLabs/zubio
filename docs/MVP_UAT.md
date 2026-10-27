@@ -9,15 +9,18 @@ require broader Apache/nginx conversion, and it is not production cutover.
 213 Rust/41 Python tests and the scoped actual-build repeat. The older `c77e42a`
 executables/packages below contain B3 and are superseded for release acceptance.
 Their recorded passes remain historical evidence; updated candidate-specific
-qualification, reproducibility and packaging are still required.
+qualification and packaging are still required. The separately
+[reproduced fixed candidate](MVP_FIXED_CANDIDATE.md) now has two matching clean
+builds, successful CI and its own scoped RSC repeat; wider gates remain open.
 
 ## Candidate and preparation
 
-The [supplement-3 handoff](MVP_UAT_PACKAGE.md) contains the reproduced executable,
-source/notice inventory, offline dependency export and current bounded
-application/operational evidence. Its manifest separates source, documentation,
-workflow and artifact identities. The acceptance ledger retains failed and
-untested areas; packaging does not clear them.
+The [historical supplement-3 handoff](MVP_UAT_PACKAGE.md) preserves the earlier
+executable, source/notice inventory, offline dependencies and bounded evidence.
+Use the [fixed candidate's identity](MVP_FIXED_CANDIDATE.md) for new qualification;
+an updated release handoff is pending. Retain separate source, documentation,
+workflow and artifact identities. Failed/untested areas are not cleared by
+packaging or by another candidate's results.
 
 Use a clean committed main revision containing B1 access-log control, B2 site
 upload caps, the aborted-upload completion fix and B3 H2 cancellation. The frozen
@@ -107,8 +110,11 @@ The [B3 closure report](MVP_UAT_H2_CANCELLATION.md) records the fixed executable
 separately: SHA-256
 `9588237cf943bccb68bb980ca94f198776c9c7922bbac2122771e7f84ae05639`.
 Its twelve actual Next.js delivery/cancellation/recovery cases and twelve relay
-controls pass. The following table retains the older candidate's identities;
-it is not a qualification table for that new executable.
+controls pass. [The reproduced fixed artifact](MVP_FIXED_CANDIDATE.md), SHA-256
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`,
+also passes its own twelve-case/twelve-control repeat. The following table
+retains the older candidate's identities; it does not qualify either new
+executable automatically.
 
 The separately reproduced executable from application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` now has the following direct runtime

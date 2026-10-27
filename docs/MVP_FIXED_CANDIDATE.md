@@ -1,0 +1,74 @@
+# Fixed MVP candidate: build and scoped qualification
+
+27 October 2026. **The committed B3 fix has matching clean offline builds,
+successful CI and a passing actual-build cancellation repeat on the reproduced
+executable.** This advances release qualification; it does not approve production
+deployment or inherit all earlier application passes.
+
+| Input | Identity |
+|---|---|
+| Application source | `72d2562c914f1d1e72a3ba03de685cfa5f44be85` |
+| Reproduced executable, 10,346,936 bytes | SHA-256 `11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3` |
+| Source archive, 189 regular files | SHA-256 `ac21af5180d96ef05553c8dbc5a7bc94b0cce0f3a64f860505b32a2edae3ff22` |
+| Unchanged reproducibility checker | SHA-256 `3410a529ab950a148dff151a48c90079a502061ff18555b7583e4bae4331de89` |
+| CI | [Run 1076](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1076), exact source commit above; both jobs succeed |
+
+## Evidence
+
+The [documented recipe](REPRODUCIBLE_BUILD.md) builds the committed source twice
+using separate fresh source/target directories, sequentially, offline and with
+two Cargo jobs. Both executable sizes/hashes, exact Rust/Cargo identities,
+compiler hashes and lock/toolchain hashes agree. Verify all 189 archived files
+against their Git blob identities. All 93 non-documentation files also match the
+inputs tested for [B3 closure](MVP_UAT_H2_CANCELLATION.md).
+
+Both artifacts pass `--version` and the shipped UAT template's schema check.
+The path-remapped release recipe differs from an ordinary optimized build;
+the earlier B3 executable with SHA-256 `9588237c…` retains its separate identity.
+This is same-host consistency with shared trusted toolchain/cache/native tools,
+not independent-toolchain or fully hermetic reproducibility.
+
+CI run 1076 records **202 passing Rust tests, eleven external fixtures ignored,
+and 41 passing Python tests**. The new H2 regression passes. Unsafe-code checks
+cover ten owned crate roots and reject the negative fixture; formatting, strict
+Clippy and optimized build pass. The dependency job completes `cargo audit` and
+`cargo deny check`. Logs and exact source/workflow identities are retained.
+The separately enabled local external fixtures bring B3's source-validation
+total to 213 Rust tests; those eleven did not run in CI.
+
+The reproduced executable then passes the unchanged actual Next.js RSC corpus:
+**twelve native cases and twelve relay controls**. H1/H2 frontends and TCP/Unix
+upstreams cover early prefix delivery, cancellation and recovery. Eight complete
+44,540-byte responses match their same-request upstream hashes; four cancelled
+responses preserve only the expected 1,024-byte prefix. H2 resets stream 3 with
+`CANCEL`, releases its upstream and completes stream 5 on the same TLS session.
+All frontend requests verify the fixture certificate and negotiate TLS 1.3.
+
+[Twelve redacted rows](MVP_FIXED_CANDIDATE_RSC_RESULTS.csv) belong to this
+reproduced artifact, separately from B3's ordinary-build results. The relay code,
+controls and core success assertions are unchanged. Source guards match the
+original 55 records and expanded 70-file capture; all 354 copied build files and
+three validated dependency links remain unchanged. Per transport, native
+accounting is six requests/four complete/two partial, three connects/three reuses,
+zero active/spool/waiters and one idle connection/196,608 buffer bytes before
+shutdown. Owned actors stop and a fresh check finds no staging root/worker.
+
+## Handoff and remaining gates
+
+Protected source/build reports, compiler logs and both executables are under
+ignored `private/mvp-repro-72d2562/`. Candidate-specific CI receipts, tool copies,
+application result and guards are under `private/mvp-acceptance-72d2562/`.
+Actual-build controller result SHA-256:
+`299e24f28a4026a932c4d1f396745943c5714947dd190f07e1e2507fc4ce48cd`.
+
+The earlier `c77e42a` UAT/review archives remain superseded historical artifacts
+containing B3. An updated fixed-candidate source/dependency/notice/review handoff
+and remaining candidate-specific workload/operational qualification are still
+required. Existing unclassified failures retain their recorded status.
+
+Natural app Suspense timing, external provider accounts/integrations, actual
+custom PHP workflows, deployed Nextcloud policy/clients, accepted demand and
+capacity budgets, final service/certificate arrangements, independent security
+review and authorized cutover/rollback remain open. The controlled RSC wire
+pause does not establish these. No implementation, dependency, security policy
+or production-service change occurs in this qualification milestone.

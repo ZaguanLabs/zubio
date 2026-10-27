@@ -1,10 +1,11 @@
 # Offline release reproducibility
 
-The [MVP handoff supplement](MVP_UAT_PACKAGE.md) includes the original locked
-dependency archives, their notice inventory and a verified vendor export.
-Locked offline metadata resolution succeeds from that export. It is not a
-third build or an extra reproducibility claim; the two-build record and original
-source/toolchain/recipe identities below still describe the supplied executable.
+The [historical MVP handoff supplement](MVP_UAT_PACKAGE.md) includes the original
+locked dependency archives, notices and verified vendor export. Its executable
+contains B3 and is superseded. The current fixed-candidate build record below
+has its own source/artifact identity; an updated handoff is still required.
+Locked offline metadata resolution from the older unchanged dependency export
+is not an additional build or a new reproducibility claim.
 
 The [checker](../scripts/check_reproducible.py) builds one committed revision
 twice with separate source and target directories. It compares executable
@@ -94,6 +95,28 @@ records must not be relabeled as releases or overwritten; fix the cause and use
 a new output directory.
 
 ## Recorded candidates and release gate
+
+### Fixed candidate 72d2562
+
+On 27 October 2026, two clean offline builds of
+`72d2562c914f1d1e72a3ba03de685cfa5f44be85` match: **10,346,936 bytes**, SHA-256
+`11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
+The unchanged checker hash is
+`3410a529ab950a148dff151a48c90079a502061ff18555b7583e4bae4331de89`;
+source archive SHA-256 is
+`ac21af5180d96ef05553c8dbc5a7bc94b0cce0f3a64f860505b32a2edae3ff22`.
+All 189 regular archive files match their Git blob identities. Both executables
+pass version and UAT-template schema checks. Evidence is retained under ignored
+`private/mvp-repro-72d2562/`.
+
+[The fixed-candidate report](MVP_FIXED_CANDIDATE.md) binds successful CI run 1076
+and twelve actual Next.js RSC delivery/cancellation/recovery cases to this
+source/artifact, separately from the ordinary B3 build. The shared-host/toolchain
+limits above apply. Broader qualification and release handoff remain open.
+
+### Superseded c77e42a candidate
+
+This historical executable contains the later reproduced B3 defect.
 
 On 27 October 2026, the same checker/recipe builds application revision
 `c77e42a36dcd76ea7dc6dc270da80b4b09a66321` twice from fresh source/target

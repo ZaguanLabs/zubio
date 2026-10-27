@@ -4,6 +4,8 @@
 the later reproduced H2 cancellation defect [B3](MVP_UAT_H2_CANCELLATION.md).
 Review the fix and updated final-candidate evidence before release acceptance.
 This frozen packet is not an updated review bundle or approval for the fix.
+[The fixed-candidate record](MVP_FIXED_CANDIDATE.md) supplies current source,
+reproduced-artifact, CI and scoped application identities for the next handoff.
 
 27 October 2026. **Prepared for review; no independent review or public-release
 approval has been obtained.** The MVP is feature-complete for UAT under the

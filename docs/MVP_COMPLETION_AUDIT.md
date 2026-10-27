@@ -12,6 +12,10 @@ against the original functional requirements and retained validation evidence.
 The later [B3 fix and actual-build repeat](MVP_UAT_H2_CANCELLATION.md) supersede
 that executable for release acceptance. Frozen packages/results retain their
 historical identities; they do not automatically qualify the changed candidate.
+[The fixed candidate](MVP_FIXED_CANDIDATE.md) now has matching clean offline
+builds of commit `72d2562`, successful CI run 1076 and a separate actual-build
+RSC cancellation repeat on the reproduced executable. Its broader workload,
+handoff and deployment gates remain open.
 
 | Remaining work | Decision |
 |---|---|

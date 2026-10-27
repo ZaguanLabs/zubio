@@ -4,6 +4,8 @@
 the later reproduced H2 cancellation defect [B3](MVP_UAT_H2_CANCELLATION.md).
 The fix and scoped repeat pass separately; a fixed-candidate package and release
 qualification are still required. Do not promote this archive as the fixed build.
+[Current fixed-candidate identities and evidence](MVP_FIXED_CANDIDATE.md) are
+recorded separately, including matching clean offline builds and CI run 1076.
 
 27 October 2026. Supplement 3 packages the feature-complete candidate and its
 bounded qualification evidence. It is ready for user acceptance testing;

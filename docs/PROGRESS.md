@@ -3251,3 +3251,33 @@ Mark the older immutable UAT/review packages superseded for release acceptance;
 their passes do not qualify the changed executable. Updated candidate evidence,
 packaging/reproducibility, owner application/load decisions, independent review
 and final deployment remain open. Production stays unchanged.
+
+## Fixed candidate 72d2562 — clean builds, CI and reproduced-artifact repeat
+
+Run the unchanged reviewed checker on committed source 72d2562. Two fresh
+offline source/target builds match at 10,346,936 bytes, SHA-256
+11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3.
+Both version/schema checks pass. All 189 archived regular files match Git blob
+identities; all 93 non-documentation inputs match the ordinary-build B3 test
+inputs. Preserve the same-host/shared-toolchain limits and separate recipes.
+
+Authenticated read-only CI observation follows the existing run, without
+rerunning jobs. Run 1076 succeeds for the exact fix commit: 202 Rust tests,
+eleven external fixtures ignored, 41 Python tests, ten owned unsafe-code roots/
+negative control, formatting, strict Clippy, optimized build and the dependency
+audit/deny job. Retain full logs/metadata privately. The eleven separately
+enabled local fixtures remain source-bound evidence, not claimed CI executions.
+
+Run the unchanged actual Next.js RSC corpus against the reproduced executable:
+twelve native cases/twelve relay controls pass over H1/H2 and TCP/Unix. Eight
+complete bodies match their own upstream emissions; four cancelled prefixes
+remain incomplete, release upstreams and allow recovery. H2 streams 1/3/5 share
+one TLS session. Source/build guards and fresh owned cleanup pass. No real
+credentials, production application request or service mutation.
+
+Publish [the fixed-candidate record](MVP_FIXED_CANDIDATE.md) and its separate
+RSC export. Earlier c77e42a packages remain superseded; no old application pass
+is relabeled for the new artifact. Updated handoff, wider candidate-specific
+qualification, application/load decisions, independent review and final
+deployment remain open. No implementation, test, dependency or security-policy
+change is made in this checkpoint.
