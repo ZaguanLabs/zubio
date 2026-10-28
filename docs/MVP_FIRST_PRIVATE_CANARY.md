@@ -8,7 +8,9 @@ Cloudflare/Apache route. Owner acceptance and public deployment remain open.
 The application is the [reproduced fixed candidate](MVP_FIXED_CANDIDATE.md),
 source `72d2562`, executable SHA-256
 `11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
-No runtime, importer, dependency or existing test changes are made.
+No runtime, importer, dependency or existing test changes are made. The
+[current service-account handoff](MVP_SERVICE_IDENTITY.md) supersedes the original
+test-identity status commands; use `sudo -n -u zubio` for current control access.
 
 ## Deployed arrangement
 
@@ -16,7 +18,7 @@ No runtime, importer, dependency or existing test changes are made.
 |---|---|
 | Zubio frontend | TLS on `127.0.0.1:18443`, separate test CA/leaf, normal hostname/chain verification |
 | Apache backend | Dedicated HTTP vhost on `127.0.0.1:18081`; explicit canonical public HTTPS scheme/port |
-| Service | `zubio-canary-site1`, active as the existing non-root test identity, zero restarts, disabled at boot |
+| Service | `zubio-canary-site1`, now active as the [dedicated locked account](MVP_SERVICE_IDENTITY.md), zero automatic restarts, disabled at boot |
 | Isolation | Shipped sandbox verified through systemd properties and running-process UID/GID/capabilities; private runtime/log/control paths |
 | Limits | Small private UAT profile; no production load/capacity claim |
 | TLS ownership | Local CA private key never uploaded; new test leaf only, fourteen-day validity; production keys not copied |
@@ -46,7 +48,10 @@ complete CDN rendering or application workflow acceptance.
 A later [actual-unit certificate rehearsal](MVP_PRIVATE_CANARY_TLS.md) verifies
 distinct test-leaf rotation and exact restoration in the same process. It also
 verifies expected idle HTTP/1.1 retirement; the original certificate/configuration
-are back in place and the private service remains active at generation 5.
+were back in place at generation 5 when that rehearsal finished. The later
+[dedicated-account qualification](MVP_SERVICE_IDENTITY.md) keeps the original
+leaf/config, rehearses the identity inverse and returns current generation 1
+after an observed private restart.
 This supplies a certificate/configuration inverse, not complete backend removal.
 
 Retain the failing attempts rather than replacing them with later passes:

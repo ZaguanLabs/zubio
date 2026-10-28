@@ -174,3 +174,12 @@ two offline builds, pass actual application suites and accepted load/recovery
 budgets, then rehearse [ROLLBACK.md](ROLLBACK.md). An installed unit and passing
 local tests do not complete these gates. Enablement, start, listener changes and
 progressive cutover require the concrete reviewed deployment authorization.
+
+
+The [actual private service-account qualification](MVP_SERVICE_IDENTITY.md)
+records a dedicated locked principal, selected root-owned group-readable config/
+test keys, kernel limits, identity rollback, reload rejection and certificate
+rotation/inverse. The first canary now needs `sudo -n -u zubio` for control access.
+One observed private restart includes a refused connection; use its recorded
+sampling window rather than promising zero downtime. Other profiles' identities,
+production keys/upstream access, accepted budgets and real renewal remain separate.

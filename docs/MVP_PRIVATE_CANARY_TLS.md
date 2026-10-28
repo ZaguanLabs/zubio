@@ -55,3 +55,11 @@ renewal ownership/alerting, final production identity, restart interruption or
 complete Apache-backend removal/public-listener rollback. Those remain release
 work alongside other site profiles, owner acceptance, budgets and independent
 review. The overall milestone goal remains open.
+
+
+The later [dedicated service-account qualification](MVP_SERVICE_IDENTITY.md)
+changes the first canary from the SSH test identity to locked `zubio`, with
+controlled selected group access. It separately verifies restricted-key reload
+rejection, same-process test-leaf rotation/restoration and a measured private
+restart. Current generation 1 and privileged status access supersede the historical
+values/commands here; these original certificate receipts remain unchanged.

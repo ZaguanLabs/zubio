@@ -13,7 +13,10 @@ PHP-FPM over Unix; no public switch.**
 [actual Next.js qualification](MVP_NEXTJS_PRIVATE_CANARY.md) and
 [actual PHP qualification](MVP_PHP_PRIVATE_CANARY.md) and
 [deployed Nextcloud qualification](MVP_NEXTCLOUD_PRIVATE_CANARY.md) supersede their
-preparation-only states.
+preparation-only states. The first canary now uses the
+[dedicated locked service account](MVP_SERVICE_IDENTITY.md); its control command
+requires `sudo -n -u zubio`. The other four profiles retain their existing test
+identities. No public switch follows from this account change.
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
 the redirect or supplying credentials. [Five redacted observations](MVP_CANARY_BASELINE.csv)

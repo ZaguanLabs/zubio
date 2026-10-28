@@ -3883,3 +3883,46 @@ benchmark. The earlier unclassified live failure still lacks its original
 predicate and remains open. Accepted sustained demand, owner workflows, final
 identities/renewal, independent review and authorized cutover remain category 2.
 No source MVP feature, importer, dependency or existing test changes occur.
+
+
+## Dedicated private service account, certificate boundary and restart observation
+
+28 October 2026. Replace only the first private canary's SSH test identity with
+a newly created locked system account/group zubio, no home/login shell, extra
+groups or allowed sudo policy. Preserve its original root-owned selected modes
+and grant only dedicated group read access; the unit changes User/Group only.
+Native check/doctor, actual process UID/GID/groups/capabilities, sandbox, kernel
+8192-FD/core-zero limits and cgroup 256 task limit pass. Private runtime/control remain
+0700/0600; key/config/unit/binary writes, unrelated-key reads and unrelated control
+connects are denied. No upstream socket access or group membership is granted.
+
+Rehearse dedicated→original→dedicated identity with exact unit/manifest/metadata
+inverse and normal H1/H2 root bytes. Preserve a failed metadata helper that loses
+SSH traversal after the intended restriction; recovery restores the old service,
+and the corrected helper uses privileged metadata reads. Keep the new account
+as the intended principal. No Apache/public/backend/app/permission change outside
+this unit's selected private files/account, and no source implementation changes.
+
+A root-only test key rejects reload with structured reloaded:false/generation
+unchanged while the old leaf remains healthy. Restore group-read, then rotate a
+distinct versioned test leaf and restore original config/manifest/leaf in the same
+PID, generation 1 → 2 → 3. Keep the first checker's mistaken diagnostic-word assumption;
+the corrected oracle requires the actual typed rejection. The local CA key never
+uploads; no production key is read/copied. Remove known versioned files after
+restoration. A root sudo-list query reports denial with exit 0; retain/correct that
+checker assumption without executing a privilege-escalation command.
+
+Observe one private restart: 116.049 ms command, one refusal among seven fresh H1
+probes, surrounding successful-probe span 223.931 ms at 100 ms sampling/350 ms timeout.
+No certificate/integrity failure. This is not exact continuous downtime or a
+production zero-downtime claim. Current generation 1/zero automatic restarts keeps
+the original leaf/config. All 145 Apache include hashes/master and the other four
+canaries remain unchanged/ready. Final idle reservation/counter values are zero.
+
+Verify 45 exported files/1,225,246 bytes; remove owned staging/uploaded temporary
+key, retain original installed test leaf/account. Original 703/69-file local first/
+TLS evidence remains unchanged; seal 115 protected current evidence files. Publish
+[the dedicated-account handoff](MVP_SERVICE_IDENTITY.md) and update status access.
+Production profile/backend/key/public-listener/renewal access, accepted budgets,
+owner workflows, independent review and authorized public cutover remain open.
+No feature/importer/dependency/existing test or security invariant is relaxed.
