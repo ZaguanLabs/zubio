@@ -4002,3 +4002,30 @@ master and five fixed-binary installed canaries remain intact/ready at generatio
 Actual production access/renewal/alerting, Cloudflare state, accepted budgets,
 review and public authorization remain open; no source/importer/dependency/test
 change or new feature prerequisite. M6 remains open.
+
+## Prepared first-site ingress diff and native inverse validation
+
+28 October 2026. Close the first public packet's unprepared firewall-diff step
+without applying public changes. Read the actual root-owned input-filter source
+and service ownership. Preserve its default-drop input and independent table;
+the existing unit's ExecStop deletes that table, so document that an authorized
+change uses one reviewed nft batch rather than stopping/restarting the unit.
+
+Prepare exactly two additions: a named IPv4 interval set with 15 official
+Cloudflare prefixes, and a public-interface/selected-destination/TCP-8443 allow
+rule. Removing both additions recovers original bytes exactly. The direct text
+IP-list download returns HTTP 403 and supplies no accepted data; retrieve the
+official unauthenticated public IP-list API successfully with TLS verification,
+retain raw response/ETag/time/hashes, validate canonical global IPv4 networks,
+uniqueness and non-overlap. Do not fetch credentials or change account settings.
+
+Installed nftables 1.0.9 candidate and exact inverse check pass on fidelity using
+--check --file - only. Full stateless kernel ruleset snapshots and persistent
+file hashes match before/after, and 8443 remains unbound. No rule application,
+service restart, temporary upload, listener or source change. Add the protected
+diff/provenance/receipts to [the conditional public packet](MVP_FIRST_PUBLIC_SITE.md).
+Shared Cloudflare source ranges do not authenticate the owning zone; retain
+TLS/authority policy and actual routing review. Prefix maintenance, effective
+ingress/reachability and public switch/inverse remain unqualified until the
+authorized window. Actual account state, accepted budgets, production renewal/
+watcher, independent review and owner decisions remain category 2. M6 stays open.

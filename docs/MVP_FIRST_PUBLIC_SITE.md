@@ -67,6 +67,25 @@ Ignored `private/mvp-first-public/` contains actual paths, addresses and receipt
 - Inspection/preflight receipts and a SHA-256 evidence manifest. Structural
   packet checks are not native final-path or Cloudflare API validation.
 
+The separate protected `private/mvp-public-ingress/` packet now contains the
+actual firewall baseline/candidate, two-addition diff, official public IP-list
+response/provenance and native validation receipt. Both candidate and exact
+baseline inverse pass installed nftables 1.0.9 `--check --file -` on fidelity.
+The entire stateless kernel ruleset snapshot and persistent file remain unchanged;
+8443 stays unbound. This is command validation, not an ingress/reachability test.
+[nftables check semantics](https://www.netfilter.org/projects/nftables/manpage.html).
+
+The candidate adds an interval set containing 15 IPv4 prefixes fetched from the
+official unauthenticated Cloudflare IP-list API, plus one rule matching the
+selected public interface, destination IPv4 address and TCP port 8443. Removing
+exactly those additions recovers the original file bytes. Existing IPv6, default
+drop, management/VPN/container and other-table policies remain intact. Refresh
+and review the prefix snapshot before activation; no updater is installed.
+Cloudflare source ranges are shared across customers, so this source filter
+does not authenticate the owning zone. Preserve TLS/authority checks and review
+actual account routing. [Cloudflare origin IP guidance](https://developers.cloudflare.com/fundamentals/concepts/cloudflare-ip-addresses/),
+[public IP-list API](https://api.cloudflare.com/client/v4/ips).
+
 ## Minimum work before activation
 
 1. **Review actual Cloudflare state.** Obtain a protected snapshot of proxied DNS,
@@ -79,11 +98,14 @@ Ignored `private/mvp-first-public/` contains actual paths, addresses and receipt
 2. **Approve the concrete service/ingress diff.** Retain fixed binary identity,
    existing private backend and sandbox. Review accepted native/OS budgets,
    boot enablement and journal retention. Through the existing firewall owner,
-   prepare a persistent, destination/interface-specific 8443 allowance restricted
-   to current verified Cloudflare source networks. Preserve IPv6 policy, SSH,
+   review the prepared persistent, destination/interface-specific 8443 allowance
+   restricted to current verified Cloudflare source networks. Preserve IPv6 policy, SSH,
    VPN/container and deny chains. Do not open 8443 universally, flush rules or
-   introduce a competing firewall manager. Validate candidate nft syntax and
-   prepare its exact inverse before any authorized apply.
+   introduce a competing firewall manager. Candidate and inverse native checks
+   now pass; recheck current source hashes, address/interface, source networks and
+   syntax immediately before any authorized apply. The owner unit's ExecStop
+   deletes its filter table: **do not stop/restart that unit** to apply this change.
+   Use its reviewed single `nft -f` batch and preserve original file metadata.
 3. **Qualify certificate access and renewal.** Save selected metadata/ACLs and
    resolved lineage targets for the inverse. Proposed access: execute-only named
    account ACLs on the two restricted traversal parents, root-owned selected key
@@ -142,6 +164,10 @@ disable the new unit, restore only its added ingress/config/hook and selected
 certificate permissions/ACLs from the guarded snapshot. Preserve renewal-managed
 certificate contents: do not restore stale symlink targets over a genuine renewal.
 Keep the old Apache hooks and all five private canaries intact.
+Apply the firewall inverse through the same reviewed batch path. Existing
+established-connection acceptance remains: restoring the old filter is not a
+connection-kill operation. Drain/stop the candidate as ordered above, without
+flushing conntrack or affecting other services.
 
 Record propagation, interruption, restored listener ownership, real certificate
 identity and the baseline recovery window. Exercise forward → inverse → forward
