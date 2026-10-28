@@ -3960,3 +3960,45 @@ Actual Cloudflare state/conflicts/address family, approved ingress and budgets,
 real certificate/renewal access, independent review, owner acceptance and explicit
 public authorization remain category 2. No source MVP feature, importer,
 dependency, existing test or security invariant changes. M6 remains open.
+
+## Disposable Certbot storage, permissions and deploy-hook integration
+
+28 October 2026. Run installed Certbot 3.1.0 storage and hook functions in an
+isolated lineage/config/work/log tree using two existing test leaves/keys and
+public test CA only. No ACME client/renewal command, production key content read,
+actual issuance, Apache reload or public change. Adapt the proposed public hook
+by exactly two literals (lineage/unit), verified by AST comparison. Temporary
+systemd unit retains dedicated account, existing sandbox/empty capabilities and
+private limits; bind only an allocated loopback port to the existing private
+static-site Apache backend. Never enable it at boot.
+
+Actual new_lineage/save_successor/update_all_links_to create version 1, then a
+distinct version-2 key with preserved root/dedicated-group/0640 without repair.
+Execute-only account ACLs allow traversal of restricted parents without listing;
+service key writes and unrelated key reads fail. Missing/unrelated/near-match
+lineage hooks leave generation 1. Restrict the new key to 0600: direct hook exits
+nonzero, old generation/leaf/body stay healthy; installed Certbot deploy-hook
+wrapper logs the error and returns normally. Retain this as an operational
+requirement to inspect served expiry/identity and hook errors, not just renewal
+exit status. Restore 0640, reload to generation 2/new leaf, then use Certbot links
+and the same hook to restore generation 3/original leaf in the same PID, zero
+automatic restarts. Twelve root requests across four phases pass exact bytes and
+normal trust/name checks over H1 TLS 1.2/1.3 and H2. Recorded final activity and
+buffer/spool/partial counters are zero.
+
+Preserve three failed setup attempts/sources: incomplete plugin registry, umask-
+masked intended fixture directory modes, and preflight before systemd runtime
+creation. Each stops before test-unit installation/start and cleans its fixture.
+Correct setup, retain existing assertions, and use unit ExecStartPre after managed
+runtime creation; repeat account preflight after startup. Update the public
+packet's command order to reflect this actual runtime-directory requirement.
+
+Stop/remove transient unit, runtime and owned lineage; fresh query proves unit
+not found/inactive/PID zero and no listener. Verify/remove eight staging files,
+including uploaded test keys. Production selected renewal config, four existing
+hook hashes and root-only key metadata remain unchanged. All 145 Apache includes/
+master and five fixed-binary installed canaries remain intact/ready at generation
+1, zero automatic restarts. Publish [the scoped report](MVP_CERTBOT_RENEWAL_REHEARSAL.md).
+Actual production access/renewal/alerting, Cloudflare state, accepted budgets,
+review and public authorization remain open; no source/importer/dependency/test
+change or new feature prerequisite. M6 remains open.

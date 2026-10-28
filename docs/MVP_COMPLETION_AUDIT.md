@@ -41,6 +41,10 @@ actual listener/firewall/certificate/renewal ownership and unapplied service,
 configuration, route and hook proposals. Its account-state, renewal, capacity,
 review and public activation gates remain category 2; it establishes no new
 source blocker and grants no public-change approval.
+Its [disposable Certbot integration](MVP_CERTBOT_RENEWAL_REHEARSAL.md) now passes
+actual installed successor storage/group-mode preservation, live-link replacement,
+adapted hook rejection/recovery/inverse and verified served leaves. Production
+paths/renewal and an attributable hook-failure watcher remain category 2.
 
 | Remaining work | Decision |
 |---|---|

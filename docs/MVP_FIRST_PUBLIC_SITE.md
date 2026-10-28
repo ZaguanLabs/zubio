@@ -43,6 +43,10 @@ Read-only inspection and one removed private test fixture establish:
 The symlink check proves loading/preflight only. It does not prove production-key
 access, atomic Certbot rotation, real issuance or renewal alerting. No production
 key bytes are read/copied into the packet; no certificate issuance/dry-run occurs.
+The later [Certbot storage/hook rehearsal](MVP_CERTBOT_RENEWAL_REHEARSAL.md) now
+passes actual installed storage/link replacement and an adapted hook's successful,
+failed and inverse reloads using disposable test material. Real renewal and final
+production paths remain separate.
 
 ## Protected review materials
 
@@ -57,7 +61,9 @@ Ignored `private/mvp-first-public/` contains actual paths, addresses and receipt
 - `proposed-origin-rule.json`: exact selected hostname plus HTTPS, destination
   port only, **disabled**. No ruleset replacement or Host/SNI/DNS override.
 - `proposed-renewal-hook.py`: exact selected-lineage match, reload only the new
-  unit, propagate command failure. Syntax checked; not installed or executed.
+  unit, exit nonzero on command failure. An adapted test hook is now qualified;
+  the public hook remains uninstalled/unexecuted. Certbot logs hook failure
+  without raising it to its caller; do not infer reload success from renewal status.
 - Inspection/preflight receipts and a SHA-256 evidence manifest. Structural
   packet checks are not native final-path or Cloudflare API validation.
 
@@ -87,8 +93,9 @@ Ignored `private/mvp-first-public/` contains actual paths, addresses and receipt
    permitted mode bits; file ACL inheritance is not assumed. Test actual-account
    readability and denial of writes/unrelated secrets. Preserve existing hooks
    and webroot challenge handling; install the narrowly matched new hook only
-   with the approved unit. Qualify symlink replacement/reload/inverse with test
-   material, then arrange an explicitly authorized real renewal test and an
+   with the approved unit. The disposable storage/access/reload/inverse exercise
+   now passes; qualify actual production paths, then arrange an explicitly
+   authorized real renewal test and an
    attributable expiry/hook-failure watcher. An enabled timer alone is inadequate.
    [Certbot certificate permissions and renewal hooks](https://eff-certbot.readthedocs.io/en/stable/using.html).
 4. **Finish the scoped release decision.** Obtain independent review for the
@@ -103,9 +110,11 @@ Ignored `private/mvp-first-public/` contains actual paths, addresses and receipt
 
 Recheck hashes, certificate dates/targets, unit identity, backend readiness and
 8443 ownership immediately before applying the reviewed packet. Install the
-root-owned config/unit/hook/access changes; validate native `check`/`doctor` as
-the actual account and native unit verification. Start only the new unit with
-external ingress still closed. Verify fresh hostname/chain-checked TLS 1.2/1.3,
+root-owned config/unit/hook/access changes and verify the unit definition. Start
+only the new unit with external ingress still closed: systemd creates its private
+RuntimeDirectory before running the existing `check`/`doctor` ExecStartPre commands
+as the service account, before binding. A failed preflight must prevent startup.
+Repeat manual account preflight after runtime creation. Verify fresh hostname/chain-checked TLS 1.2/1.3,
 H1/H2 and the existing first-site corpus locally; check unknown-host/SNI denial,
 redirects, protected paths, limits, idle counters and journal errors. Never use
 TLS verification bypass as an acceptance workaround.

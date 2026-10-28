@@ -189,3 +189,7 @@ separate non-root 8443 origin unit and one-host Cloudflare route, preserving the
 shared Apache listeners and private canaries. It records the actual custom
 firewall owner and existing renewal state. Its proposals are unapplied; complete
 the stated review, permission, renewal and observation gates before activation.
+The [Certbot integration rehearsal](MVP_CERTBOT_RENEWAL_REHEARSAL.md) now qualifies
+disposable successor storage, preserved key group/mode and hook-driven reload/
+inverse. Installed Certbot logs a failed hook without raising it to its caller;
+check actual served expiry/identity and hook errors separately from renewal status.
