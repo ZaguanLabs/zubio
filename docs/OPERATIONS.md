@@ -183,3 +183,9 @@ rotation/inverse. The first canary now needs `sudo -n -u zubio` for control acce
 One observed private restart includes a refused connection; use its recorded
 sampling window rather than promising zero downtime. Other profiles' identities,
 production keys/upstream access, accepted budgets and real renewal remain separate.
+
+The [conditional first public-site packet](MVP_FIRST_PUBLIC_SITE.md) prepares a
+separate non-root 8443 origin unit and one-host Cloudflare route, preserving the
+shared Apache listeners and private canaries. It records the actual custom
+firewall owner and existing renewal state. Its proposals are unapplied; complete
+the stated review, permission, renewal and observation gates before activation.

@@ -3926,3 +3926,37 @@ TLS evidence remains unchanged; seal 115 protected current evidence files. Publi
 Production profile/backend/key/public-listener/renewal access, accepted budgets,
 owner workflows, independent review and authorized public cutover remain open.
 No feature/importer/dependency/existing test or security invariant is relaxed.
+
+## Conditional first public-site deployment packet
+
+28 October 2026. Prepare an unapplied independent first-site service/config,
+disabled exact-host Cloudflare destination-port rule and lineage-specific renewal
+hook. Keep the fixed executable, dedicated account, whole-site Apache fallback,
+shared Apache 80/443 and all five private canaries. Port 8443 is free at inspection;
+the actual enabled custom input-filter service owns a default-drop policy with no
+8443 allowance. Do not infer missing filtering from inactive conventional service
+names or open a universal port as a workaround.
+
+Inspect public certificate/key metadata only: selected single-host leaf valid
+23 October 2026–21 January 2027, existing webroot lineage. Certbot 3.1.0 timer is
+active/enabled, but the latest renewal service failed; bounded journal marks this
+lineage not due, with no selected-lineage failure or successful renewal proof.
+Record four existing Apache deploy-hook hashes without replacing them. Installed
+storage source preserves renewed key group/mode; actual renewal/access/alerting
+qualification remains open. No production key bytes are read/copied, no issuance
+or dry-run, public route/listener/firewall change or Apache reload occurs.
+
+As the actual service account, native check/doctor accept symlinks to installed
+private test material. Remove the temporary root-owned links/config and confirm
+unchanged running generation/config/manifest. Preserve the earlier inspection
+attempt that lacked privilege to follow the selected production metadata path;
+correct with narrow root readlink/stat, without relaxing access. Final guards
+match all 145 Apache include hashes/master and all five fixed-binary canaries,
+ready at generation 1 with zero automatic restarts. Packet structural checks pass;
+native public-path, Cloudflare and hook execution are explicitly unqualified.
+
+Publish [the conditional packet and ordered inverse](MVP_FIRST_PUBLIC_SITE.md).
+Actual Cloudflare state/conflicts/address family, approved ingress and budgets,
+real certificate/renewal access, independent review, owner acceptance and explicit
+public authorization remain category 2. No source MVP feature, importer,
+dependency, existing test or security invariant changes. M6 remains open.

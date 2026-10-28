@@ -36,6 +36,12 @@ assertions and limits. None supplies production capacity or review approval. A
 and observed public API member association; the earlier unclassified failure
 remains open.
 
+The [conditional first public-site packet](MVP_FIRST_PUBLIC_SITE.md) now records
+actual listener/firewall/certificate/renewal ownership and unapplied service,
+configuration, route and hook proposals. Its account-state, renewal, capacity,
+review and public activation gates remain category 2; it establishes no new
+source blocker and grants no public-change approval.
+
 | Remaining work | Decision |
 |---|---|
 | **1. MVP blockers** | **None currently unresolved in the fixed source.** Logging controls, site upload caps, aborted-upload integrity and the later reproduced H2 cancellation defect B3 are closed. The old `c77e42a` executable contains B3 and is superseded for release acceptance. |

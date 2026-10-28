@@ -573,6 +573,8 @@ reclassify broader conversion research as missing MVP functionality:
 candidate against reviewed staging workloads. The foundation and implementation
 tasks above are historical milestone criteria, not a new work queue. Use the
 [completion audit](MVP_COMPLETION_AUDIT.md) for current remaining-work categories.
+The [first public-site packet](MVP_FIRST_PUBLIC_SITE.md) supplies a conditional
+single-site deployment/inverse proposal; no public switch is applied or approved.
 
 ## 9. Reference implementation findings and consequences
 
