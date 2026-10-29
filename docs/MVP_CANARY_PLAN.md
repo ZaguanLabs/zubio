@@ -24,7 +24,10 @@ Retain earlier application results with their original environment identities.
 The subsequent [balanced private update](MVP_NEXTJS_BALANCED_PRIVATE_CANARY.md)
 now retains that source profile and passes scoped current serving-build/content,
 H1/H2, private worker-distribution and exact inverse checks. Wider current
-browser/workflow acceptance remains open.
+browser/workflow acceptance remains open. A later
+[current Next.js browser repeat](MVP_NEXTJS_CURRENT_BROWSER.md) closes its four
+public navigation flows and observed asset checks; authenticated and wider
+integration acceptance remain open.
 Each target's HTTPS root passes normal certificate verification and negotiates
 H2. Four return 200; Nextcloud returns 302, which is recorded without following
 the redirect or supplying credentials. [Five redacted observations](MVP_CANARY_BASELINE.csv)

@@ -4089,3 +4089,36 @@ instructions. Publish [the scoped current-profile record](MVP_NEXTJS_BALANCED_PR
 Current browser/wider workflows, authenticated writes/failover/replay, accepted
 load budgets, independent review and public rollout remain unqualified. No new
 MVP feature, native balancing, importer or existing-test change is introduced.
+
+## Current balanced Next.js browser repeat and source-matched assets
+
+29 October 2026. Preserve completed canary evidence across a requested pause/resume;
+fresh owned-actor checks show its three Chrome profiles/process groups and tunnel
+already gone. Managed browser setup/discovery reports no available instances;
+use owned disposable Chrome fixtures. Profile-only test-CA trust passes reject →
+trusted load → reject. Actual four clicks reach current public page titles/headings
+over verified TLS 1.3/H2 with fresh tree-prefetch responses and no full-document
+navigation responses. These 200–204-byte payloads do not clear full-RSC exclusions.
+
+Five original-origin GETs bind current route expectations. Candidate browser
+observes 238 completed script/style/font responses, 65 unique paths/1,859,038 decoded
+bytes, all exact retained-release matches. Source/member/build/master/manifest
+guards pass before/after. Traffic fences/geolocation denial/cache/SW bypass remain;
+no authenticated or mutating-method request is allowed. Screenshot is inspected.
+
+Normal-public-trust direct-origin control completes four matching UI flows but
+fails its aggregate check on three unavailable script-body captures. Preserve
+that failed result and generic diagnostics. Add bounded capture completion before
+navigation/stopping and detailed protocol errors, retaining every assertion.
+One corrected control passes: 240 completed assets, 70 unique source matches,
+including all 65 common candidate paths. Both paths show the same untranslated
+artist/venue headings under the fences. Do not fix application content in Zubio
+or retrospectively claim the initial capture cause is established.
+
+Final guards retain all 147 inputs, Apache/member/release identity, private
+readiness/generation 1 and partial counter zero. Fresh cleanup confirms five owned
+Chrome processes/groups/profile homes and the tunnel gone, local port closed.
+No source, dependency, unit/configuration, daemon reload or public change occurs.
+Publish [the scoped current browser record](MVP_NEXTJS_CURRENT_BROWSER.md).
+Owner application acceptance, broader/authenticated integrations, accepted budgets,
+independent review and public rollout remain category 2; source MVP scope is fixed.

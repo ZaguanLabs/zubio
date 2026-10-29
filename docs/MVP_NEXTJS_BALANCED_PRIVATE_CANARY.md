@@ -84,7 +84,9 @@ staging directory. No key material is uploaded or copied into this evidence.
 
 Current private operation/inverse instructions and sealed receipts are under
 `private/mvp-nextjs-current-profile/`. The earlier browser/application results
-retain their old build scope; current browser/authenticated workflows, wider
+retain their old build scope. A later [current browser repeat](MVP_NEXTJS_CURRENT_BROWSER.md)
+passes trust controls, four public navigations and observed static-asset/source
+checks. Authenticated workflows, wider
 assets/routes, earlier encoded-separator/RSC exclusions, accepted load budgets,
 independent review and public release gates remain open. This is category 2
 qualification through existing Apache fallback; it adds no native balancer or

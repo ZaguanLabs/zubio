@@ -55,6 +55,10 @@ The later [balanced private backend update](MVP_NEXTJS_BALANCED_PRIVATE_CANARY.m
 retains that four-member source policy through Apache and passes current sampled
 content association, H1/H2 checks, observed worker distribution and exact inverse.
 Current broader browser/workflows and accepted load/release gates remain category 2.
+The [current browser repeat](MVP_NEXTJS_CURRENT_BROWSER.md) now passes three trust
+controls, four public navigations and observed asset/source checks on that profile,
+with a corrected direct-origin comparison and the first failed capture preserved.
+Authenticated/integration acceptance and load/release decisions remain open.
 
 | Remaining work | Decision |
 |---|---|

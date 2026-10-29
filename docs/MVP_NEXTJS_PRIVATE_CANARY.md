@@ -13,6 +13,9 @@ The later [balanced private update](MVP_NEXTJS_BALANCED_PRIVATE_CANARY.md) now
 supersedes that single-member deployment: current four-member sampled content,
 H1/H2 checks, observed private worker distribution and exact inverse pass.
 Earlier browser/workflow results retain their original build scope.
+A later [current browser repeat](MVP_NEXTJS_CURRENT_BROWSER.md) now passes the
+four public navigation flows and observed assets on the balanced private profile,
+with retained trust controls and separate direct-origin evidence.
 
 Use the reproduced fixed source `72d2562`, executable SHA-256
 `11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
