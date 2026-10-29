@@ -59,6 +59,10 @@ The [current browser repeat](MVP_NEXTJS_CURRENT_BROWSER.md) now passes three tru
 controls, four public navigations and observed asset/source checks on that profile,
 with a corrected direct-origin comparison and the first failed capture preserved.
 Authenticated/integration acceptance and load/release decisions remain open.
+The [29 October advisory/CI refresh](MVP_ADVISORY_REFRESH.md) adds a fresh pinned
+zero-finding advisory scan and verified current CI 1115 logs for unchanged runtime
+inputs. It adds no source blocker or approval and does not resolve earlier failed
+fixture attribution. Workload, independent-review and public release gates remain.
 
 | Remaining work | Decision |
 |---|---|

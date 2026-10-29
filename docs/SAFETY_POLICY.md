@@ -100,3 +100,10 @@ the dependency, or record precise non-applicability for review; never add an
 unexplained advisory ignore. Project owner/deployer is initially responsible for
 monitoring CI/advisories, patching and rerunning checks; actual deployment and
 response windows must be recorded before cutover.
+
+The [29 October refresh](MVP_ADVISORY_REFRESH.md) records a new pinned RustSec scan
+with zero known vulnerabilities/warnings and verifies actual CI 1115: 202 default
+Rust/41 Python tests, ten roots/negative control and all dependency-policy checks.
+The eleven external fixtures retain separate enabled evidence. This does not
+resolve earlier failed CI attribution or supply independent review/deployment
+approval; the owned-unsafe ban and all existing policy checks remain unchanged.

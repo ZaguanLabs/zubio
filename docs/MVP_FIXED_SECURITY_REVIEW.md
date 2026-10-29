@@ -80,3 +80,9 @@ Actual provider accounts/integrations, custom PHP workflows, deployed Nextcloud
 trust/clients, accepted workload budgets, final service/certificate/renewal
 arrangements and authorized cutover/rollback remain separate gates. The updated
 handoff does not authorize public deployment or weaken these requirements.
+
+The [29 October advisory refresh](MVP_ADVISORY_REFRESH.md) supplements this handoff
+with a clean pinned RustSec database scan and actual current CI job logs. Its
+zero known vulnerabilities and passing policy checks cover the unchanged fixed
+graph; the source-equivalent CI head has only later documentation differences.
+Keep its artifact/tool/database scopes separate from independent review approval.

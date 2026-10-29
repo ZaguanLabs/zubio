@@ -4122,3 +4122,31 @@ No source, dependency, unit/configuration, daemon reload or public change occurs
 Publish [the scoped current browser record](MVP_NEXTJS_CURRENT_BROWSER.md).
 Owner application acceptance, broader/authenticated integrations, accepted budgets,
 independent review and public rollout remain category 2; source MVP scope is fixed.
+
+## Fresh pinned advisory snapshot and current actual CI verification
+
+29 October 2026. Clone official RustSec data into an owned isolated path rather
+than refreshing earlier evidence/global database state. Pin clean commit
+40f5be6fb12ed93fc591bf4ab23b7d793b3f2239 (28 October). Existing cargo-audit 0.22.2
+scans the unchanged 170-package lockfile (169 registry dependencies), 1,381
+advisories, zero known vulnerabilities/warnings, exit 0, with no ignore/filter/
+severity or stale bypass. Its JSON Git metadata is empty; retain separate actual
+Git identity before/after. Project manifest/lock/policy/toolchain hashes match.
+
+Cargo-deny is absent locally; verify its result from actual CI. Existing
+authenticated tea read-only API calls verify
+actual CI 1115/head 63e6e85: both jobs/all 18 steps successful. Inspect raw/ANSI-
+normalized logs: 202 default Rust tests, eleven preexisting external ignores,
+41 Python tests, ten owned roots/compiler unsafe negative control, format/Clippy/
+release; dependency job installs pinned audit 0.22.2/deny 0.20.2 and reports all
+four policy categories OK. Six already-reviewed duplicate families remain warnings.
+Repository policy stays unchanged with no advisory ignores. CI database commit is
+not captured; equal advisory counts do not identify it. Verify head differences
+from fixed source are documentation/README only. Earlier CI 1078 failure remains
+failed/unexplained; no fixture fix or new reproduced artifact is claimed.
+
+Publish [the refresh and its limits](MVP_ADVISORY_REFRESH.md), retain protected
+logs/database/input/tool identities, and correct the review's current-package link
+to the fixed handoff. No source/test/dependency/service/workflow/policy change or
+new feature. Independent review, accepted budgets, actual deployed monitoring/
+renewal and authorized public rollout remain category 2. M6 is still open.
