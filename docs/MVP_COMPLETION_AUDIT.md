@@ -51,6 +51,10 @@ Apache executable/include set and a new four-member production Next.js profile.
 The existing private Next.js backend remains single-member and is unqualified
 for that changed complete profile. A twelve-request static repeat passes; this
 adds no source feature blocker or requirement for native balancing/conversion.
+The later [balanced private backend update](MVP_NEXTJS_BALANCED_PRIVATE_CANARY.md)
+retains that four-member source policy through Apache and passes current sampled
+content association, H1/H2 checks, observed worker distribution and exact inverse.
+Current broader browser/workflows and accepted load/release gates remain category 2.
 
 | Remaining work | Decision |
 |---|---|

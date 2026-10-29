@@ -4052,3 +4052,40 @@ earlier corpus or other-app acceptance. Publish [the current observation and
 limits](MVP_HOST_REVALIDATION.md). Source remains feature-complete; owner inputs,
 review, public authorization and current-profile acceptance remain category 2.
 No implementation or existing test changes.
+
+## Current four-member Next.js private fallback and exact inverse
+
+29 October 2026. Requalify the changed selected Next.js source through the existing
+Apache fallback. First member guard stops before HTTP because a captured process
+was replaced; retain the failure. Fresh inspection/baseline in one session holds
+all process/release guards: four root contracts match, eight retained-release
+assets match on every member, two verified direct-origin root controls match
+(38 requests). Do not mistake the unchanged working-tree build marker for the
+actual serving release. Requests are unauthenticated GETs; application process
+guards remain stable throughout the successful baseline.
+
+Prepare an independently named private Apache balancer retaining the four source
+members, weights, by-request and failure-status policy. Preserve loopback/public-
+origin/forwarding policy, add selected worker identity only to the private bounded-
+metadata log, and update only the owned fragment's installed-manifest line.
+Complete native baseline/candidate/inverse syntax checks through an isolated
+preview of the current configuration; remove that preview. Guard all 147 inputs,
+Apache binary/master and current application epoch.
+
+Use the already approved private reload for forward→exact inverse→forward.
+Both balanced phases pass 24 H1/H2 root/asset requests, exact sampled bytes/type,
+and private worker logs showing six successes per member. Original single-member
+files/manifest and H1/H2 roots pass in the inverse. Three original-origin controls
+also pass. Apache master and application epoch remain unchanged; Zubio generation
+stays 1, with no Zubio implementation/configuration/unit/certificate change. Preserve the finishing
+helper's incorrect single-hostname assumption; correct client name selection
+without changing aliases, assertions or the native configuration.
+
+Fresh include membership/hashes match all 147 expected inputs with only the owned
+fragment changed. Manifest passes; all five canaries retain fixed binaries,
+readiness/generation 1/zero automatic restarts and expected verified root statuses.
+Verify/remove owned backup staging; retain current protected operator/inverse
+instructions. Publish [the scoped current-profile record](MVP_NEXTJS_BALANCED_PRIVATE_CANARY.md).
+Current browser/wider workflows, authenticated writes/failover/replay, accepted
+load budgets, independent review and public rollout remain unqualified. No new
+MVP feature, native balancing, importer or existing-test change is introduced.

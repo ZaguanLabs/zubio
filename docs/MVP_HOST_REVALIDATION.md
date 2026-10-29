@@ -3,6 +3,9 @@
 29 October 2026. **The target environment changed while qualification was
 waiting on owner inputs.** Preserve earlier receipts with their original runtime,
 source and process identities. No new source MVP defect is established.
+The later [private balancing update](MVP_NEXTJS_BALANCED_PRIVATE_CANARY.md)
+supersedes the single-member state below with scoped current-build checks and
+an exact private inverse; the observations below remain the initial drift record.
 
 All five private units report ready at generation 1, active/running, disabled at
 boot and zero automatic restarts. Each retains the fixed Zubio executable SHA-256
