@@ -46,6 +46,12 @@ actual installed successor storage/group-mode preservation, live-link replacemen
 adapted hook rejection/recovery/inverse and verified served leaves. Production
 paths/renewal and an attributable hook-failure watcher remain category 2.
 
+The [29 October host revalidation](MVP_HOST_REVALIDATION.md) finds a changed
+Apache executable/include set and a new four-member production Next.js profile.
+The existing private Next.js backend remains single-member and is unqualified
+for that changed complete profile. A twelve-request static repeat passes; this
+adds no source feature blocker or requirement for native balancing/conversion.
+
 | Remaining work | Decision |
 |---|---|
 | **1. MVP blockers** | **None currently unresolved in the fixed source.** Logging controls, site upload caps, aborted-upload integrity and the later reproduced H2 cancellation defect B3 are closed. The old `c77e42a` executable contains B3 and is superseded for release acceptance. |

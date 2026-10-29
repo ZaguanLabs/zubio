@@ -5,6 +5,11 @@ fidelity through Zubio → Apache → its actual Next.js backend.** The blog and
 Astro canaries remain active. Public traffic continues through Cloudflare/Apache;
 owner acceptance and public rollout remain open.
 
+**29 October update:** [host revalidation](MVP_HOST_REVALIDATION.md) finds that
+production now uses four Apache-balanced members while this private endpoint
+still selects the original member. Its readiness is not qualification of that
+changed complete profile; preserve the earlier serving-build and source scope.
+
 Use the reproduced fixed source `72d2562`, executable SHA-256
 `11d8558d269cde61ab85eb74362c9d740a4c3ca0b61f7ed1dbcbb8261340f9d3`.
 No runtime, importer, dependency or existing test changes occur.

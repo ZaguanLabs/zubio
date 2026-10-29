@@ -4,6 +4,9 @@
 The fixed MVP remains feature-complete for UAT. This is category 2 deployment
 qualification, not another feature or importer milestone. All five private
 canaries remain available; see the [completion audit](MVP_COMPLETION_AUDIT.md).
+The [29 October revalidation](MVP_HOST_REVALIDATION.md) records a changed Apache
+executable and include inventory, plus a passing bounded static repeat. Earlier
+master/binary/configuration guards must not be reused as current identities.
 
 ## Proposed result
 

@@ -4029,3 +4029,26 @@ TLS/authority policy and actual routing review. Prefix maintenance, effective
 ingress/reachability and public switch/inverse remain unqualified until the
 authorized window. Actual account state, accepted budgets, production renewal/
 watcher, independent review and owner decisions remain category 2. M6 stays open.
+
+## Resumed target-host revalidation and changed Next.js profile
+
+29 October 2026. Inspect current state before reusing earlier guards. Five private
+units report ready/generation 1, active/running, disabled at boot, zero automatic
+restarts and fixed Zubio hashes. Apache master/executable change; running/disk
+hashes agree and current package reports httpd-core-2.4.62-13.el9_8.9.x86_64.
+Package verification exits 1 with three configuration differences, not a clean
+verification claim. Native syntax/include inspection sees 147 files: 143 prior
+hashes match, two existing files change and two staging vhosts are added.
+Persistent ingress source is unchanged; 8443 stays unbound. No reload/change.
+
+The selected production Next.js vhost declares four live loopback endpoints; its private backend
+still selects one. Mark that complete current profile unqualified, preserving
+earlier acceptance scope. No native balancing/conversion feature is required;
+retain policy through Apache fallback. Twelve read-only static requests pass
+fresh origin/private comparisons, normal TLS 1.2/1.3/H1/H2, exact root bytes,
+HEAD, ranges and protected-path checks. Preserve the local wildcard-address
+preparation failure before remote requests. This is a smoke repeat, not the full
+earlier corpus or other-app acceptance. Publish [the current observation and
+limits](MVP_HOST_REVALIDATION.md). Source remains feature-complete; owner inputs,
+review, public authorization and current-profile acceptance remain category 2.
+No implementation or existing test changes.
