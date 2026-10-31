@@ -4192,3 +4192,28 @@ workflows. Ask how to complete PHP/Nextcloud authenticated checks: owner browser
 execution or dedicated credentials/data supplied through a protected path.
 Neither authentication nor mutation is attempted without that input. Readiness
 is not owner acceptance. Public deployment remains pending separately.
+
+
+## B4 — preserve split HTTP/2 request cookies across HTTP/1 proxying
+
+31 October 2026. Owner testing reports a login loop through the private fallback;
+login succeeds in the same isolated Brave profile when its local tunnel targets
+direct Apache. Restore the private route; do not dismiss the failure as Brave's
+host-resolver warning or label authenticated acceptance passed.
+
+A synthetic extension of the existing TLS H2 proxy integration case sends
+separate session/passphrase Cookie fields. Before the fix it fails: the HTTP/1
+backend receives two fields instead of one. RFC 9113 section 8.2.3 requires `; `
+concatenation before entering an HTTP/1/application context. Combine request
+cookie bytes in order after hop/identity filtering, without interpreting values,
+removing duplicates, changing response Set-Cookie handling or logging secrets.
+The strengthened test passes over both TCP and Unix upstreams, including unchanged
+upload, Origin, forwarding, response-cookie and response-policy assertions.
+
+Default validation passes: 202 Rust tests, eleven existing external fixtures
+remain ignored, 41 Python tests, formatting, strict Clippy and ten owned roots /
+compiler unsafe negative control. Release build passes. Preserve the earlier
+failed regression. No dependencies, unsafe policy, ignored tests or existing
+assertions are weakened. The private build is not a new two-build reproducibility
+qualification. Live Nextcloud confirmation and candidate-specific release
+handoff remain open; the previous 72d2562 package contains B4.

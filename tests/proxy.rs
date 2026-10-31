@@ -1627,6 +1627,9 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
         let request = http::Request::builder()
             .method("POST")
             .uri("https://public.test/echo")
+            .header("cookie", "session=synthetic-session")
+            .header("cookie", "passphrase=synthetic-passphrase; preference=one")
+            .header("origin", "https://public.test")
             .body(())?;
         let (response, mut upload) = client.send_request(request, false)?;
         upload.send_data(Bytes::from_static(b"HTTP2 upload"), true)?;
@@ -1646,6 +1649,12 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
         let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].headers["x-forwarded-proto"], "https");
+        assert_eq!(records[0].headers.get_all("cookie").iter().count(), 1);
+        assert_eq!(
+            records[0].headers["cookie"],
+            "session=synthetic-session; passphrase=synthetic-passphrase; preference=one"
+        );
+        assert_eq!(records[0].headers["origin"], "https://public.test");
         assert_eq!(records[0].body, b"HTTP2 upload".as_slice());
         task.abort();
     }

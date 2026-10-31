@@ -17,7 +17,7 @@ security invariants, existing tests and public deployment safeguards remain.
 
 | Remaining work | Decision |
 |---|---|
-| **1. MVP blockers** | **None currently unresolved in the fixed source.** Logging controls, site upload caps, aborted-upload integrity and the later reproduced H2 cancellation defect B3 are closed. The old `c77e42a` executable contains B3 and is superseded for release acceptance. |
+| **1. MVP blockers** | **B4 acceptance failure is under verification.** Owner login fails through the private fallback but succeeds through direct Apache in the same Brave profile. A synthetic test reproduces split HTTP/2 cookies forwarded incorrectly into HTTP/1. Current source fixes it and passes default validation; live confirmation is pending. The earlier `72d2562` executable/package contains B4. B1/B2, aborted-upload integrity and B3 remain closed. |
 | **2. Acceptance and release qualification** | First finish actual owner workflows using the existing private profiles. Then qualify controlled deployment, TLS/permissions, security review, monitoring and rollback. Performance/capacity measurement and tuning come last before widening traffic. Candidate application checks, reproducibility and CI have the bounded evidence below. These are not missing server features. |
 | **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
 

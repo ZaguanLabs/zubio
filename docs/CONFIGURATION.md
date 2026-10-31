@@ -532,6 +532,9 @@ headers. Request forwarding/identity fields are stripped, then Forwarded and
 X-Forwarded-For/Proto/Host are constructed from the observed peer, actual TLS
 state and configured public origin. Upstream Host is fixed. Backend Authorization/
 Cookie and repeated Set-Cookie fields otherwise retain their end-to-end semantics.
+Split request Cookie fields join in order with `; ` before HTTP/1 forwarding, as
+required by [RFC 9113 §8.2.3](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.3).
+Response Set-Cookie fields remain separate.
 Incoming metadata never determines peer admission or source guards. Unknown
 backend-specific identity requirements still need inventory/profile review.
 

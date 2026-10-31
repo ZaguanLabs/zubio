@@ -31,6 +31,16 @@ qualification is still required. The separately
 [reproduced fixed candidate](MVP_FIXED_CANDIDATE.md) now has two matching clean
 builds, successful CI and its own scoped RSC repeat; wider gates remain open.
 
+**31 October B4 update:** owner login fails through the private fallback but
+succeeds through direct Apache in the same Brave profile. A synthetic regression
+reproduces incorrectly forwarded split HTTP/2 cookie fields. The current source
+fix passes default validation; its private test executable is SHA-256
+`13b4a46e7b9341cecc62e116e4e1e76fa11d37f37e9b055a1b941ff751874b31`.
+Live confirmation is pending. The earlier `72d2562` executable/package contains
+B4; the preparation instructions below retain that historical identity and do
+not qualify it for new authenticated acceptance. The new private build is not
+yet the separately reproduced/package-qualified public release artifact.
+
 ## Essential functional acceptance
 
 31 October 2026: finish ordinary user workflows before performance work. Use the

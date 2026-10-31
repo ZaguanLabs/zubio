@@ -90,6 +90,20 @@ pub(in crate::server) fn request(
     for name in discard {
         headers.remove(name);
     }
+    // RFC 9113 section 8.2.3 requires split cookies to be joined before
+    // forwarding into HTTP/1. Preserve their bytes and order, including repeats.
+    if headers.get_all(header::COOKIE).iter().count() > 1 {
+        let mut cookie = Vec::new();
+        for (index, value) in headers.get_all(header::COOKIE).iter().enumerate() {
+            if index > 0 {
+                cookie.extend_from_slice(b"; ");
+            }
+            cookie.extend_from_slice(value.as_bytes());
+        }
+        let mut value = HeaderValue::from_bytes(&cookie).map_err(|_| StatusCode::BAD_REQUEST)?;
+        value.set_sensitive(true);
+        headers.insert(header::COOKIE, value);
+    }
     headers.remove(header::EXPECT);
     headers.remove(header::HOST);
     let value =
