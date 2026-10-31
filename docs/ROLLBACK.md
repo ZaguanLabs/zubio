@@ -1,7 +1,9 @@
 # Progressive cutover and rollback
 
-Status: runbook prepared; production values and rehearsals remain pending.
-No cutover, Apache reconfiguration or service change has been performed.
+Status: public cutover remains pending. Private service, Apache backend and
+rollback rehearsals are recorded in [the canary plan](MVP_CANARY_PLAN.md).
+Functional acceptance comes first, controlled test deployment with rollback next,
+performance/capacity qualification last before widening traffic.
 
 ## Required record before cutover
 
@@ -17,9 +19,11 @@ Keep a protected release/cutover record for each actual site. It must contain:
 - CoreX's actual TCP/Unix paths, persistence/reuse decision, owner/groups and
   restart procedure. Keep socket lifecycle with CoreX; transport changes must be
   explicit and qualified, never an automatic TCP fallback.
-- Exact native admission/spool/time budgets, unit/cgroup/FD limits, accepted
-  load/error/latency/RSS/FD/spool thresholds and an observation window from
-  [BASELINE.md](BASELINE.md). Record who watches and who can restore service.
+- Exact native admission/body/spool/time limits, unit/cgroup/FD limits,
+  functional failure/health rollback triggers and an observation window. Record
+  who watches and who can restore service. For broad production rollout, add
+  measured capacity/latency targets from [BASELINE.md](BASELINE.md); choosing those
+  targets does not block functional UAT or a limited controlled test deployment.
 - An approved read-only manifest and dedicated TLS/streaming/WebSocket clients;
   disposable custom-PHP/Nextcloud/DAV mutation fixtures and expected outcomes.
   Do not replay writes against production to validate a candidate.
@@ -27,8 +31,9 @@ Keep a protected release/cutover record for each actual site. It must contain:
   command order, dependencies, privileges and measured interruption. Validate
   both configurations with their own daemon before the window.
 
-Unknown values block cutover. A generic command that stops Apache cannot stand
-in for the per-site switch: the inventoried Apache process serves other sites.
+Unknown required values for the proposed stage block its cutover. A generic
+command that stops Apache cannot stand in for the per-site switch: the inventoried
+Apache process serves other sites.
 
 ## Isolated rehearsal
 

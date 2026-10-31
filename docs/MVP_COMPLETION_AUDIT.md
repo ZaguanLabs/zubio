@@ -7,6 +7,61 @@ acceptance remain open. Older `c77e42a` artifacts contain B3.**
 
 ## Current decision
 
+**31 October priority correction:** the implementation is feature-complete, with
+no unresolved source MVP blocker. Functional owner acceptance comes next,
+controlled test deployment and rollback follow, and performance/capacity work
+comes last before widening traffic. Previous requests for load/latency targets
+are withdrawn as prerequisites for functional UAT and a controlled test deployment;
+no owner acceptance of those proposed numbers is implied. Finite resource limits,
+security invariants, existing tests and public deployment safeguards remain.
+
+| Remaining work | Decision |
+|---|---|
+| **1. MVP blockers** | **None currently unresolved in the fixed source.** Logging controls, site upload caps, aborted-upload integrity and the later reproduced H2 cancellation defect B3 are closed. The old `c77e42a` executable contains B3 and is superseded for release acceptance. |
+| **2. Acceptance and release qualification** | First finish actual owner workflows using the existing private profiles. Then qualify controlled deployment, TLS/permissions, security review, monitoring and rollback. Performance/capacity measurement and tuning come last before widening traffic. Candidate application checks, reproducibility and CI have the bounded evidence below. These are not missing server features. |
+| **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
+
+The minimum UAT handoff already exists: a validated executable, the
+[workload template](../config/zubio-uat.example.toml), and the
+[acceptance checklist](MVP_UAT.md). Replace placeholder deployment values with
+reviewed staging values and run full preflight before workload testing. No
+importer expansion is needed. A documented unsupported rule remains blocking;
+use reviewed native policy or explicit whole-site Apache fallback rather than
+claiming that rule was converted.
+
+The original documentation-only recheck verified all 136 files in the pinned
+UAT source archive against that checkout, the candidate executable hash and the
+retained passing validation record. It did not rerun or establish completion of
+actual application acceptance. B3's later source change and validation are
+recorded separately below. The ordinary UAT executable and the separately
+reproduced executable have different build recipes and identities; prior test
+results retain their recorded artifact identity.
+
+## Acceptance and deployment follow-up
+
+**The feature-complete UAT handoff is delivered. No additional feature or
+importer compatibility implementation is currently justified.** Use the
+[fixed package](MVP_FIXED_CANDIDATE_PACKAGE.md) and
+[explicit executable instructions](MVP_UAT.md#candidate-and-preparation).
+The minimum work to finish functional acceptance is the
+[essential workflow checklist](MVP_UAT.md#essential-functional-acceptance).
+No new implementation or performance study is required for that handoff.
+The full M6 deployment milestone remains open; the follow-up below spans separate
+stages and is not a list of prerequisites for starting UAT:
+
+| Gate | Minimum next action and required proof |
+|---|---|
+| Actual sites and workflows | The owner has selected five real static HTML/Astro/Next.js/Nextcloud/PHP targets. The [first static canary](MVP_FIRST_PRIVATE_CANARY.md), [actual Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) and [actual Next.js canary](MVP_NEXTJS_PRIVATE_CANARY.md) are active privately through Apache, with passing bounded origin/browser checks. Astro's unrepresented native policy stays with Apache; do not add compatibility rules to make it a source-MVP prerequisite. Next.js encoded-separator compatibility and the supplemental full-component replay remain explicitly unqualified. The [native PHP canary](MVP_PHP_PRIVATE_CANARY.md) also passes anonymous login/session/assets/browser and private stop/start checks over the existing FPM Unix socket without changing its ACL or restarting FPM. The [deployed Nextcloud canary](MVP_NEXTCLOUD_PRIVATE_CANARY.md) passes anonymous/login/assets/DAV-denial checks and private backend removal/restoration; its app inventory and storage metadata are observed. All five selected private profiles are available. Owner acceptance, public trust/policy and representative authenticated/sync workflows/account fixtures remain open. The [fixed live CoreX cohort](MVP_FIXED_COREX_LIVE.md) now corroborates observed public member routing and passes selected-member native TCP and separate third-instance Unix inference. Keep those instance scopes separate. Validate remaining representative workflows/storage/clients. Complete automatic fidelity conversion remains unnecessary. |
+| Recorded findings and validation reliability | Preserve and disposition the initial unclassified live Unix/H2 assertion, upstream/application observations and policy drift. CI run 1078 also records `EADDRINUSE` while a test fixture reserves its stopped TCP endpoint, before refusal/restart assertions; the port owner was not captured. A later CI run 1086 passes, but no fixture fix or original-failure explanation is claimed. Obtain focused diagnostics without removing assertions or relabeling failures. |
+| Final service and certificate access | The first actual private unit now passes a [test-leaf rotation and exact certificate/configuration inverse](MVP_PRIVATE_CANARY_TLS.md), including expected idle-connection retirement and same-process operation. The [Nextcloud private backend inverse](MVP_NEXTCLOUD_PRIVATE_CANARY.md) now also removes/restores both new listeners with guarded Apache reloads. The [dedicated-account qualification](MVP_SERVICE_IDENTITY.md) now passes for the first private fallback unit: locked principal, selected key/config access, kernel limits, identity inverse, same-process test-leaf rotation/rejection/restoration and sampled restart interruption. Production use across the selected profiles, upstream/real-key permissions, public/privileged listeners, accepted resource allocation and real renewal ownership/alerting remain open. Qualify those settings and the intended binary/listener/complete backend inverse; private test identity and controlled restoration do not prove public deployment readiness. |
+| Independent review and authorized rollout | Assign independent review and deployed dependency monitoring; obtain an attributable decision for the pinned source/artifact and concrete profiles. Then authorize the prepared public changes, switch one site at a time, exercise the inverse and complete representative observation windows. The implementation plan keeps public release pending when review is unavailable. |
+| Later performance/capacity qualification | After functional acceptance and controlled test deployment, establish representative rates/concurrency, upload/stream sizes and measured latency/resource targets before widening traffic. Reuse existing comparisons; repeat only for changed inputs or a specific concern. Finite security/resource caps and recovery/rollback requirements remain part of deployment preparation. No benchmark-target answer is required for functional UAT. |
+
+## Retained qualification evidence
+
+The following records retain their dates, scopes and unresolved findings. Their
+references to pending performance decisions do not override the current order.
+
 The initial audit rechecked candidate `c77e42a36dcd76ea7dc6dc270da80b4b09a66321`
 against the original functional requirements and retained validation evidence.
 The later [B3 fix and actual-build repeat](MVP_UAT_H2_CANCELLATION.md) supersede
@@ -63,45 +118,6 @@ The [29 October advisory/CI refresh](MVP_ADVISORY_REFRESH.md) adds a fresh pinne
 zero-finding advisory scan and verified current CI 1115 logs for unchanged runtime
 inputs. It adds no source blocker or approval and does not resolve earlier failed
 fixture attribution. Workload, independent-review and public release gates remain.
-
-| Remaining work | Decision |
-|---|---|
-| **1. MVP blockers** | **None currently unresolved in the fixed source.** Logging controls, site upload caps, aborted-upload integrity and the later reproduced H2 cancellation defect B3 are closed. The old `c77e42a` executable contains B3 and is superseded for release acceptance. |
-| **2. Acceptance and release qualification** | Still required: reviewed application configurations and actual workflows, agreed load/resource budgets and measurements, security review, service/certificate validation and rollback/cutover rehearsal. Candidate application checks, same-host reproducibility and actual CI now have the bounded evidence recorded below. These are not missing server features. |
-| **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
-
-The minimum UAT handoff already exists: a validated executable, the
-[workload template](../config/zubio-uat.example.toml), and the
-[acceptance checklist](MVP_UAT.md). Replace placeholder deployment values with
-reviewed staging values and run full preflight before workload testing. No
-importer expansion is needed. A documented unsupported rule remains blocking;
-use reviewed native policy or explicit whole-site Apache fallback rather than
-claiming that rule was converted.
-
-The original documentation-only recheck verified all 136 files in the pinned
-UAT source archive against that checkout, the candidate executable hash and the
-retained passing validation record. It did not rerun or establish completion of
-actual application acceptance. B3's later source change and validation are
-recorded separately below. The ordinary UAT executable and the separately
-reproduced executable have different build recipes and identities; prior test
-results retain their recorded artifact identity.
-
-## Current minimum remaining work
-
-**The feature-complete UAT handoff is delivered. No additional feature or
-importer compatibility implementation is currently justified.** Use the
-[fixed package](MVP_FIXED_CANDIDATE_PACKAGE.md) and
-[explicit executable instructions](MVP_UAT.md#candidate-and-preparation).
-The full milestone goal remains open because the following acceptance/release
-requirements are not established:
-
-| Gate | Minimum next action and required proof |
-|---|---|
-| Actual sites and workflows | The owner has selected five real static HTML/Astro/Next.js/Nextcloud/PHP targets. The [first static canary](MVP_FIRST_PRIVATE_CANARY.md), [actual Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) and [actual Next.js canary](MVP_NEXTJS_PRIVATE_CANARY.md) are active privately through Apache, with passing bounded origin/browser checks. Astro's unrepresented native policy stays with Apache; do not add compatibility rules to make it a source-MVP prerequisite. Next.js encoded-separator compatibility and the supplemental full-component replay remain explicitly unqualified. The [native PHP canary](MVP_PHP_PRIVATE_CANARY.md) also passes anonymous login/session/assets/browser and private stop/start checks over the existing FPM Unix socket without changing its ACL or restarting FPM. The [deployed Nextcloud canary](MVP_NEXTCLOUD_PRIVATE_CANARY.md) passes anonymous/login/assets/DAV-denial checks and private backend removal/restoration; its app inventory and storage metadata are observed. All five selected private profiles are available. Owner acceptance, public trust/policy and representative authenticated/sync workflows/account fixtures remain open. The [fixed live CoreX cohort](MVP_FIXED_COREX_LIVE.md) now corroborates observed public member routing and passes selected-member native TCP and separate third-instance Unix inference. Keep those instance scopes separate. Validate remaining representative workflows/storage/clients. Complete automatic fidelity conversion remains unnecessary. |
-| Accepted representative workload | Record owner-approved rates/concurrency, upload/stream sizes, p95/p99/error/RSS/FD/spool limits and recovery/restart/observation windows. Measure that mix against the matching Apache baseline. The passing one-client comparison and bounded pressure cases do not supply those decisions. |
-| Recorded findings and validation reliability | Preserve and disposition the initial unclassified live Unix/H2 assertion, upstream/application observations and policy drift. CI run 1078 also records `EADDRINUSE` while a test fixture reserves its stopped TCP endpoint, before refusal/restart assertions; the port owner was not captured. A later CI run 1086 passes, but no fixture fix or original-failure explanation is claimed. Obtain focused diagnostics without removing assertions or relabeling failures. |
-| Final service and certificate access | The first actual private unit now passes a [test-leaf rotation and exact certificate/configuration inverse](MVP_PRIVATE_CANARY_TLS.md), including expected idle-connection retirement and same-process operation. The [Nextcloud private backend inverse](MVP_NEXTCLOUD_PRIVATE_CANARY.md) now also removes/restores both new listeners with guarded Apache reloads. The [dedicated-account qualification](MVP_SERVICE_IDENTITY.md) now passes for the first private fallback unit: locked principal, selected key/config access, kernel limits, identity inverse, same-process test-leaf rotation/rejection/restoration and sampled restart interruption. Production use across the selected profiles, upstream/real-key permissions, public/privileged listeners, accepted resource allocation and real renewal ownership/alerting remain open. Qualify those settings and the intended binary/listener/complete backend inverse; private test identity and controlled restoration do not prove public deployment readiness. |
-| Independent review and authorized rollout | Assign independent review and deployed dependency monitoring; obtain an attributable decision for the pinned source/artifact and concrete profiles. Then authorize the prepared public changes, switch one site at a time, exercise the inverse and complete representative observation windows. The implementation plan keeps public release pending when review is unavailable. |
 
 The current source check verifies all 93 archived files outside `docs/` against
 commit `72d2562`, including the pinned root README. The working repository's

@@ -1,4 +1,13 @@
-# Performance baseline — target qualification pending
+# Performance baseline — deferred capacity qualification
+
+**31 October 2026:** performance comes after functional acceptance and controlled
+test deployment with rollback. This document is a later capacity work plan, not
+an MVP feature-completion or ordinary UAT gate. Earlier proposed load/latency
+numbers require no answer to begin or finish functional acceptance, and have not
+been accepted. Retain existing results; do not run another benchmark solely to
+close the MVP. Finite admission/body/spool limits, timeouts, backpressure and
+security/resource-abuse checks remain required throughout. See the
+[current delivery order](MVP_IMPLEMENTATION_PLAN.md#current-delivery-order).
 
 The actual production Apache/CoreX workloads and acceptance budgets remain to be measured.
 Keep private data and authentication fixtures outside git.
@@ -68,8 +77,8 @@ RSS, descriptors, active/idle connections, reuse/connect/queue rates and spool
 usage where applicable. Record versions/build flags, kernel/hardware, duration,
 warm-up and data source for every result. Unix superiority is not a pass gate.
 
-Before production qualification, assign actual thresholds for expected load,
-error rate, p95/p99 latency, RSS/FD/spool ceilings, recovery/shutdown deadlines,
+In the final capacity phase, before widening production traffic, assign actual
+thresholds for expected load, error rate, p95/p99 latency, RSS/FD/spool ceilings, recovery/shutdown deadlines,
 restart interruption and observation windows. Each threshold needs an evidence
 source and an acceptance decision. Development defaults in CONFIGURATION.md
 are not measured production capacity.

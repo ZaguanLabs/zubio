@@ -73,8 +73,15 @@ service and compare the first site's explicit corpus against Apache. Hand the
 owner connection instructions and private status/log/stop access for interactive
 UAT. Extend one profile at a time; use disposable accounts/data for stateful work.
 
-The estimate is one focused deployment session for this first private canary,
-subject to that backend and access validation. Public canary traffic additionally
+**Current next step (31 October):** use the existing five private profiles for
+[essential functional acceptance](MVP_UAT.md#essential-functional-acceptance),
+including the authorized PHP and Nextcloud workflows. No further benchmark or
+load-target decision is required. Record actual failures; implementation remains
+closed unless an original-feature defect is reproduced. Controlled deployment
+and rollback follow acceptance; performance/capacity work comes last.
+
+The original estimate was one focused deployment session for the first private
+canary, subject to that backend and access validation. Public canary traffic additionally
 requires the final certificate/listener/renewal arrangement, independent review,
 an authorized concrete switch/inverse and agreed observation windows. No public
 cutover date or whole-host Apache replacement is established by this plan.

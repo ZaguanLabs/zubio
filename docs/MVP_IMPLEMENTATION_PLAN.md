@@ -4,6 +4,27 @@
 **Status:** Feature-complete for user acceptance testing under the 27 October [completion audit](MVP_COMPLETION_AUDIT.md). B1/B2, aborted-upload integrity and the later [H2 cancellation defect B3](MVP_UAT_H2_CANCELLATION.md) are closed; the fixed source passes 213 Rust tests and 41 Python tests. Follow [MVP_UAT.md](MVP_UAT.md). Fixed-candidate qualification and production acceptance remain open; older `c77e42a` packages contain B3. Compatibility expansion stays frozen.\
 **Requirements baseline:** [ZUBIO_PROJECT_SPEC.md](ZUBIO_PROJECT_SPEC.md). Zubio-owned Rust must forbid unsafe code; third-party dependencies may contain unsafe internals under the dependency policy below. This replaces the earlier blanket dependency ban.
 
+## Current delivery order
+
+31 October 2026. **Implementation is feature-complete. Functional owner acceptance is open;
+public deployment is pending separately.** The next work is:
+
+1. Complete [essential functional UAT](MVP_UAT.md#essential-functional-acceptance)
+   on the existing private profiles. Record workflow failures against the pinned
+   candidate; only a reproducible original-feature defect reopens implementation.
+2. Prepare a controlled test deployment with the site's TLS, permissions,
+   monitoring, rollback, independent review and explicit public-change approval.
+3. Measure performance and capacity, then tune if needed, before widening traffic.
+   No latency percentile, throughput target or further comparative benchmark is
+   required to start or finish functional UAT.
+
+This supersedes earlier requests to choose load/latency targets before ordinary
+MVP acceptance. Existing measurements remain evidence; do not repeat them solely
+to close the MVP. Finite admission/body/spool limits, timeouts, backpressure,
+malformed-input handling and all security invariants/tests remain mandatory.
+M6 includes deployment and later capacity qualification; it is not complete merely
+because implementation is complete.
+
 ## 1. The result we are building
 
 The completed MVP is a Linux web server that can take over the supported workloads on `fidelity`, with a conservative migration tool and a tested route back to Apache. It must:
@@ -290,7 +311,7 @@ Work in the order below. M0 establishes dependency decisions and environment evi
 - [ ] Create an inventory template and collect a protected, read-only configuration snapshot: sites/aliases/listeners, includes/modules/defines, restrictions, rewrites, `.htaccess`, certificate paths/renewal, app endpoints and PHP-FPM availability/version/pools. Record Nextcloud's version and public path, trusted proxies and upload requirements.
 - [ ] Inventory CoreX's TCP/Unix endpoints, persistence and connection-state assumptions, service permissions and restart lifecycle. Prepare the three-way transport benchmark and counters needed to distinguish connection setup from reuse.
 - [ ] Record CPU/RAM/kernel, service permissions, available file descriptors/disk, connection/request peaks, latency percentiles, throughput and RSS under representative workloads. Select a low-risk static site and explicit regression requests.
-- [ ] Record measurable release budgets before comparative staging: expected load, permitted error rate, p95/p99 latency, RSS/file-descriptor/spool ceilings, recovery/drain deadlines and observation windows. No invented performance-superiority target.
+- [ ] For the later performance/capacity phase, record expected load, permitted error rate, p95/p99 latency and measured RSS/file-descriptor/spool targets. Keep finite resource limits, recovery/drain deadlines and rollback observation windows in deployment preparation. Choosing performance targets does not block functional UAT or a controlled test deployment. No invented performance-superiority target.
 
 **Deliverables:** `docs/SAFETY_POLICY.md`, `docs/DEPENDENCY_REVIEW.md`, `docs/INVENTORY.md`, `docs/BASELINE.md`, integration-risk notes and selected dependency versions/features. Keep private snapshots, keys and credentials outside git.
 
@@ -311,7 +332,7 @@ rules/125 VirtualHost occurrences; the selected static proposal remains blocked.
 This closes that observed capture gap, not M0 or effective-policy qualification.
 See [ADR_APACHE_PARSED_COVERAGE.md](ADR_APACHE_PARSED_COVERAGE.md).
 
-**Done when:** The initial stack and significant trust boundaries have documented decisions, with integration risks assigned to explicit tests; each real site has requirements, unknowns and a native/fallback candidate; deployment budgets have recorded values. Offline M1 work can proceed while environment evidence is pending, but production gates cannot.
+**Done when:** The initial stack and significant trust boundaries have documented decisions, with integration risks assigned to explicit tests; each real site has requirements, unknowns and a native/fallback candidate; finite deployment limits and recovery requirements have recorded values. Performance targets belong to the later capacity phase. Offline M1 work can proceed while environment evidence is pending, but applicable public deployment gates cannot.
 
 ### M1 — Build foundations and read-only discovery
 
@@ -477,14 +498,20 @@ DNS wildcard routing, application/release qualification remain open. See
 
 **Goal:** Operate the inventoried supported workloads on `fidelity`, with demonstrated recovery.
 
+**Sequence:** functional acceptance → controlled test deployment and rollback →
+performance/capacity qualification before widening traffic. The checklist combines
+these stages; its later benchmark items do not block functional MVP acceptance.
+Reuse existing evidence for unchanged inputs rather than repeatedly qualifying
+the same candidate. Security/resource-abuse checks remain required throughout.
+
 - [ ] Build the release offline from the pinned, reviewed source set; record source/lock/toolchain hashes, dependency/advisory reports, project-owned unsafe-code checks, test results and reproducibility comparison. Resolve release-blocking findings before packaging and record who monitors the deployed dependency set.
 - [ ] Ship a non-root systemd service, minimal writable runtime/spool directories, controlled certificate access, bounded OS resources and compatible hardening settings. Document any privileged port capability rather than running the service as root.
 - [ ] Keep health/control access private. Readiness means validated listeners/runtime are ready; distinguish backend health without making a public endpoint enumerate sites or expose configuration.
-- [ ] Benchmark staging against the recorded Apache baseline under mixed traffic, large transfers, idle/slow clients, HTTP/2 abuse and backend failures. Require the recorded M0 thresholds and recovery behavior; investigate any unexplained memory/file-descriptor growth.
-- [ ] Repeat the CoreX three-way transport comparison on the release configuration, including reuse/CPU metrics and restart recovery. Include CoreX's Unix path in the deployment/rollback runbook; do not silently fall back to TCP or change CoreX's socket ownership.
 - [ ] Rehearse restart, failed config/certificate reload, expired/replaced certificates, disk-full uploads, dead FPM/app/Apache, and complete rollback. Measure the restart interruption instead of promising zero downtime.
 - [ ] Cut over one site at a time: low-risk static, selected app, custom PHP, then remaining supported sites. Introduce the Nextcloud proxy only after its fallback suite passes. Record expected listener changes and keep Apache reachable on validated private endpoints.
 - [ ] Observe each step for the pre-recorded window and representative traffic; stop progression on unexplained errors, broken auth/redirects/uploads/streams, violated budgets or failed diagnostics. Restore the previous listener/binary/config/certificate arrangement using the rehearsed runbook.
+- [ ] After functional acceptance and controlled test deployment, qualify capacity against the recorded Apache baseline under representative traffic. Use recorded workload targets before widening traffic. Large-transfer, slow-client, HTTP/2-abuse and backend-failure correctness/resource checks remain mandatory independently of benchmark targets; investigate unexplained memory/file-descriptor growth.
+- [ ] Retain the completed CoreX three-way comparison, including reuse/CPU evidence. Repeat only for changed relevant inputs or a specific unresolved concern in the later performance phase. Include CoreX's Unix path and restart recovery in the deployment/rollback runbook; do not silently fall back to TCP or change CoreX's socket ownership.
 
 **Deliverables:** release artifact and evidence bundle, `config/zubio.example.toml`, systemd unit, `docs/OPERATIONS.md`, `docs/MIGRATION.md`, and `docs/ROLLBACK.md`. Examples use `.test` names and placeholders rather than invented `fidelity` values.
 
@@ -554,8 +581,11 @@ fallback; it cannot justify silent partial native migration.
 ## 8. Production release qualification checklist
 
 The feature-complete MVP is available for UAT. Production release qualification
-requires evidence for all of the following; this list must not be used to
-reclassify broader conversion research as missing MVP functionality:
+requires evidence for all of the following before broad production rollout.
+A limited test deployment follows its scoped [activation gates](MVP_FIRST_PUBLIC_SITE.md#minimum-work-before-activation);
+performance/capacity targets are evaluated last, before widening traffic. This
+list must not be used to reclassify qualification or broader conversion research
+as missing MVP functionality:
 
 - [ ] Every Zubio-owned Rust target, including build/test/fuzz/generated code, passes forbid enforcement; no project-owned unsafe or bypass helper is introduced.
 - [ ] The exact release graph/features and significant runtime/native/build/test trust boundaries have recorded review decisions; no applicable unresolved security vulnerability remains.
@@ -569,9 +599,10 @@ reclassify broader conversion research as missing MVP functionality:
 - [ ] Atomic reload, bounded shutdown, validated restart and production rollback have been rehearsed and documented.
 - [ ] Independent security review is complete and selected production sites pass their observation windows.
 
-**Current next action:** use [MVP_UAT.md](MVP_UAT.md) to qualify the pinned
-candidate against reviewed staging workloads. The foundation and implementation
-tasks above are historical milestone criteria, not a new work queue. Use the
+**Current next action:** complete [essential functional UAT](MVP_UAT.md#essential-functional-acceptance)
+on the existing private profiles using the pinned candidate. No performance-target
+decision or additional benchmark round is needed for this step. The foundation
+and implementation tasks above are historical milestone criteria, not a new work queue. Use the
 [completion audit](MVP_COMPLETION_AUDIT.md) for current remaining-work categories.
 The [first public-site packet](MVP_FIRST_PUBLIC_SITE.md) supplies a conditional
 single-site deployment/inverse proposal; no public switch is applied or approved.

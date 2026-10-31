@@ -168,12 +168,15 @@ bounded journal output. Do not hide collisions with automatic alternate ports.
 Do not delete an upstream socket or an active control socket. Explicit service
 stop removes this unit's runtime directory before a clean restart.
 
-Before production: complete M0–M5 evidence, qualify the exact service sandbox,
-record release source/lock/toolchain/binary hashes and dependency reports, compare
-two offline builds, pass actual application suites and accepted load/recovery
-budgets, then rehearse [ROLLBACK.md](ROLLBACK.md). An installed unit and passing
-local tests do not complete these gates. Enablement, start, listener changes and
-progressive cutover require the concrete reviewed deployment authorization.
+After functional acceptance, prepare controlled test deployment: qualify the
+exact service sandbox, source/lock/toolchain/binary identity, dependency/security
+review, reproducibility, actual site workflows, finite resource limits, TLS/renewal
+and recovery. Reuse matching evidence and rehearse [ROLLBACK.md](ROLLBACK.md).
+Performance/capacity measurement and tuning come last, before widening traffic;
+benchmark targets do not block ordinary UAT or a limited controlled trial. An
+installed unit and passing local tests do not complete public deployment gates.
+Enablement, start, listener changes and progressive cutover require the concrete
+reviewed deployment authorization.
 
 
 The [actual private service-account qualification](MVP_SERVICE_IDENTITY.md)

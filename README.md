@@ -16,10 +16,11 @@ fallback. Access logging and per-site upload caps are implemented. The
 [MVP completion audit](docs/MVP_COMPLETION_AUDIT.md) now establishes a feature-
 complete candidate for [user acceptance testing](docs/MVP_UAT.md). Use the
 [fixed candidate and its pinned validation record](docs/MVP_FIXED_CANDIDATE.md);
-older packages containing B3 retain historical status. Broader conversion is
-post-MVP; application
-acceptance and production qualification remain separate required work.
-No production services have been changed.
+older packages containing B3 retain historical status. **MVP implementation is
+complete; functional user acceptance is next.** All five private test profiles
+have deployment evidence; public cutover remains pending. The order is functional
+acceptance, controlled test deployment with rollback, then performance measurement
+and tuning. Broader conversion is post-MVP.
 
 The non-root systemd service and deployment/rollback procedures are in
 [OPERATIONS.md](docs/OPERATIONS.md) and [ROLLBACK.md](docs/ROLLBACK.md).

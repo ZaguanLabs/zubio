@@ -3549,7 +3549,7 @@ export identities and unchanged sealed package. Clarify the 93-file inventory
 covers archived inputs outside docs/, including its pinned README; the later
 repository README is separate documentation, not a changed package input.
 
-Refresh [the audit's minimum remaining work](MVP_COMPLETION_AUDIT.md#current-minimum-remaining-work):
+Refresh [the audit's minimum remaining work](MVP_COMPLETION_AUDIT.md#acceptance-and-deployment-follow-up):
 feature-complete UAT is delivered; actual profiles/workflows, accepted demand
 and budgets, final identity/key/socket/renewal, independent review and authorized
 cutover/observation remain. Preserve the older CI1078 stopped-port fixture bind
@@ -3598,7 +3598,7 @@ source hash and Apache unit identity are unchanged, both proposed ports remain
 unbound and the complete temporary tree is removed. SELinux is observed disabled;
 no host policy changes. Seal protected payload hashes and preparation receipts.
 
-Update [the canary plan](MVP_CANARY_PLAN.md#prepared-first-site-configuration)
+Update [the canary plan](MVP_CANARY_PLAN.md#prepared-first-site-configuration-and-activation)
 with this result and its limits. Existing Apache reload authorization is the
 next activation step, not another feature prerequisite. The runbook guards
 against input drift and pending unrelated configuration changes; syntax alone
@@ -4150,3 +4150,26 @@ logs/database/input/tool identities, and correct the review's current-package li
 to the fixed handoff. No source/test/dependency/service/workflow/policy change or
 new feature. Independent review, accepted budgets, actual deployed monitoring/
 renewal and authorized public rollout remain category 2. M6 is still open.
+
+## Restore the MVP completion boundary and put performance last
+
+31 October 2026. Owner direction corrects the delivery sequence: functional
+acceptance first, controlled test deployment with rollback second, performance/
+capacity measurement and tuning last before widening traffic. The source MVP
+already has no unresolved original-feature blocker. All five private profiles
+have deployment evidence; essential owner workflows, including approved PHP and
+Nextcloud account/data workflows, are next. Do not add importer rules, features,
+benchmark rounds or repeated qualification merely to finish the MVP.
+
+Update existing entrypoints, audit, UAT and deployment/runbooks to use this order.
+Earlier proposed load/latency targets are no longer prerequisites for ordinary
+UAT or a controlled trial, and no owner agreement to those numbers is claimed.
+Finite resource limits, backpressure, timeouts, security invariants, all tests,
+unsupported-conversion findings and recorded failures remain intact. Independent
+review, TLS/renewal/access, rollback and explicit public-change authorization
+remain scoped public activation requirements. Performance capacity qualification
+is retained for later traffic expansion. Implementation completion does not mark
+M6/public rollout complete.
+
+Documentation only: no runtime, dependency, test, service, routing or firewall
+change. No new benchmark or implementation work is started.

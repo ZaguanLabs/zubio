@@ -17,9 +17,10 @@ encoded-separator compatibility difference. The [native PHP canary](MVP_PHP_PRIV
 now also passes anonymous login/session/assets/browser and private stop/start
 checks over the existing FPM Unix socket. The [deployed Nextcloud canary](MVP_NEXTCLOUD_PRIVATE_CANARY.md)
 also passes anonymous/public checks and private backend removal/restoration.
-All five private profiles are now available. Authenticated/sync workflows, agreed
-load budgets, owner acceptance and public release remain open; no conversion
-requirement is added to the source MVP.
+All five private profiles have deployment evidence. Functional owner acceptance,
+including applicable authenticated/sync workflows, is the immediate task. Public
+release and later performance qualification are separate; no conversion requirement
+is added to the source MVP.
 
 **Candidate update:** later actual-build UAT reproduced H2 cancellation defect
 [B3, now fixed](MVP_UAT_H2_CANCELLATION.md). The fixed ordinary executable passes
@@ -29,6 +30,36 @@ Their recorded passes remain historical evidence; updated candidate-specific
 qualification is still required. The separately
 [reproduced fixed candidate](MVP_FIXED_CANDIDATE.md) now has two matching clean
 builds, successful CI and its own scoped RSC repeat; wider gates remain open.
+
+## Essential functional acceptance
+
+31 October 2026: finish ordinary user workflows before performance work. Use the
+existing private profiles and the pinned fixed candidate; follow the protected
+connection instructions linked from [the canary plan](MVP_CANARY_PLAN.md).
+Check readiness and candidate identity before a session. A stopped or stale profile
+needs operational attention, not another feature or importer expansion.
+
+- [ ] Static HTML and Astro: open pages, follow links and load their normal assets.
+- [ ] Next.js: navigate ordinary public routes and confirm the application works.
+  Exercise required forms/auth only with an approved disposable account/data.
+- [ ] Custom PHP: exercise normal login/session and the required form workflow
+  using an authorized test account and disposable state.
+- [ ] Nextcloud through Apache: log in and use a disposable small file for
+  upload/download, rename and deletion; exercise the required DAV/sync client.
+  Stay within the configured body cap. Broader capacity tests come later.
+- [ ] Record the candidate/profile, workflow, pass/fail/not tested and cleanup;
+  obtain the owner's functional acceptance or a concrete failing case.
+
+Existing protocol, CoreX, security and lifecycle evidence remains required; the
+checklist below records that broader contract. Reuse matching evidence instead
+of rerunning every fixture for each owner session. Missing account/data permission
+leaves a workflow not tested; it is not permission to mutate real application data.
+
+Functional acceptance is complete when the applicable owner workflows pass and
+no original-feature defect remains. No throughput or p95/p99 target is required.
+Then prepare controlled test deployment and rollback under the separate public
+release safeguards. Performance measurement and tuning come last, before widening
+traffic. Finite limits, backpressure, timeouts and security checks stay enforced.
 
 ## Candidate and preparation
 
@@ -290,10 +321,12 @@ passes six H1/H2 observations using an independent non-root Apache process,
 including stopped/rebound service, exact no-retry counts and verified cleanup.
 It does not qualify the deployed Nextcloud profile or a public listener switch.
 
-After functional UAT, accept measured workload/resource budgets and complete
-mixed-load/security/fuzz/CI checks, final-artifact reproducibility, restricted
-service/certificate/recovery rehearsals and approved progressive cutover with
-rollback/observation windows. No performance superiority or production readiness
-is claimed by delivering this UAT candidate. Broader migration compatibility
-remains post-MVP unless a reproduced original-feature defect requires a specific
-fix. Existing security invariants and tests remain mandatory.
+After functional UAT, complete the scoped deployment/security decision, final
+service/certificate/recovery checks and approved controlled test deployment with
+rollback and an observation window. Reuse matching validation evidence; required
+CI, security/fuzz and reproducibility checks remain part of the pinned release
+evidence. Measure performance/capacity and tune last, before widening traffic;
+proposed benchmark numbers do not block functional acceptance or the controlled trial. No performance
+superiority or production readiness is claimed by delivering this UAT candidate.
+Broader migration compatibility remains post-MVP unless a reproduced
+original-feature defect requires a specific fix. Existing security invariants and tests remain mandatory.

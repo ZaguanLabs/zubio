@@ -91,6 +91,12 @@ actual account routing. [Cloudflare origin IP guidance](https://developers.cloud
 
 ## Minimum work before activation
 
+This is a limited test deployment after functional acceptance, with finite limits,
+monitoring and a rehearsed inverse. Numerical throughput/latency targets and
+comparative benchmarks are deferred to later capacity qualification before
+widening traffic. This does not waive TLS, resource/security safeguards,
+independent review or explicit public-change authorization.
+
 1. **Review actual Cloudflare state.** Obtain a protected snapshot of proxied DNS,
    selected origin address/family, SSL mode and matching Origin/Page/Configuration
    Rules, Workers and other routing. Require verified origin TLS under Full
@@ -99,7 +105,7 @@ actual account routing. [Cloudflare origin IP guidance](https://developers.cloud
    that only this hostname reaches the intended address. Account state and rule
    conflicts remain unknown. [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/).
 2. **Approve the concrete service/ingress diff.** Retain fixed binary identity,
-   existing private backend and sandbox. Review accepted native/OS budgets,
+   existing private backend and sandbox. Review finite native/OS resource limits,
    boot enablement and journal retention. Through the existing firewall owner,
    review the prepared persistent, destination/interface-specific 8443 allowance
    restricted to current verified Cloudflare source networks. Preserve IPv6 policy, SSH,
@@ -124,10 +130,11 @@ actual account routing. [Cloudflare origin IP guidance](https://developers.cloud
    attributable expiry/hook-failure watcher. An enabled timer alone is inadequate.
    [Certbot certificate permissions and renewal hooks](https://eff-certbot.readthedocs.io/en/stable/using.html).
 4. **Finish the scoped release decision.** Obtain independent review for the
-   pinned artifact and this deployment profile, owner site acceptance, agreed
-   load/error/latency/RSS/FD/spool budgets, observation window and named rollback
-   operator. Preserve existing failed/unclassified evidence. Dynamic-site account
-   workflows are not added prerequisites for this static-only switch; they remain
+   pinned artifact and this deployment profile, owner site acceptance, finite
+   admission/body/spool/OS limits, functional failure/health rollback triggers,
+   observation window and named rollback operator. Numerical throughput/latency
+   targets are not prerequisites for this limited trial. Preserve existing
+   failed/unclassified evidence. Dynamic-site account workflows are not added prerequisites for this static-only switch; they remain
    required for their later sites. Apache reload approval covers the approved
    private work and does not approve this public route/firewall change.
 
@@ -153,15 +160,15 @@ Compare the approved corpus, redirects, validators, headers and cache behavior
 through the edge separately from the direct Apache origin. The effect of an
 origin-only port override on the actual cache configuration is unqualified.
 
-Observe only this site for the agreed window and budgets. A deployment is not
-accepted merely because its first request succeeds. Enable the new unit at boot
+Observe only this site for the agreed window, functional checks and finite limits.
+A deployment is not accepted merely because its first request succeeds. Enable the new unit at boot
 only as part of the reviewed persistent deployment; record its exact prior state.
 
 ## Inverse and acceptance
 
-For TLS/integrity/security failure, unhealthy readiness or a violated agreed
-budget, disable **only the new rule**, confirm fresh origin-bound traffic again
-reaches Apache 443, and verify the original public corpus. Keep Zubio running
+For TLS/integrity/security failure, unhealthy readiness, broken accepted workflows
+or a violated deployment limit, disable **only the new rule**, confirm fresh
+origin-bound traffic again reaches Apache 443, and verify the original public corpus. Keep Zubio running
 long enough for propagated/in-flight origin connections to drain. Then stop and
 disable the new unit, restore only its added ingress/config/hook and selected
 certificate permissions/ACLs from the guarded snapshot. Preserve renewal-managed
