@@ -15,18 +15,17 @@ including the literal IP/response-header subsets, plus explicit whole-site Apach
 fallback. Access logging and per-site upload caps are implemented. The
 [MVP completion audit](docs/MVP_COMPLETION_AUDIT.md) now establishes a feature-
 complete candidate for [user acceptance testing](docs/MVP_UAT.md). Use the
-[fixed candidate and its pinned validation record](docs/MVP_FIXED_CANDIDATE.md);
-older packages containing B3 retain historical status. **MVP implementation is
+[current private candidate and validation record](docs/MVP_UAT_SPLIT_COOKIES.md);
+older packages containing B3/B4 retain historical status. **MVP implementation is
 complete; functional user acceptance is next.** All five private test profiles
 have deployment evidence; public cutover remains pending. The order is functional
 acceptance, controlled test deployment with rollback, then performance measurement
 and tuning. Broader conversion is post-MVP.
 
-**31 October candidate update:** interactive acceptance reproduced split-cookie
-proxy defect B4 in the earlier `72d2562` executable/package. The current source
-fix passes its regression and the default 202 Rust/41 Python checks. Private live
-confirmation is pending; use the [current audit](docs/MVP_COMPLETION_AUDIT.md),
-not the earlier package alone, to determine acceptance status.
+**Current private acceptance candidate:** the [B4 cookie fix](docs/MVP_UAT_SPLIT_COOKIES.md)
+passes source validation and actual Nextcloud login/file workflows in Brave.
+The earlier `72d2562` executable/package contains B4 and retains historical
+status; its reproducibility result does not qualify the new private build.
 
 The non-root systemd service and deployment/rollback procedures are in
 [OPERATIONS.md](docs/OPERATIONS.md) and [ROLLBACK.md](docs/ROLLBACK.md).

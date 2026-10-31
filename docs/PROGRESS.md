@@ -4217,3 +4217,47 @@ failed regression. No dependencies, unsafe policy, ignored tests or existing
 assertions are weakened. The private build is not a new two-build reproducibility
 qualification. Live Nextcloud confirmation and candidate-specific release
 handoff remain open; the previous 72d2562 package contains B4.
+
+## B4 live closure, Brave acceptance and replacement staging PHP profile
+
+31 October 2026. Deploy the tested 6034ab7 cookie-fix binary only to private
+Nextcloud and the new staging PHP frontend, retaining old binaries/manifests for
+inverse. Both start ready at generation 1, disabled at boot; no additional Apache
+reload is needed for the binary updates. Owner confirms private login now works.
+Through that Brave session, one unique 65-byte file uploads, downloads with an
+exact byte hash match, renames across reload, and is deleted from the active
+folder. Normal trash semantics remain; no permanent purge/external sync test.
+
+Replace the selected PHP acceptance workload with owner-provided staging Laravel.
+Native inspection finds front-controller overrides; retain the full application
+policy through one new private Apache backend. Original 147 include hashes and
+Apache/FPM masters stay unchanged. Native preview/unit checks precede the
+previously approved graceful reload. Intended group traversal is initially
+masked by the new helper's umask; preserve that startup failure, repair only the
+two newly created root:zubio directories to 0750 and start successfully. Temporary
+uploaded key/staging copies are removed. Root/Gigs/assets/denial and login redirect
+match the origin over H1/H2. The first route helper's assumed login 200 remains
+failed; actual origin 302 and identical same-origin Location establish the correct
+contract in a separate comparison. No source/importer expansion or app fix.
+
+Use Brave going forward. Nobox launches regular Brave but cannot find the
+validated dedicated desktop entry; remove that unused entry. An owned isolated
+profile launches directly with scoped CA/routing, then nobox inspects/operates it.
+No personal browser stores are inspected or edited; global trust, hosts file and
+public routing stay unchanged. Home and Gigs render in the staging tab; keep both owner tabs and their
+owned tunnel available, with protected access/closure instructions. Some staging
+links leave for the production sibling and are excluded from staging coverage.
+
+Apply the same validated build to the other three selected frontends. An initial
+remaining-profile helper uses the wrong status identity for one unit; its guarded
+inverse restores the original binary/manifest. The corrected attempt observes
+the actual service user and passes, preserving the failure and permission checks.
+All five selected profiles finally pass the expected running hash, manifest,
+ready/generation-1/disabled/zero-restart state and normal-TLS root response. The
+unselected native PHP unit stays separate historical evidence.
+
+The owner reports the replacement staging workflow works. B4's source/live
+acceptance blocker is closed. Current private build identities, retained failures
+and limits are in MVP_UAT_SPLIT_COOKIES.md and the existing canary/UAT records.
+Required external sync, broader integrations and scoped public release work
+remain qualification; performance is still last.

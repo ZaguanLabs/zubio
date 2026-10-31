@@ -7,6 +7,10 @@ acceptance remain open. Older `c77e42a` artifacts contain B3.**
 
 ## Current decision
 
+**Current artifact:** the [B4 private candidate](MVP_UAT_SPLIT_COOKIES.md) supersedes
+`72d2562` for authenticated acceptance. Its reproducible public-release package
+is still qualification work, not a new feature requirement.
+
 **31 October priority correction:** the implementation is feature-complete, with
 no unresolved source MVP blocker. Functional owner acceptance comes next,
 controlled test deployment and rollback follow, and performance/capacity work
@@ -17,7 +21,7 @@ security invariants, existing tests and public deployment safeguards remain.
 
 | Remaining work | Decision |
 |---|---|
-| **1. MVP blockers** | **B4 acceptance failure is under verification.** Owner login fails through the private fallback but succeeds through direct Apache in the same Brave profile. A synthetic test reproduces split HTTP/2 cookies forwarded incorrectly into HTTP/1. Current source fixes it and passes default validation; live confirmation is pending. The earlier `72d2562` executable/package contains B4. B1/B2, aborted-upload integrity and B3 remain closed. |
+| **1. MVP blockers** | **None unresolved in the current source.** [B4](MVP_UAT_SPLIT_COOKIES.md) is fixed, regression-tested and confirmed by owner login plus a disposable Nextcloud browser file workflow. B1/B2, aborted-upload integrity and B3 remain closed. The earlier `72d2562` executable/package contains B4 and must not be used as the current acceptance artifact. |
 | **2. Acceptance and release qualification** | First finish actual owner workflows using the existing private profiles. Then qualify controlled deployment, TLS/permissions, security review, monitoring and rollback. Performance/capacity measurement and tuning come last before widening traffic. Candidate application checks, reproducibility and CI have the bounded evidence below. These are not missing server features. |
 | **3. Post-MVP improvements** | Broader Apache/nginx conversion and compatibility, including complete fidelity conversion, proxy representation emulation and reverse rewriting; additional features and generalizations. |
 
@@ -41,8 +45,9 @@ results retain their recorded artifact identity.
 
 **The feature-complete UAT handoff is delivered. No additional feature or
 importer compatibility implementation is currently justified.** Use the
-[fixed package](MVP_FIXED_CANDIDATE_PACKAGE.md) and
-[explicit executable instructions](MVP_UAT.md#candidate-and-preparation).
+[current private candidate](MVP_UAT_SPLIT_COOKIES.md) and current Brave access in
+[MVP_UAT.md](MVP_UAT.md). The earlier
+[fixed package](MVP_FIXED_CANDIDATE_PACKAGE.md) contains B4 and is historical.
 The minimum work to finish functional acceptance is the
 [essential workflow checklist](MVP_UAT.md#essential-functional-acceptance).
 No new implementation or performance study is required for that handoff.
@@ -51,7 +56,7 @@ stages and is not a list of prerequisites for starting UAT:
 
 | Gate | Minimum next action and required proof |
 |---|---|
-| Actual sites and workflows | The owner has selected five real static HTML/Astro/Next.js/Nextcloud/PHP targets. The [first static canary](MVP_FIRST_PRIVATE_CANARY.md), [actual Astro canary](MVP_ASTRO_PRIVATE_CANARY.md) and [actual Next.js canary](MVP_NEXTJS_PRIVATE_CANARY.md) are active privately through Apache, with passing bounded origin/browser checks. Astro's unrepresented native policy stays with Apache; do not add compatibility rules to make it a source-MVP prerequisite. Next.js encoded-separator compatibility and the supplemental full-component replay remain explicitly unqualified. The [native PHP canary](MVP_PHP_PRIVATE_CANARY.md) also passes anonymous login/session/assets/browser and private stop/start checks over the existing FPM Unix socket without changing its ACL or restarting FPM. The [deployed Nextcloud canary](MVP_NEXTCLOUD_PRIVATE_CANARY.md) passes anonymous/login/assets/DAV-denial checks and private backend removal/restoration; its app inventory and storage metadata are observed. All five selected private profiles are available. Owner acceptance, public trust/policy and representative authenticated/sync workflows/account fixtures remain open. The [fixed live CoreX cohort](MVP_FIXED_COREX_LIVE.md) now corroborates observed public member routing and passes selected-member native TCP and separate third-instance Unix inference. Keep those instance scopes separate. Validate remaining representative workflows/storage/clients. Complete automatic fidelity conversion remains unnecessary. |
+| Actual sites and workflows | Static/Astro and Next.js retain their scoped page/assets/navigation evidence and stated compatibility exclusions. The selected PHP target is now staging Laravel, preserving its front controller through private Apache fallback; root/Gigs/assets, login redirect and protected-file denial match the origin, and Brave home/Gigs navigation passes. Earlier native PHP-FPM results remain separate evidence. The [B4-fixed Nextcloud profile](MVP_UAT_SPLIT_COOKIES.md) passes owner login and disposable browser upload/download/rename/delete. The owner also reports the usual replacement PHP workflow works. Any required external sync client, broader integrations and overall release acceptance remain separate qualification. Complete automatic conversion is unnecessary. |
 | Recorded findings and validation reliability | Preserve and disposition the initial unclassified live Unix/H2 assertion, upstream/application observations and policy drift. CI run 1078 also records `EADDRINUSE` while a test fixture reserves its stopped TCP endpoint, before refusal/restart assertions; the port owner was not captured. A later CI run 1086 passes, but no fixture fix or original-failure explanation is claimed. Obtain focused diagnostics without removing assertions or relabeling failures. |
 | Final service and certificate access | The first actual private unit now passes a [test-leaf rotation and exact certificate/configuration inverse](MVP_PRIVATE_CANARY_TLS.md), including expected idle-connection retirement and same-process operation. The [Nextcloud private backend inverse](MVP_NEXTCLOUD_PRIVATE_CANARY.md) now also removes/restores both new listeners with guarded Apache reloads. The [dedicated-account qualification](MVP_SERVICE_IDENTITY.md) now passes for the first private fallback unit: locked principal, selected key/config access, kernel limits, identity inverse, same-process test-leaf rotation/rejection/restoration and sampled restart interruption. Production use across the selected profiles, upstream/real-key permissions, public/privileged listeners, accepted resource allocation and real renewal ownership/alerting remain open. Qualify those settings and the intended binary/listener/complete backend inverse; private test identity and controlled restoration do not prove public deployment readiness. |
 | Independent review and authorized rollout | Assign independent review and deployed dependency monitoring; obtain an attributable decision for the pinned source/artifact and concrete profiles. Then authorize the prepared public changes, switch one site at a time, exercise the inverse and complete representative observation windows. The implementation plan keeps public release pending when review is unavailable. |

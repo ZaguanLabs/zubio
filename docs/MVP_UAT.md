@@ -4,6 +4,27 @@ The MVP scope is fixed by [the completion audit](MVP_COMPLETION_AUDIT.md).
 UAT checks the implemented server against reviewed workloads. It does not
 require broader Apache/nginx conversion, and it is not production cutover.
 
+**31 October current candidate:** [B4 is fixed and live-confirmed](MVP_UAT_SPLIT_COOKIES.md).
+The owner can log in through private Zubio in Brave; a disposable browser file
+upload/download/rename/delete workflow passes, including exact downloaded bytes.
+All five selected private profiles run the new private build;
+its source and executable identities are in that record. Earlier `72d2562`
+executables/packages contain B4. Preparation instructions below retain their
+historical identities; use the current private session for this acceptance,
+not that older package. A new reproducible release package remains separate.
+
+The PHP acceptance target is now the owner-selected staging Laravel application,
+with its front-controller policy preserved through private Apache fallback.
+Its pages/assets/login redirect/denials match direct Apache; home and Gigs
+navigation render in Brave. The owner reports that the usual staging workflow
+works. Broader integrations and routes outside the staging hostname are not
+qualified by these observations.
+Use `private/mvp-brave-uat-20261031/CURRENT_ACCESS.md` for the running Brave tabs
+and closure instructions. Earlier Chrome launchers are historical instructions;
+Brave is the browser for subsequent work.
+
+The profile/candidate summaries immediately below retain their earlier scope.
+
 The owner-selected five-site [private canary plan](MVP_CANARY_PLAN.md) now gives
 the deployment sequence. Its current root HTTPS baselines are separate from
 the fixture results below. The first site's [persistent private canary](MVP_FIRST_PRIVATE_CANARY.md)
@@ -31,16 +52,6 @@ qualification is still required. The separately
 [reproduced fixed candidate](MVP_FIXED_CANDIDATE.md) now has two matching clean
 builds, successful CI and its own scoped RSC repeat; wider gates remain open.
 
-**31 October B4 update:** owner login fails through the private fallback but
-succeeds through direct Apache in the same Brave profile. A synthetic regression
-reproduces incorrectly forwarded split HTTP/2 cookie fields. The current source
-fix passes default validation; its private test executable is SHA-256
-`13b4a46e7b9341cecc62e116e4e1e76fa11d37f37e9b055a1b941ff751874b31`.
-Live confirmation is pending. The earlier `72d2562` executable/package contains
-B4; the preparation instructions below retain that historical identity and do
-not qualify it for new authenticated acceptance. The new private build is not
-yet the separately reproduced/package-qualified public release artifact.
-
 ## Essential functional acceptance
 
 31 October 2026: finish ordinary user workflows before performance work. Use the
@@ -52,11 +63,12 @@ needs operational attention, not another feature or importer expansion.
 - [ ] Static HTML and Astro: open pages, follow links and load their normal assets.
 - [ ] Next.js: navigate ordinary public routes and confirm the application works.
   Exercise required forms/auth only with an approved disposable account/data.
-- [ ] Custom PHP: exercise normal login/session and the required form workflow
-  using an authorized test account and disposable state.
-- [ ] Nextcloud through Apache: log in and use a disposable small file for
-  upload/download, rename and deletion; exercise the required DAV/sync client.
-  Stay within the configured body cap. Broader capacity tests come later.
+- [x] Replacement staging PHP: owner reports the usual workflow works through
+  the private Brave profile; automated page/assets/redirect/denial checks pass.
+- [x] Nextcloud through Apache, browser workflow: owner login and one disposable
+  small-file upload/download/rename/delete pass; downloaded bytes match exactly.
+  A required external DAV/sync client still needs its own scoped deployment check.
+  Broader capacity tests come later.
 - [ ] Record the candidate/profile, workflow, pass/fail/not tested and cleanup;
   obtain the owner's functional acceptance or a concrete failing case.
 
@@ -84,8 +96,10 @@ attempt passes, with both records retained privately.
 The consolidated owner instructions are in
 `private/mvp-functional-acceptance-20261031/OWNER_ACCEPTANCE.md`, with one existing
 browser command per site, disposable-data boundaries and the remaining workflows.
-PHP/Nextcloud authenticated acceptance still needs owner execution or identified
-test accounts/data. No credentials or application mutations were submitted.
+That handoff predates the owner-provided Nextcloud session and PHP-target change;
+use the current Brave access record above. The earlier readiness check submitted
+no credentials or application mutations; the later scoped file workflow is
+recorded separately and does not change its original scope.
 
 ## Candidate and preparation
 

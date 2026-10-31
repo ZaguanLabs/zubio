@@ -1,5 +1,10 @@
 # Fixed MVP candidate: build and scoped qualification
 
+**31 October supersession:** this `72d2562` executable/package contains split-cookie
+defect B4. Use the [current cookie-fix candidate](MVP_UAT_SPLIT_COOKIES.md) for
+private authenticated acceptance. The older build/results below retain their
+historical identities; their reproducibility is not inherited by the new build.
+
 27 October 2026. **The committed B3 fix has matching clean offline builds,
 successful CI and a passing actual-build cancellation repeat on the reproduced
 executable.** This advances release qualification; it does not approve production

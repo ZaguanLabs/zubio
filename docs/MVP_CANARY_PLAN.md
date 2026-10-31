@@ -5,9 +5,33 @@ Astro static HTML, Next.js, Nextcloud and PHP. Their domain mapping and current
 configuration observations stay in protected
 `private/mvp-acceptance-72d2562/production-canary/`.
 
-**Current state: all five selected private canaries are running on fidelity:
-static HTML, Astro, Next.js and Nextcloud through Apache fallback, plus native
-PHP-FPM over Unix; no public switch.**
+**Current state (31 October): the five selected workloads have private profiles;
+no public switch.** The PHP selection is now the staging Laravel application,
+served through a new private Apache backend that retains its front-controller
+and access policy. Its new frontend uses the locked Zubio account and existing
+sandbox/finite limits. The earlier native PHP profile remains running as separate
+historical evidence; it is no longer the selected PHP acceptance target.
+
+All five selected frontends now run the [B4 cookie-fix build](MVP_UAT_SPLIT_COOKIES.md).
+Owner Nextcloud login and a disposable browser file workflow pass. Staging root,
+Gigs, two assets, the application's same-origin login redirect and `.user.ini`
+denial match direct Apache over H1/H2; Brave home/Gigs navigation passes. Some
+application links point at the production sibling and leave the staging route;
+do not mistake those for private staging coverage. The owner reports the usual
+staging workflow works. Broader integrations and any required external sync-client
+workflow remain separate qualification.
+
+Installation adds exactly one private backend to 147 unchanged Apache inputs,
+with native syntax/unit checks before the already-approved graceful reload. A
+new-directory umask error initially prevents frontend start; correcting only
+its two root:zubio configuration directories to intended 0750 resolves it. The
+original Apache/FPM master identities remain unchanged. Temporary uploaded test
+key/staging copies are removed. No original application/FPM configuration, socket
+ACL or public route changes. Detailed inputs/inverse are protected under
+`private/mvp-staging-php-20261031/`; current Brave access is in
+`private/mvp-brave-uat-20261031/CURRENT_ACCESS.md`.
+
+The records below retain the earlier target selection and artifact identities.
 [First-site activation](MVP_FIRST_PRIVATE_CANARY.md) and
 [actual Astro qualification](MVP_ASTRO_PRIVATE_CANARY.md) and
 [actual Next.js qualification](MVP_NEXTJS_PRIVATE_CANARY.md) and
@@ -47,8 +71,8 @@ endpoint before the first Zubio → Apache deployment.
 | 1 | Static HTML | Root/assets, MIME/cache/validators/ranges, redirects and protected paths; first native-handler candidate after the proxy canary |
 | 2 | Astro HTML | Generated routes/assets, links and error behavior; private fallback qualified, native policy gaps remain explicit before accepting a native static deployment |
 | 3 | Next.js | Private public-page/assets/navigation checks pass against the actual backend; authenticated workflows and applicable full streaming/upgrades remain open |
-| 4 | PHP | Native private login/session/assets/browser and stop/start checks pass over the existing FPM Unix socket; authenticated forms/records/uploads remain open |
-| 5 | Nextcloud | Private public/login/assets/DAV-denial and backend inverse checks pass through Apache; authenticated DAV/uploads/sync and owner acceptance remain open |
+| 4 | Staging PHP/Laravel | Private Apache fallback retains application policy; pages/assets/login redirect/denial and Brave home/Gigs navigation pass. Owner reports the usual staging workflow works. Broader integrations remain separate; earlier native PHP-FPM evidence stays historical. |
+| 5 | Nextcloud | B4-fixed private login and browser upload/download/rename/delete pass; public/login/assets/DAV-denial and backend inverse retain their scoped records. External sync-client and overall owner acceptance remain open. |
 
 Earlier fixed-binary fixtures prove capabilities within their recorded scopes.
 They do not automatically qualify these newly selected deployment profiles.

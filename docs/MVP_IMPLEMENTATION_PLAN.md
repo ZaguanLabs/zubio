@@ -1,7 +1,7 @@
 # Zubio MVP implementation plan
 
 **Date:** 25 October 2026\
-**Status:** Feature-complete for user acceptance testing under the 27 October [completion audit](MVP_COMPLETION_AUDIT.md). B1/B2, aborted-upload integrity and the later [H2 cancellation defect B3](MVP_UAT_H2_CANCELLATION.md) are closed; the fixed source passes 213 Rust tests and 41 Python tests. Follow [MVP_UAT.md](MVP_UAT.md). Fixed-candidate qualification and production acceptance remain open; older `c77e42a` packages contain B3. Compatibility expansion stays frozen.\
+**Status:** Feature-complete source; user acceptance is in progress. B1/B2, aborted-upload integrity, B3 and the later [split-cookie defect B4](MVP_UAT_SPLIT_COOKIES.md) are fixed. B4 passes current default 202 Rust/41 Python validation and live Nextcloud login/file workflows. The selected PHP target is now staging Laravel through private Apache fallback; its owner-reported workflow and Nextcloud browser login/file workflows pass. The new private build still needs its own reproducible public-release package. Older `72d2562` packages contain B4; `c77e42a` also contains B3. Compatibility expansion stays frozen.\
 **Requirements baseline:** [ZUBIO_PROJECT_SPEC.md](ZUBIO_PROJECT_SPEC.md). Zubio-owned Rust must forbid unsafe code; third-party dependencies may contain unsafe internals under the dependency policy below. This replaces the earlier blanket dependency ban.
 
 ## Current delivery order
