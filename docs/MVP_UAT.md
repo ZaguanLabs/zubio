@@ -61,6 +61,22 @@ Then prepare controlled test deployment and rollback under the separate public
 release safeguards. Performance measurement and tuning come last, before widening
 traffic. Finite limits, backpressure, timeouts and security checks stay enforced.
 
+**31 October availability check:** all five existing private units are active,
+ready at generation 1, disabled at boot and have zero automatic restarts. Their
+running binary matches the pinned fixed candidate and all installed manifests
+pass. Seven bounded, normally verified TLS 1.3/HTTP/1.1 requests return the
+expected root pages, Nextcloud redirect, status and login page. This is readiness
+evidence, not authenticated acceptance. No service/configuration change or
+performance test was needed. The first helper fails before HTTP requests on
+connection context management and numeric sudo-user lookup; its corrected second
+attempt passes, with both records retained privately.
+
+The consolidated owner instructions are in
+`private/mvp-functional-acceptance-20261031/OWNER_ACCEPTANCE.md`, with one existing
+browser command per site, disposable-data boundaries and the remaining workflows.
+PHP/Nextcloud authenticated acceptance still needs owner execution or identified
+test accounts/data. No credentials or application mutations were submitted.
+
 ## Candidate and preparation
 
 Use the [fixed UAT/review package](MVP_FIXED_CANDIDATE_PACKAGE.md) and its

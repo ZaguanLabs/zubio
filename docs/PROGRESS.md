@@ -4173,3 +4173,22 @@ M6/public rollout complete.
 
 Documentation only: no runtime, dependency, test, service, routing or firewall
 change. No new benchmark or implementation work is started.
+
+## Functional acceptance readiness and owner workflow handoff
+
+31 October 2026. Proceed with ordinary acceptance, keeping performance deferred.
+Read-only SSH checks find all five existing private profiles active/ready at
+generation 1, disabled at boot, zero automatic restarts, installed manifests
+passing and running executable matching the fixed candidate. Seven bounded
+TLS-verified HTTP/1.1 GETs pass: each root plus deployed Nextcloud status/login.
+Existing detailed functional evidence is reused; no benchmark or corpus repeat.
+
+The initial helper fails before HTTP on unsupported connection context handling
+and numeric sudo-user lookup. Preserve it; use explicit connection cleanup and
+numeric UID syntax in a separate corrected attempt, which passes. No Zubio
+source or service change is needed. Check existing launcher syntax/inputs and
+prepare a single protected owner handoff with five commands and disposable-data
+workflows. Ask how to complete PHP/Nextcloud authenticated checks: owner browser
+execution or dedicated credentials/data supplied through a protected path.
+Neither authentication nor mutation is attempted without that input. Readiness
+is not owner acceptance. Public deployment remains pending separately.
