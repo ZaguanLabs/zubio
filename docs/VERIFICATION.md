@@ -1,6 +1,6 @@
 # Behavioral verification
 
-`zubio verify` compares an explicitly supplied deterministic corpus. The default
+`zubio-verify` compares an explicitly supplied deterministic corpus. The default
 is read-only; an explicit disposable mode supports request bodies and mutations.
 It opens fresh HTTP/1 connections to numeric addresses while sending each case's
 public Host and, for HTTPS, checking its public TLS name. It never discovers
@@ -9,7 +9,7 @@ those cases; application/security suites and production qualification remain
 separate gates.
 
 ```console
-zubio verify \
+zubio-verify \
   --baseline https://127.0.0.1:8443 \
   --candidate https://127.0.0.1:9443 \
   --ca-file /protected/public-trust-roots.pem \
@@ -88,7 +88,7 @@ are required. A mismatch returns `E_VERIFY_DISPOSABLE` before any connection.
 This keeps a supplied mutation manifest from changing the default invocation.
 
 ```console
-zubio verify --disposable \
+zubio-verify --disposable \
   --baseline http://127.0.0.1:8443 \
   --candidate http://127.0.0.1:9443 \
   --cases /protected/disposable-cases.toml \

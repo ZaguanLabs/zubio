@@ -4261,3 +4261,40 @@ acceptance blocker is closed. Current private build identities, retained failure
 and limits are in MVP_UAT_SPLIT_COOKIES.md and the existing canary/UAT records.
 Required external sync, broader integrations and scoped public release work
 remain qualification; performance is still last.
+
+
+## Separate serving runtime from operator executables
+
+1 November 2026. Implement the owner-approved binary extraction: the root zubio
+package keeps all serving modules; three new workspace packages own zubioctl
+(control client/check/doctor), zubio-migrate (discovery/conversion) and zubio-verify
+(comparison). Retain native validation/preflight in startup and atomic reload.
+Share existing native policy and safe descriptor I/O through a narrow library
+API rather than duplicating security logic. Preserve schema, control bytes,
+reports, exit codes, unsupported conversion blockers and mutation opt-in.
+
+Root normal/build dependencies exclude operator packages, glob and sha2; the
+new CI boundary checker enforces that closure and runtime source exclusion.
+Root dev dependencies retain cross-package integration coverage. Pin workspace
+path versions explicitly; all 169 upstream package/version/source/checksum
+entries remain identical. All 213 existing test functions remain and extracted
+parser/migration/verifier modules are byte-identical. Update test callers to
+actual tool binaries, run serving with empty PATH and exercise reload via the
+real administrator executable. Four boundary tests are added.
+
+The first unconstrained linker run is interrupted before tests under local
+memory pressure; preserve it and resume with two jobs. Validation passes 206
+Rust tests (eleven existing external fixtures ignored), 41 Python tests, format,
+strict workspace Clippy and 19 owned roots/compiler unsafe-negative control.
+Runtime-only and complete release builds pass. The runtime rejects old operator
+subcommands and the administrator validates the example schema. No serving
+protocol behavior, dependency policy, test assertion or unsafe restriction is
+weakened. No performance benchmark is run.
+
+Update the supplied systemd unit, explicit fixture tool inputs/hashes, current
+CLI/service docs and four-artifact reproducibility checker. Repair moved source
+links while retaining historical package/result identities. Current canaries
+remain on their previously qualified monolithic build; installing the extracted
+runtime requires its matched administrator and reviewed unit/hook changes.
+Publish the command map and validation scope in BINARY_LAYOUT.md. Protected
+build/test and interruption records remain outside Git.

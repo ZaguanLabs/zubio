@@ -27,13 +27,19 @@ passes source validation and actual Nextcloud login/file workflows in Brave.
 The earlier `72d2562` executable/package contains B4 and retains historical
 status; its reproducibility result does not qualify the new private build.
 
+Zubio now builds four executables with separate package dependencies:
+`zubio` serves traffic, `zubioctl` administers it, `zubio-migrate` imports source
+configuration, and `zubio-verify` compares behavior. See
+[the binary layout and command mapping](docs/BINARY_LAYOUT.md). Native validation
+and all serving modules remain together in the runtime.
+
 The non-root systemd service and deployment/rollback procedures are in
 [OPERATIONS.md](docs/OPERATIONS.md) and [ROLLBACK.md](docs/ROLLBACK.md).
 
 ```console
-cargo build --locked
-cargo run --locked -- check --config config/zubio.example.toml --schema-only
-cargo run --locked -- migrate nginx --source /snapshot/nginx/nginx.conf --inspect --json
+cargo build --workspace --bins --locked
+cargo run -p zubioctl --locked -- check --config config/zubio.example.toml --schema-only
+cargo run -p zubio-migrate --locked -- nginx --source /snapshot/nginx/nginx.conf --inspect --json
 ```
 
 The example uses placeholder `.test` names and endpoints. Current inspection

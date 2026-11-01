@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-use zubio::{
+use zubio_migrate::{
     discovery::{self, Budgets, Options, Report, SourceKind},
     migration,
 };
@@ -3222,9 +3222,9 @@ fn cli_exports_only_explicit_dry_runs_and_rejects_overwrite_and_missing_contract
     let contract = scratch.write("deployment.toml", &profile)?;
     let output = scratch.path().join("export");
     let cli = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+        let mut command = Command::new(common::tool_binary("zubio-migrate"));
         command
-            .args(["migrate", "apache", "--source"])
+            .args(["apache", "--source"])
             .arg(scratch.path().join("source/server.conf"));
         command
     };

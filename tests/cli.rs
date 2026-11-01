@@ -5,7 +5,7 @@ mod common;
 use std::process::Command;
 
 fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_zubio"))
+    Command::new(common::tool_binary("zubioctl"))
 }
 
 #[test]
@@ -64,7 +64,14 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
             .code(),
         Some(2)
     );
-    assert_eq!(cli().arg("run").output()?.status.code(), Some(2));
+    assert_eq!(
+        Command::new(env!("CARGO_BIN_EXE_zubio"))
+            .arg("run")
+            .output()?
+            .status
+            .code(),
+        Some(2)
+    );
     assert_eq!(cli().arg("doctor").output()?.status.code(), Some(2));
     Ok(())
 }
@@ -174,7 +181,7 @@ root = {:?}
             "ulimit -n 64 || exit 77; exec \"$@\"",
             "zubio-doctor-fixture",
         ])
-        .arg(env!("CARGO_BIN_EXE_zubio"))
+        .arg(common::tool_binary("zubioctl"))
         .args(["doctor", "--json", "--config"])
         .arg(&config)
         .output()?;
@@ -215,8 +222,8 @@ fn snapshot_cli_maps_absolute_sources_and_rejects_a_second_root()
     let scratch = common::Scratch::new()?;
     let source = scratch.write("etc/nginx/nginx.conf", "include /etc/nginx/site.conf;\n")?;
     scratch.write("etc/nginx/site.conf", "http { server { deny all; } }\n")?;
-    let output = cli()
-        .args(["migrate", "nginx", "--inspect", "--json", "--source"])
+    let output = Command::new(common::tool_binary("zubio-migrate"))
+        .args(["nginx", "--inspect", "--json", "--source"])
         .arg(&source)
         .arg("--snapshot-root")
         .arg(scratch.path())
@@ -234,8 +241,8 @@ fn snapshot_cli_maps_absolute_sources_and_rejects_a_second_root()
             .iter()
             .any(|r| r["directive"] == "deny" && r["parent"].is_number())
     );
-    let conflict = cli()
-        .args(["migrate", "nginx", "--inspect", "--source"])
+    let conflict = Command::new(common::tool_binary("zubio-migrate"))
+        .args(["nginx", "--inspect", "--source"])
         .arg(source)
         .arg("--snapshot-root")
         .arg(scratch.path())
@@ -253,16 +260,16 @@ fn migration_requires_inspect_and_never_overwrites_reports_or_source()
     let source = scratch.write("nginx.conf", "http { server { deny all; } }\n")?;
     let report = scratch.path().join("report.json");
     assert_eq!(
-        cli()
-            .args(["migrate", "nginx", "--source"])
+        Command::new(common::tool_binary("zubio-migrate"))
+            .args(["nginx", "--source"])
             .arg(&source)
             .output()?
             .status
             .code(),
         Some(2)
     );
-    let output = cli()
-        .args(["migrate", "nginx", "--inspect", "--json", "--source"])
+    let output = Command::new(common::tool_binary("zubio-migrate"))
+        .args(["nginx", "--inspect", "--json", "--source"])
         .arg(&source)
         .arg("--report")
         .arg(&report)
@@ -274,8 +281,8 @@ fn migration_requires_inspect_and_never_overwrites_reports_or_source()
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&report)?.permissions().mode() & 0o077, 0);
     assert_eq!(
-        cli()
-            .args(["migrate", "nginx", "--inspect", "--source"])
+        Command::new(common::tool_binary("zubio-migrate"))
+            .args(["nginx", "--inspect", "--source"])
             .arg(&source)
             .arg("--report")
             .arg(&report)
@@ -286,8 +293,8 @@ fn migration_requires_inspect_and_never_overwrites_reports_or_source()
     );
     assert_eq!(std::fs::read(report)?, original);
     assert_eq!(
-        cli()
-            .args(["migrate", "nginx", "--inspect", "--source"])
+        Command::new(common::tool_binary("zubio-migrate"))
+            .args(["nginx", "--inspect", "--source"])
             .arg(&source)
             .arg("--report")
             .arg(&source)
@@ -318,15 +325,35 @@ fn nonregular_configuration_inputs_do_not_block_on_fifos() -> Result<(), Box<dyn
     // An internal read call with O_NONBLOCK must reject a FIFO without a writer.
     assert!(zubio::config::load(&fifo).is_err());
     assert!(
-        zubio::discovery::inspect(zubio::discovery::Options {
-            kind: zubio::discovery::SourceKind::Nginx,
+        zubio_migrate::discovery::inspect(zubio_migrate::discovery::Options {
+            kind: zubio_migrate::discovery::SourceKind::Nginx,
             source: fifo,
             root: Some(scratch.path().into()),
             snapshot_root: None,
             server_root: None,
-            budgets: zubio::discovery::Budgets::default(),
+            budgets: zubio_migrate::discovery::Budgets::default(),
         })
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn runtime_cli_excludes_operator_commands() -> Result<(), Box<dyn std::error::Error>> {
+    let binary = env!("CARGO_BIN_EXE_zubio");
+    let help = Command::new(binary).arg("--help").output()?;
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout)?;
+    for command in ["check", "doctor", "status", "reload", "migrate", "verify"] {
+        assert!(
+            !help
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(command))
+        );
+        assert_eq!(
+            Command::new(binary).arg(command).output()?.status.code(),
+            Some(2)
+        );
+    }
     Ok(())
 }

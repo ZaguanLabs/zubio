@@ -24,13 +24,13 @@ hashes; an include dump is supplemental evidence, not effective access policy.
 Do not copy private keys or application credentials into a report or git.
 
 ```console
-zubio migrate apache --inspect \
+zubio-migrate apache --inspect \
   --source /protected/snapshot/etc/httpd/conf/httpd.conf \
   --snapshot-root /protected/snapshot \
   --server-root /etc/httpd \
   --report /protected/new-apache-report.json
 
-zubio migrate nginx --inspect \
+zubio-migrate nginx --inspect \
   --source /protected/snapshot/etc/nginx/nginx.conf \
   --snapshot-root /protected/snapshot \
   --report /protected/new-nginx-report.json
@@ -137,7 +137,7 @@ tool validates shape/source binding, not remote attestation or provenance truth.
 It never executes a server/DSO. See the [exact trust boundary](ADR_APACHE_MODULES.md).
 
 ```console
-zubio migrate apache --inspect \
+zubio-migrate apache --inspect \
   --source /protected/snapshot/etc/httpd/conf/httpd.conf \
   --snapshot-root /protected/snapshot \
   --apache-modules /protected/observed-modules.json \

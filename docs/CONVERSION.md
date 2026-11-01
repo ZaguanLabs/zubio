@@ -66,7 +66,7 @@ source auth, rewrite, include, path, TLS or header rule. Explicit fallback recor
 application rules as retained by Apache instead of claiming native equivalence.
 
 ```console
-zubio migrate apache --dry-run \
+zubio-migrate apache --dry-run \
   --source /protected/snapshot/etc/httpd/conf/httpd.conf \
   --snapshot-root /protected/snapshot \
   --deployment /protected/site-deployment.toml \

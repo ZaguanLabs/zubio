@@ -347,8 +347,8 @@ fn module_evidence_cli_is_explicit_redacted_and_preserves_namespace_confinement(
     let base = discovery::inspect(opts)?;
     let evidence = observed_modules(&base, &["fixture_module"])?;
     let path = s.write("modules.json", std::str::from_utf8(&evidence)?)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_zubio"))
-        .args(["migrate", "apache", "--inspect", "--source"])
+    let output = Command::new(common::tool_binary("zubio-migrate"))
+        .args(["apache", "--inspect", "--source"])
         .arg(s.path().join("etc/httpd/httpd.conf"))
         .arg("--snapshot-root")
         .arg(s.path())
@@ -367,8 +367,8 @@ fn module_evidence_cli_is_explicit_redacted_and_preserves_namespace_confinement(
             .any(|r| r["code"] == "E_MIME_SOURCE")
     );
     assert!(!String::from_utf8(output.stdout)?.contains("fixture_module"));
-    let output = Command::new(env!("CARGO_BIN_EXE_zubio"))
-        .args(["migrate", "nginx", "--inspect", "--source"])
+    let output = Command::new(common::tool_binary("zubio-migrate"))
+        .args(["nginx", "--inspect", "--source"])
         .arg(s.path().join("does-not-exist.conf"))
         .arg("--apache-modules")
         .arg(path)
@@ -465,14 +465,16 @@ fn source_fingerprint_is_portable_across_physical_snapshot_roots_and_tracks_byte
     let second = common::Scratch::new()?;
     let inspect = |scratch: &common::Scratch| -> Result<_, Box<dyn std::error::Error>> {
         let source = scratch.write("etc/nginx/nginx.conf", "include /etc/nginx/site.conf;\n")?;
-        Ok(zubio::discovery::inspect(zubio::discovery::Options {
-            kind: zubio::discovery::SourceKind::Nginx,
-            source,
-            root: None,
-            snapshot_root: Some(scratch.path().into()),
-            server_root: None,
-            budgets: zubio::discovery::Budgets::default(),
-        })?)
+        Ok(zubio_migrate::discovery::inspect(
+            zubio_migrate::discovery::Options {
+                kind: zubio_migrate::discovery::SourceKind::Nginx,
+                source,
+                root: None,
+                snapshot_root: Some(scratch.path().into()),
+                server_root: None,
+                budgets: zubio_migrate::discovery::Budgets::default(),
+            },
+        )?)
     };
     first.write("etc/nginx/site.conf", "http { server { deny all; } }\n")?;
     second.write("etc/nginx/site.conf", "http { server { deny all; } }\n")?;
@@ -488,7 +490,7 @@ fn source_fingerprint_is_portable_across_physical_snapshot_roots_and_tracks_byte
 }
 
 use common::Scratch;
-use zubio::discovery::{self, Budgets, Disposition, Options, SourceKind};
+use zubio_migrate::discovery::{self, Budgets, Disposition, Options, SourceKind};
 
 fn options(scratch: &Scratch, source: &str, kind: SourceKind) -> Options {
     Options {

@@ -16,7 +16,7 @@ fn values<'a>(response: &'a str, key: &str) -> Vec<&'a str> {
 #[test]
 #[ignore = "requires reviewed Apache/nginx, PHP-FPM and session support; see ADR_PHP_CONVERSION.md"]
 fn real_source_php_entries_match_approved_scripts_on_real_fpm() -> Result {
-    use zubio::{discovery::SourceKind, migration};
+    use zubio_migrate::{discovery::SourceKind, migration};
     let mut paired = 0usize;
     for kind in [SourceKind::Apache, SourceKind::Nginx] {
         for unix in [false, true] {
@@ -353,7 +353,7 @@ fn real_source_php_entries_match_approved_scripts_on_real_fpm() -> Result {
                 paired += 1;
                 let deadline = Instant::now() + Duration::from_secs(3);
                 loop {
-                    let status = zubio::server::control(&output.join("zubio.toml"), false)?;
+                    let status = zubioctl::control(&output.join("zubio.toml"), false)?;
                     if status["active_requests"] == 0
                         && status["upstream_connections"] == 0
                         && status["spool_uploads_active"] == 0

@@ -271,14 +271,14 @@ pub(crate) fn select<'a>(site: &'a Site, path: &str) -> Option<(usize, &'a Route
         .map(|(_, _, index, route)| (index, route))
 }
 
-pub(crate) fn path_prefix(path: &str, prefix: &str) -> bool {
+pub fn path_prefix(path: &str, prefix: &str) -> bool {
     path == prefix
         || path
             .strip_prefix(prefix)
             .is_some_and(|rest| prefix.ends_with('/') || rest.starts_with('/'))
 }
 
-pub(crate) fn protected(path: &str, allowed_well_known: &[String]) -> bool {
+pub fn protected(path: &str, allowed_well_known: &[String]) -> bool {
     path.trim_start_matches('/')
         .split('/')
         .enumerate()
@@ -310,7 +310,7 @@ pub(crate) fn protected(path: &str, allowed_well_known: &[String]) -> bool {
         })
 }
 
-pub(crate) fn script_source(path: &str) -> bool {
+pub fn script_source(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [
         ".php", ".php3", ".php4", ".php5", ".php7", ".php8", ".phtml", ".phar", ".inc",

@@ -3,7 +3,7 @@
 use http::{HeaderMap, StatusCode, Version, header};
 
 /// Inspect framing before removing hop-by-hop fields. Never erase evidence.
-pub(crate) fn response(headers: &HeaderMap, version: Version) -> Result<Option<u64>, StatusCode> {
+pub fn response(headers: &HeaderMap, version: Version) -> Result<Option<u64>, StatusCode> {
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let length = lengths.next();
     if lengths.next().is_some() {

@@ -251,7 +251,7 @@ pub enum HeaderOperation {
     Remove,
 }
 
-pub(crate) fn configurable_response_header(name: &str) -> bool {
+pub fn configurable_response_header(name: &str) -> bool {
     http::HeaderName::from_bytes(name.as_bytes()).is_ok()
         && name.len() <= 64
         && !name.to_ascii_lowercase().starts_with("sec-websocket-")
@@ -327,7 +327,7 @@ pub struct Access {
 }
 
 impl Access {
-    pub(crate) fn permits(&self, peer: IpAddr) -> bool {
+    pub fn permits(&self, peer: IpAddr) -> bool {
         !self.deny.iter().any(|net| net.contains(&peer))
             && self
                 .allow
@@ -616,7 +616,7 @@ impl ValidatedConfig {
 
 /// A diagnostic snapshot using effective credentials, never an authorization
 /// token for a later filesystem operation. Runtime opens/connects still decide.
-pub(crate) fn effective_access(path: &Path, access: rustix::fs::Access) -> bool {
+pub fn effective_access(path: &Path, access: rustix::fs::Access) -> bool {
     rustix::fs::accessat(rustix::fs::CWD, path, access, rustix::fs::AtFlags::EACCESS).is_ok()
 }
 
@@ -1194,7 +1194,7 @@ fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-pub(crate) fn valid_hostname(s: &str) -> bool {
+pub fn valid_hostname(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
         && s.split('.').all(|label| {
@@ -1208,7 +1208,7 @@ pub(crate) fn valid_hostname(s: &str) -> bool {
         })
 }
 
-pub(crate) fn valid_authority(s: &str) -> bool {
+pub fn valid_authority(s: &str) -> bool {
     !s.contains('@')
         && !s.bytes().any(|b| b.is_ascii_control())
         && s.parse::<http::uri::Authority>().ok().is_some_and(|a| {
@@ -1282,7 +1282,7 @@ fn valid_index(s: &str) -> bool {
             .any(|c| c.is_ascii_control() || matches!(c, b'/' | b'\\' | b'%' | b'?' | b'#'))
 }
 
-pub(crate) fn valid_redirect(s: &str) -> bool {
+pub fn valid_redirect(s: &str) -> bool {
     if s.len() > 8192
         || s.bytes()
             .any(|b| b.is_ascii_control() || matches!(b, b'\\' | b' '))
@@ -1299,14 +1299,14 @@ pub(crate) fn valid_redirect(s: &str) -> bool {
     })
 }
 
-pub(crate) fn valid_redirect_prefix(s: &str) -> bool {
+pub fn valid_redirect_prefix(s: &str) -> bool {
     valid_route_path(s)
         && !s.contains("//")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
 }
 
-pub(crate) fn redirect_append_target(s: &str) -> bool {
+pub fn redirect_append_target(s: &str) -> bool {
     valid_redirect(s)
         && s.split_once("://").is_some_and(|(_, rest)| {
             rest.split(['?', '#'])

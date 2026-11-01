@@ -285,7 +285,7 @@ fn source_request(address: SocketAddr, path: &str, authenticated: bool) -> Resul
 #[test]
 #[ignore = "requires explicitly reviewed Apache executable and module directory"]
 fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Result {
-    use zubio::{discovery::SourceKind, migration};
+    use zubio_migrate::{discovery::SourceKind, migration};
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
@@ -419,14 +419,14 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
         "loaded_modules":["headers_module"],
         "module_aliases":[alias["alias_fact"]],
     }))?;
-    let source = zubio::discovery::inspect_with_modules(
-        zubio::discovery::Options {
+    let source = zubio_migrate::discovery::inspect_with_modules(
+        zubio_migrate::discovery::Options {
             kind: SourceKind::Apache,
             source: scratch.path().join("source/server.conf"),
             root: Some(scratch.path().join("source")),
             snapshot_root: None,
             server_root: None,
-            budgets: zubio::discovery::Budgets::default(),
+            budgets: zubio_migrate::discovery::Budgets::default(),
         },
         &evidence,
     )?;
@@ -520,11 +520,11 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
 }
 
 fn source_command(
-    kind: zubio::discovery::SourceKind,
+    kind: zubio_migrate::discovery::SourceKind,
     source_text: &str,
     scratch: &common::Scratch,
 ) -> Result<Command> {
-    use zubio::discovery::SourceKind;
+    use zubio_migrate::discovery::SourceKind;
     let httpd = required("ZUBIO_TEST_HTTPD")?;
     let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
     let nginx_binary = required("ZUBIO_TEST_NGINX")?;
@@ -654,7 +654,8 @@ fn source_command(
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_apache_listen_protocol_labels_and_implicit_tls_boundary() -> Result {
-    use zubio::{discovery::SourceKind, migration, verify};
+    use zubio_migrate::{discovery::SourceKind, migration};
+    use zubio_verify::verify;
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
@@ -732,7 +733,7 @@ fn real_apache_listen_protocol_labels_and_implicit_tls_boundary() -> Result {
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_address_policies_match_decisions_and_backend_admission() -> Result {
-    use zubio::{discovery::SourceKind, migration};
+    use zubio_migrate::{discovery::SourceKind, migration};
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
@@ -955,7 +956,7 @@ fn real_source_address_policies_match_decisions_and_backend_admission() -> Resul
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_literal_response_headers_preserve_tables_inheritance_and_statuses() -> Result {
-    use zubio::{discovery::SourceKind, migration};
+    use zubio_migrate::{discovery::SourceKind, migration};
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
@@ -1135,7 +1136,7 @@ fn real_source_literal_response_headers_preserve_tables_inheritance_and_statuses
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_literal_redirects_preserve_targets_order_and_content_boundaries() -> Result {
-    use zubio::{discovery::SourceKind, migration};
+    use zubio_migrate::{discovery::SourceKind, migration};
     if rustix::process::geteuid().is_root() {
         return Err("source comparison must run unprivileged".into());
     }
@@ -1459,7 +1460,7 @@ fn real_source_literal_redirects_preserve_targets_order_and_content_boundaries()
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_static_roots_preserve_files_mime_indexes_redirects_and_conditions() -> Result {
-    use zubio::{discovery::SourceKind, migration};
+    use zubio_migrate::{discovery::SourceKind, migration};
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
@@ -1691,7 +1692,8 @@ fn real_source_static_roots_preserve_files_mime_indexes_redirects_and_conditions
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result {
-    use zubio::{discovery::SourceKind, migration, verify};
+    use zubio_migrate::{discovery::SourceKind, migration};
+    use zubio_verify::verify;
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }
@@ -1855,7 +1857,8 @@ fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result
 #[test]
 #[ignore = "requires explicitly reviewed Apache/nginx executables and Apache module directory"]
 fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
-    use zubio::{discovery::SourceKind, migration, verify};
+    use zubio_migrate::{discovery::SourceKind, migration};
+    use zubio_verify::verify;
     if rustix::process::geteuid().is_root() {
         return Err("source comparison fixture must run unprivileged".into());
     }

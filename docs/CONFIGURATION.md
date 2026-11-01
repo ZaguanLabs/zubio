@@ -1,4 +1,8 @@
-# Native configuration and discovery CLI
+# Native configuration and operator commands
+
+The [binary layout](BINARY_LAYOUT.md) separates runtime and operator commands.
+`zubio run` serves traffic; `zubioctl` provides check/doctor/status/reload,
+`zubio-migrate` handles source configurations and `zubio-verify` runs comparisons.
 
 **Current implementation:** configuration/discovery, HTTP/TLS static serving
 and fixed TCP/Unix HTTP proxying with pooling, streaming, SSE and HTTP/1.1
@@ -16,13 +20,13 @@ The evolving pre-release schema is version 1; unknown features/keys fail closed.
 Build and try the repository example:
 
 ```console
-cargo build --locked
-cargo run --locked -- check --config config/zubio.example.toml --schema-only
-cargo run --locked -- check --config /absolute/path/zubio.toml
-cargo run --locked -- check --config /absolute/path/zubio.toml --json
-cargo run --locked -- doctor --config /absolute/path/zubio.toml --json
-cargo run --locked -- migrate apache --source /snapshot/httpd/conf/httpd.conf --root /snapshot/httpd --server-root /snapshot/httpd --inspect
-cargo run --locked -- migrate nginx --source /snapshot/nginx/nginx.conf --root /snapshot/nginx --inspect --json --report /protected/new-report.json
+cargo build --workspace --bins --locked
+cargo run -p zubioctl --locked -- check --config config/zubio.example.toml --schema-only
+cargo run -p zubioctl --locked -- check --config /absolute/path/zubio.toml
+cargo run -p zubioctl --locked -- check --config /absolute/path/zubio.toml --json
+cargo run -p zubioctl --locked -- doctor --config /absolute/path/zubio.toml --json
+cargo run -p zubio-migrate --locked -- apache --source /snapshot/httpd/conf/httpd.conf --root /snapshot/httpd --server-root /snapshot/httpd --inspect
+cargo run -p zubio-migrate --locked -- nginx --source /snapshot/nginx/nginx.conf --root /snapshot/nginx --inspect --json --report /protected/new-report.json
 ```
 
 The check, doctor and inspect commands do not bind listeners, connect to upstreams, execute server
@@ -42,7 +46,7 @@ PATH --output DIR` compiles the documented proxy subset into a new private stagi
 directory, without activation. See [CONVERSION.md](CONVERSION.md) for the contract,
 source fingerprint, strict policy differences, scope blockers and output gates.
 
-`verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH] [--disposable]`
+`zubio-verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH] [--disposable]`
 actively connects only to the explicit numeric-IP HTTP(S) targets. Its manifest
 sets public Host/SNI, expected statuses and deterministic comparisons. It defaults
 to read-only requests. Bounded bodies/mutations require both `--disposable` and
@@ -65,7 +69,7 @@ socket identity, bind a port or validate CA trust. TLS preflight
 now rejects expired/not-yet-valid chain certificates. Request-time file
 confinement belongs to the runtime, not the check command.
 
-`doctor --config PATH [--json]` adds effective UID/GID, certificate expiry warnings
+`zubioctl doctor --config PATH [--json]` adds effective UID/GID, certificate expiry warnings
 (30 days), configured admission/spool budgets, NOFILE planning headroom, runtime
 filesystem capacity and Unix-socket metadata. It uses the same preflight as
 `check` and startup. Report version 1 keeps endpoint paths/authorities/key data
@@ -357,10 +361,10 @@ The example uses placeholder endpoints that must be replaced with actual local
 resources. Prepare the private runtime directory as the service user, then:
 
 ```console
-zubio check --config /absolute/path/zubio.toml
+zubioctl check --config /absolute/path/zubio.toml
 zubio run --config /absolute/path/zubio.toml
-zubio status --config /absolute/path/zubio.toml
-zubio reload --config /absolute/path/zubio.toml
+zubioctl status --config /absolute/path/zubio.toml
+zubioctl reload --config /absolute/path/zubio.toml
 ```
 
 `run` binds all listeners before accepting work. Static GET/HEAD uses anchored
@@ -573,7 +577,7 @@ disposable-data workflows remain required M3 work.
 The [FPM example](../config/zubio-fpm.example.toml) is a complete development
 configuration with explicit placeholder paths/names and a Unix endpoint. Replace
 the entire endpoint table for private TCP; never mix its fields. Inspect it with
-`zubio check --config config/zubio-fpm.example.toml --schema-only`; use ordinary
+`zubioctl check --config config/zubio-fpm.example.toml --schema-only`; use ordinary
 preflight after replacing all deployment placeholders.
 
 Fixed mappings open only a named regular `.php` file below a prepared directory

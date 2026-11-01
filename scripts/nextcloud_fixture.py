@@ -180,6 +180,7 @@ class Fixture:
         self.fpm_binary = root / "php-fpm"
         self.httpd = root / "httpd"
         self.zubio = root / "zubio"
+        self.zubioctl = root / "zubioctl"
         self.identities = {}
         self.curl = None
         if args.curl:
@@ -191,7 +192,8 @@ class Fixture:
                 raise ValueError("curl lacks the required HTTP/2 capability")
             write(output / "curl-version.txt", version.decode())
         for name, source, target in (("php", args.php, self.php), ("fpm", args.fpm, self.fpm_binary),
-                                     ("httpd", args.httpd, self.httpd), ("zubio", args.zubio, self.zubio)):
+                                     ("httpd", args.httpd, self.httpd), ("zubio", args.zubio, self.zubio),
+                                     ("zubioctl", args.zubioctl, self.zubioctl)):
             self.identities[name] = stage(source, target)
         self.app, self.archive = unpack(args.archive, args.archive_sha256, root)
         for name in ("ini.d", "sessions", "uploads", "data", "probe", "native"):
@@ -446,7 +448,7 @@ request_buffering = true
         write(root / "zubio.toml", native)
         write(output / "zubio-config.txt", native)
         with private_file(output / "zubio-check.log") as diagnostics:
-            subprocess.run([str(self.zubio), "check", "--config", str(root / "zubio.toml")],
+            subprocess.run([str(self.zubioctl), "check", "--config", str(root / "zubio.toml")],
                            cwd=root, env=environment(root), stdout=diagnostics, stderr=diagnostics,
                            timeout=10, check=True)
         reservations[2].close()

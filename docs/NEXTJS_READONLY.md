@@ -7,6 +7,12 @@ The original checkpoint-39 evidence below is preserved; the validated-authority
 repeat and its new artifact identity are recorded below. Checkpoint 42's
 source-applicability work does not rerun or change those runtime results.
 
+**Current checker inputs:** the split executables require explicit `zubioctl`
+and `zubioctl_sha256` fields beside `zubio` and `zubio_sha256` in the strict
+fixture specification. Both binaries are independently staged/hash-checked;
+preflight uses `zubioctl check`, serving uses `zubio run`. Historical results
+below predate this extraction and keep their original input/artifact identities.
+
 ## Application and boundary
 
 Select source occurrence **379**, with installed Next.js **16.3.4**, in fingerprint

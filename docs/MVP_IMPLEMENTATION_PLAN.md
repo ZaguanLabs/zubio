@@ -4,6 +4,11 @@
 **Status:** Feature-complete source; user acceptance is in progress. B1/B2, aborted-upload integrity, B3 and the later [split-cookie defect B4](MVP_UAT_SPLIT_COOKIES.md) are fixed. B4 passes current default 202 Rust/41 Python validation and live Nextcloud login/file workflows. The selected PHP target is now staging Laravel through private Apache fallback; its owner-reported workflow and Nextcloud browser login/file workflows pass. The new private build still needs its own reproducible public-release package. Older `72d2562` packages contain B4; `c77e42a` also contains B3. Compatibility expansion stays frozen.\
 **Requirements baseline:** [ZUBIO_PROJECT_SPEC.md](ZUBIO_PROJECT_SPEC.md). Zubio-owned Rust must forbid unsafe code; third-party dependencies may contain unsafe internals under the dependency policy below. This replaces the earlier blanket dependency ban.
 
+**1 November packaging update:** [runtime/operator extraction](BINARY_LAYOUT.md)
+provides `zubio`, `zubioctl`, `zubio-migrate` and `zubio-verify` as separate
+packages. Serving modules, native schema, control protocol and security policy
+stay intact. This does not add an MVP feature or change deployed canaries.
+
 ## Current delivery order
 
 31 October 2026. **Implementation is feature-complete. Functional owner acceptance is open;

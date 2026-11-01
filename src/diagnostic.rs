@@ -14,7 +14,7 @@ pub struct Location {
 }
 
 impl Location {
-    pub(crate) fn new(path: &Path, text: &str, span: Range<usize>) -> Self {
+    pub fn new(path: &Path, text: &str, span: Range<usize>) -> Self {
         let start = span.start.min(text.len());
         let prefix = text.get(..start).unwrap_or_default();
         Self {
@@ -38,7 +38,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub(crate) fn new(
+    pub fn new(
         code: &'static str,
         message: impl Into<String>,
         path: &Path,

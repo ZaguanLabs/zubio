@@ -8,10 +8,16 @@ Locked offline metadata resolution from the older unchanged dependency export
 is not an additional build or a new reproducibility claim.
 
 The [checker](../scripts/check_reproducible.py) builds one committed revision
-twice with separate source and target directories. It compares executable
-SHA-256 and size, exact Rust/Cargo versions, compiler executable hashes, lockfile
+twice with separate source and target directories. It compares all four executable
+SHA-256 values and sizes, exact Rust/Cargo versions, compiler executable hashes, lockfile
 and toolchain-file hashes. A mismatch or failed/incomplete build exits nonzero.
 No release is activated or installed by this command.
+
+Current report version 2 compares `zubio`, `zubioctl`, `zubio-migrate` and
+`zubio-verify` in each clean build. The `binaries` map records each executable's
+size/hash; runtime fields and the `zubio-a`/`zubio-b` artifact names remain for
+receipt compatibility. Older single-binary reports retain their original scope.
+A new checker does not qualify an older source revision that lacks these targets.
 
 ## Run and retain the evidence
 
@@ -29,7 +35,7 @@ python3 scripts/check_reproducible.py \
 
 The output directory must not exist; its parent must already exist. It is
 created 0700 and contains a 0600 source archive, checker copy, compiler logs and JSON report,
-plus two 0700 executable artifacts. Protect the parent and retained evidence.
+plus two sets of four 0700 executable artifacts. Protect the parent and retained evidence.
 For a review/rollback record, use the report's resolved full commit hash rather
 than relying on a moving branch name. Uncommitted files, existing build outputs,
 private configuration, certificates and application data are excluded by
@@ -58,7 +64,7 @@ comparison is inferred from one build or a preexisting artifact.
 
 ## Fixed inputs and scope
 
-The build uses `cargo build --release --locked --offline --jobs 2 --bin zubio`,
+The build uses `cargo build --release --locked --offline --jobs 2 --workspace --bins`,
 with the commit's exact installed Rust/Cargo executables and explicit RUSTC.
 It rejects a version mismatch instead of silently substituting another compiler.
 The committed release profile continues to enable arithmetic overflow checks.

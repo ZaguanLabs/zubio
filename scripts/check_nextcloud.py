@@ -359,7 +359,7 @@ def expired(*_args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("archive", "php", "fpm", "php-extensions", "httpd", "apache-modules", "zubio", "output"):
+    for name in ("archive", "php", "fpm", "php-extensions", "httpd", "apache-modules", "zubio", "zubioctl", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--archive-sha256", required=True)
     parser.add_argument("--curl", type=Path, help="also run the corpus over checked HTTP/2 with this inspected curl")
@@ -370,7 +370,7 @@ def main():
     os.umask(0o077)
     if args.curl:
         args.curl = plain_path(args.curl.resolve(strict=True))
-    for name in ("archive", "php", "fpm", "php_extensions", "httpd", "apache_modules", "zubio", "probe"):
+    for name in ("archive", "php", "fpm", "php_extensions", "httpd", "apache_modules", "zubio", "zubioctl", "probe"):
         setattr(args, name, plain_path(getattr(args, name).resolve(strict=True)))
     args.output = plain_path(args.output.absolute())
     args.output.mkdir(mode=0o700)

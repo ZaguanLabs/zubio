@@ -118,3 +118,25 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+/// Locate a sibling operator artifact from this workspace test build.
+#[allow(dead_code)]
+pub fn tool_binary(name: &str) -> PathBuf {
+    assert!(matches!(
+        name,
+        "zubioctl" | "zubio-migrate" | "zubio-verify"
+    ));
+    let executable =
+        std::env::current_exe().unwrap_or_else(|error| panic!("test executable: {error}"));
+    let directory = executable
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| panic!("missing workspace artifact directory"));
+    let binary = directory.join(name);
+    assert!(
+        binary.is_file(),
+        "{} missing; run cargo test --workspace",
+        binary.display()
+    );
+    binary
+}

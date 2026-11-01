@@ -323,7 +323,7 @@ def snapshot(root):
 def run(specification, output):
     spec, spec_sha = load(specification, 65_536, identity=True)
     required = {"hostname", "ssh_host", "source_ip", "source_port", "backend_ip", "backend_port",
-                "public_certificate_pem", "public_receipt", "zubio", "zubio_sha256", "scope", "source_sha256"}
+                "public_certificate_pem", "public_receipt", "zubio", "zubio_sha256", "zubioctl", "zubioctl_sha256", "scope", "source_sha256"}
     if not isinstance(spec, dict) or spec.keys() != required:
         raise ValueError("strict fixture specification required")
     host = spec["hostname"]
@@ -364,6 +364,10 @@ def run(specification, output):
             if stage(Path(spec["zubio"]), executable) != spec["zubio_sha256"]:
                 raise ValueError("Zubio artifact identity mismatch")
             report["zubio_sha256"] = spec["zubio_sha256"]
+            administrator = root / "zubioctl"
+            if stage(Path(spec["zubioctl"]), administrator) != spec["zubioctl_sha256"]:
+                raise ValueError("Zubio administrator artifact identity mismatch")
+            report["zubioctl_sha256"] = spec["zubioctl_sha256"]
             cert, key, public = root / "fixture.crt", root / "fixture.key", root / "source.crt"
             write(public, spec["public_certificate_pem"])
             run_command(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "1", "-nodes",
@@ -418,7 +422,7 @@ def run(specification, output):
             config = root / "zubio.toml"
             write(config, configuration)
             write(output / "runtime-config.toml", configuration)
-            run_command([str(executable), "check", "--config", str(config)], output / "check.log")
+            run_command([str(administrator), "check", "--config", str(config)], output / "check.log")
             reserved.close()
             with private_file(output / "zubio.log") as log:
                 child = subprocess.Popen([str(executable), "run", "--config", str(config)],

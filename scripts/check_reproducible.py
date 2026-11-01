@@ -124,18 +124,22 @@ def build(archive, output, label, epoch, environment):
         ])
         argv = [
             str(paths["cargo"]), "build", "--release",
-            "--locked", "--offline", "--jobs", "2", "--bin", "zubio",
+            "--locked", "--offline", "--jobs", "2", "--workspace", "--bins",
         ]
         with new_file(output / f"{label}.log") as log:
             result = subprocess.run(argv, cwd=source, env=build_env, stdout=log, stderr=log)
         if result.returncode:
             return {"label": label, "passed": False, "exit_code": result.returncode}
-        binary = target / "release" / "zubio"
+        binaries = {}
+        for name in ("zubio", "zubioctl", "zubio-migrate", "zubio-verify"):
+            binary = target / "release" / name
+            destination = output / f"{name}-{label}"
+            with binary.open("rb") as reader, new_file(destination, 0o700) as writer:
+                shutil.copyfileobj(reader, writer)
+            binaries[name] = {"sha256": digest(destination), "bytes": destination.stat().st_size}
         artifact = output / f"zubio-{label}"
-        with binary.open("rb") as reader, new_file(artifact, 0o700) as writer:
-            shutil.copyfileobj(reader, writer)
         return {
-            "label": label, "passed": True, "artifact": artifact.name,
+            "label": label, "passed": True, "artifact": artifact.name, "binaries": binaries,
             "sha256": digest(artifact), "bytes": artifact.stat().st_size,
             "elapsed_seconds": round(time.monotonic() - started, 3),
             "toolchain": toolchain,
@@ -158,7 +162,7 @@ def run(args):
     os.chmod(output, 0o700)
     environment = clean_environment()
     report = {
-        "report_version": 1, "passed": False, "revision": revision,
+        "report_version": 2, "passed": False, "revision": revision,
         "source_date_epoch": epoch, "checker_sha256": digest(Path(__file__)),
         "builds": [],
         "stage": "source_archive",
@@ -197,7 +201,7 @@ def run(args):
         builds = report["builds"]
         report["passed"] = len(builds) == 2 and all(item["passed"] for item in builds) and all(
             builds[0][field] == builds[1][field]
-            for field in ("sha256", "bytes", "toolchain", "rustc", "cargo", "tool_binaries_sha256", "lockfile_sha256", "toolchain_file_sha256")
+            for field in ("sha256", "bytes", "binaries", "toolchain", "rustc", "cargo", "tool_binaries_sha256", "lockfile_sha256", "toolchain_file_sha256")
         )
         report["stage"] = "comparison" if len(builds) == 2 else report["stage"]
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError):

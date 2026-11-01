@@ -127,6 +127,8 @@ location = "https://two.test/landing"
             .open(&log)?;
         drop(reserved);
         let child = Command::new(env!("CARGO_BIN_EXE_zubio"))
+            // The runtime must perform its own preflight without operator tools.
+            .env("PATH", "")
             .arg("run")
             .arg("--config")
             .arg(&config)
@@ -151,7 +153,7 @@ location = "https://two.test/landing"
                 )
                 .into());
             }
-            if zubio::server::control(&server.config, false).is_ok() {
+            if zubioctl::control(&server.config, false).is_ok() {
                 return Ok(server);
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -185,7 +187,14 @@ location = "https://two.test/landing"
         )
     }
     fn reload(&self) -> Result<bool> {
-        Ok(zubio::server::control(&self.config, true)?["reloaded"] == true)
+        let output = Command::new(common::tool_binary("zubioctl"))
+            .args(["reload", "--config"])
+            .arg(&self.config)
+            .output()?;
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let reloaded = result["reloaded"] == true;
+        assert_eq!(output.status.code(), Some(if reloaded { 0 } else { 1 }));
+        Ok(reloaded)
     }
 }
 impl Drop for Server {
@@ -307,7 +316,7 @@ fn access_logging_reload_preserves_diagnostics_counters_and_redaction() -> Resul
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
     assert_eq!(generations, [1, 3, 3]);
-    let state = zubio::server::control(&server.config, false)?;
+    let state = zubioctl::control(&server.config, false)?;
     assert_eq!(state["requests"], 4);
     assert_eq!(state["completed"], 4);
     assert_eq!(state["rejected"], 3);
@@ -340,10 +349,7 @@ fn reset_connections_do_not_stop_listeners_or_prevent_later_requests() -> Result
             .request("GET", "/data.txt", "")?
             .starts_with("HTTP/1.1 200")
     );
-    assert_eq!(
-        zubio::server::control(&server.config, false)?["ready"],
-        true
-    );
+    assert_eq!(zubioctl::control(&server.config, false)?["ready"], true);
     Ok(())
 }
 
@@ -524,7 +530,7 @@ fn descriptor_exhaustion_recovers_without_listener_exit_or_control_spin() -> Res
                 .request("GET", "/data.txt", "")?
                 .starts_with("HTTP/1.1 200")
         );
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["ready"], true);
         assert_eq!(status["listeners_under_pressure"], 0);
         assert!(
@@ -615,7 +621,7 @@ fn response_headers_cover_selected_errors_order_status_and_atomic_reload() -> Re
         policy.replace("name='X-Site'", "name='Content-Length'"),
     )?;
     let client = server.scratch.write("control-client.toml", &policy)?;
-    assert_eq!(zubio::server::control(&client, true)?["reloaded"], false);
+    assert_eq!(zubioctl::control(&client, true)?["reloaded"], false);
     assert_eq!(
         header(&server.request("GET", "/", "")?, "x-site"),
         Some("new")
@@ -1027,7 +1033,7 @@ fn expectations_limits_slow_headers_and_private_status() -> Result {
     let mut response = String::new();
     slow.read_to_string(&mut response)?;
     status(&response, 408);
-    let stats = zubio::server::control(&server.config, false)?;
+    let stats = zubioctl::control(&server.config, false)?;
     assert_eq!(stats["ready"], true);
     assert!(stats["requests"].as_u64().unwrap_or_default() >= 2);
     use std::os::unix::fs::PermissionsExt;
@@ -1075,10 +1081,7 @@ fn reload_publishes_whole_candidates_and_preserves_old_on_failure() -> Result {
         body(&server.request("GET", "/data.txt", "")?),
         "replacement"
     );
-    assert_eq!(
-        zubio::server::control(&server.config, false)?["generation"],
-        2
-    );
+    assert_eq!(zubioctl::control(&server.config, false)?["generation"], 2);
     fs::write(
         &server.config,
         server
@@ -1094,10 +1097,7 @@ fn reload_publishes_whole_candidates_and_preserves_old_on_failure() -> Result {
     for _ in 0..6 {
         assert!(server.reload()?, "completed generations should be released");
     }
-    assert_eq!(
-        zubio::server::control(&server.config, false)?["generation"],
-        8
-    );
+    assert_eq!(zubioctl::control(&server.config, false)?["generation"], 8);
     Ok(())
 }
 
@@ -1113,7 +1113,7 @@ fn admission_is_bounded_and_shutdown_closes_idle_connections() -> Result {
     let count = first.read(&mut interim)?;
     assert!(std::str::from_utf8(&interim[..count])?.starts_with("HTTP/1.1 100 "));
     assert_eq!(
-        zubio::server::control(&server.config, false)?["active_requests"],
+        zubioctl::control(&server.config, false)?["active_requests"],
         1
     );
     status(&server.request("GET", "/data.txt", "")?, 503);
@@ -1290,7 +1290,7 @@ fn slow_readers_release_budgets_without_buffering_whole_files() -> Result {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut observed_active = false;
         loop {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             let active = status["active_requests"]
                 .as_u64()
                 .ok_or("missing active counter")?;
@@ -1447,7 +1447,7 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
         send.send_data(bytes::Bytes::from_static(b"body"), true)?;
         assert_eq!(response.await?.status(), 200);
         task.abort();
-        let status_before = zubio::server::control(&server.config, false)?;
+        let status_before = zubioctl::control(&server.config, false)?;
         assert!(status_before["tls_expiry_unix"].is_i64());
         assert_eq!(status_before["tls_expiring_within_30_days"], true);
         let mut abusive = connector
@@ -1474,7 +1474,7 @@ fn tls_h1_and_h2_enforce_sni_authority_and_stream_files() -> Result {
                 std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
             ));
         }
-        let status_after = zubio::server::control(&server.config, false)?;
+        let status_after = zubioctl::control(&server.config, false)?;
         assert_eq!(status_after["requests"], status_before["requests"]);
         // An invalid certificate candidate cannot replace the active TLS config.
         let certificate = server.scratch.path().join("tls.pem");

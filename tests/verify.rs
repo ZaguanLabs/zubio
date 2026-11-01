@@ -15,7 +15,7 @@ use std::{
 };
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use zubio::verify::{self, Options};
+use zubio_verify::verify::{self, Options};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -865,10 +865,9 @@ fn disposable_binary_bodies_are_exact_bounded_and_cli_opt_in_is_required() -> Re
     );
     let cases = scratch.write("binary.toml", &text)?;
     let cli = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+        let mut command = Command::new(common::tool_binary("zubio-verify"));
         command
             .args([
-                "verify",
                 "--baseline",
                 &left.url(),
                 "--candidate",
@@ -921,10 +920,9 @@ fn cli_results_are_private_create_new_and_distinguish_io_and_invocation_failures
     )?;
     let report = scratch.path().join("report.json");
     let cli = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zubio"));
+        let mut command = Command::new(common::tool_binary("zubio-verify"));
         command
             .args([
-                "verify",
                 "--baseline",
                 &left.url(),
                 "--candidate",
@@ -951,8 +949,7 @@ fn cli_results_are_private_create_new_and_distinguish_io_and_invocation_failures
     std::fs::remove_file(&cases)?;
     assert_eq!(cli().output()?.status.code(), Some(3));
     assert_eq!(
-        Command::new(env!("CARGO_BIN_EXE_zubio"))
-            .arg("verify")
+        Command::new(common::tool_binary("zubio-verify"))
             .output()?
             .status
             .code(),

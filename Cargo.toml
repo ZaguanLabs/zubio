@@ -4,10 +4,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
-description = "A focused web server with conservative configuration migration"
+description = "A focused web server runtime"
+default-run = "zubio"
 publish = false
 
 [workspace]
+members = ["crates/zubioctl", "crates/zubio-migrate", "crates/zubio-verify"]
+default-members = [".", "crates/zubioctl", "crates/zubio-migrate", "crates/zubio-verify"]
 resolver = "3"
 
 [workspace.lints.rust]
@@ -21,7 +24,18 @@ expect_used = "deny"
 [lints]
 workspace = true
 
-[dependencies]
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+zubio = { path = ".", version = "=0.1.0" }
+zubioctl = { path = "crates/zubioctl", version = "=0.1.0" }
+zubio-migrate = { path = "crates/zubio-migrate", version = "=0.1.0" }
+zubio-verify = { path = "crates/zubio-verify", version = "=0.1.0" }
 actix-http = { version = "3.20.0", default-features = false }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 bytes = "1.12.1"
@@ -55,7 +69,44 @@ toml = { version = "1.1.8", default-features = false, features = ["std", "parse"
 x509-parser = { version = "0.18.1", default-features = false }
 zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
 
+[dependencies]
+actix-http.workspace = true
+base64.workspace = true
+bytes.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+headers.workspace = true
+h2.workspace = true
+http.workspace = true
+httpdate.workspace = true
+httparse.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ipnet.workspace = true
+mime_guess.workspace = true
+rustls.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true
+toml.workspace = true
+x509-parser.workspace = true
+zeroize.workspace = true
+
 [dev-dependencies]
+# Cross-package integration coverage only; the runtime production graph has no tools.
+zubioctl.workspace = true
+zubio-migrate.workspace = true
+zubio-verify.workspace = true
+sha2.workspace = true
 hyper = { version = "1.12.0", default-features = false, features = ["server", "http1"] }
 
 [profile.release]

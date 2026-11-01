@@ -372,7 +372,7 @@ root = {root:?}
                 )
                 .into());
             }
-            if zubio::server::control(&server.config, false).is_ok() {
+            if zubioctl::control(&server.config, false).is_ok() {
                 break;
             }
             if Instant::now() > deadline {
@@ -393,7 +393,7 @@ root = {root:?}
     async fn released(&self) -> Result {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let state = zubio::server::control(&self.config, false)?;
+            let state = zubioctl::control(&self.config, false)?;
             if state["active_requests"] == 0
                 && state["upstream_connections"] == 0
                 && state["spool_uploads_active"] == 0
@@ -437,10 +437,7 @@ async fn site_caps_bound_fpm_uploads_and_spool_reservations_across_protocols() -
                         "{prefix}[[sites]]\nlimits={{body_bytes=4}}\n{site}\n[[sites]]\nlimits={{body_bytes=12}}\n{large}"
                     ),
                 )?;
-                assert_eq!(
-                    zubio::server::control(&server.config, true)?["reloaded"],
-                    true
-                );
+                assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
                 for (host, payload, known, expected) in [
                     ("php.test", "abcdefgh", true, 413),
                     ("large.php.test", "abcdefghijklm", true, 413),
@@ -531,7 +528,7 @@ async fn site_caps_bound_fpm_uploads_and_spool_reservations_across_protocols() -
                     }
                     server.released().await?;
                     assert_eq!(
-                        zubio::server::control(&server.config, false)?["spool_reserved_bytes"],
+                        zubioctl::control(&server.config, false)?["spool_reserved_bytes"],
                         0
                     );
                 }
@@ -551,7 +548,7 @@ async fn site_caps_bound_fpm_uploads_and_spool_reservations_across_protocols() -
                         socket.write_all(format!("POST /index.php HTTP/1.1\r\nHost: {host}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n").as_bytes()).await?;
                         let deadline = Instant::now() + Duration::from_secs(2);
                         loop {
-                            let state = zubio::server::control(&server.config, false)?;
+                            let state = zubioctl::control(&server.config, false)?;
                             if state["spool_uploads_active"] == 1
                                 && state["spool_reserved_bytes"] == cap
                             {
@@ -711,10 +708,7 @@ async fn tcp_and_unix_dispatch_only_approved_scripts_with_trusted_parameters() -
         )?;
         let text = std::fs::read_to_string(&server.config)?.replacen("names = [\"php.test\"]", "names = [\"php.test\"]\nresponse_headers = [{name='X-FPM-Policy',operation='set',value='fixed'}]", 1);
         std::fs::write(&server.config, text)?;
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         for method in ["GET", "POST"] {
             let response = server.raw(format!("{method} /index.php/more?original=%25 HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nContent-Type: application/octet-stream\r\nProxy: http://evil.invalid\r\nAuthorization: Bearer secret\r\nX-Forwarded-For: 10.0.0.4\r\nX_Forwarded_Proto: https\r\nX_Real_IP: 10.0.0.5\r\nX_Authenticated_User: admin\r\nTransfer_Encoding: chunked\r\nCookie: one=1\r\nCookie: two=2\r\nConnection: close\r\n\r\nabc").as_bytes()).await?;
             assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
@@ -804,7 +798,7 @@ async fn buffered_known_uploads_share_spool_admission_before_contacting_fpm() ->
         client.write_all(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nConnection: close\r\n\r\na").await?;
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             if status["spool_uploads_active"] == 1 {
                 assert_eq!(status["upstream_connections"], 0);
                 break;
@@ -834,7 +828,7 @@ async fn buffered_known_uploads_share_spool_admission_before_contacting_fpm() ->
         let mut cancelled = tokio::net::TcpStream::connect(server.address).await?;
         cancelled.write_all(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nConnection: close\r\n\r\na").await?;
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["spool_uploads_active"] != 1 {
+        while zubioctl::control(&server.config, false)?["spool_uploads_active"] != 1 {
             assert!(
                 Instant::now() < deadline,
                 "cancelled upload did not reserve spool admission"
@@ -909,7 +903,7 @@ async fn unknown_uploads_use_private_anonymous_quota_and_release_on_cancellation
         held.write_all(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\npart\r\n").await?;
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             if status["spool_uploads_active"] == 1 && status["blocking_tasks_active"] == 0 {
                 break;
             }
@@ -917,7 +911,7 @@ async fn unknown_uploads_use_private_anonymous_quota_and_release_on_cancellation
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(
-            zubio::server::control(&server.config, false)?["spool_reserved_bytes"],
+            zubioctl::control(&server.config, false)?["spool_reserved_bytes"],
             1024
         );
         let mut anonymous = 0;
@@ -1290,7 +1284,7 @@ async fn fpm_stderr_is_metadata_only_and_saturated_raw_pools_are_bounded() -> Re
             sockets.push(socket);
         }
         assert_eq!(
-            zubio::server::control(&server.config, false)?["upstream_connections"],
+            zubioctl::control(&server.config, false)?["upstream_connections"],
             2
         );
         let response = server
@@ -1382,7 +1376,7 @@ async fn streamed_output_and_client_cancellation_release_physical_admission() ->
         })
         .await??;
         assert_eq!(
-            zubio::server::control(&server.config, false)?["upstream_connections"],
+            zubioctl::control(&server.config, false)?["upstream_connections"],
             1
         );
         backend.release.cancel();

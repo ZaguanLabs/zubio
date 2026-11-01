@@ -41,9 +41,10 @@ cargo fetch --locked
 python3 -m unittest discover -s scripts/tests
 cargo fmt --all -- --check
 python3 scripts/check_safety.py
-cargo clippy --all-targets --locked --offline -- -D warnings
-cargo test --locked --offline
-cargo build --release --locked --offline
+python3 scripts/check_runtime_boundary.py
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline
+cargo build --workspace --bins --release --locked --offline
 cargo audit
 cargo deny check
 ```
@@ -107,3 +108,10 @@ Rust/41 Python tests, ten roots/negative control and all dependency-policy check
 The eleven external fixtures retain separate enabled evidence. This does not
 resolve earlier failed CI attribution or supply independent review/deployment
 approval; the owned-unsafe ban and all existing policy checks remain unchanged.
+
+The [binary extraction](BINARY_LAYOUT.md) extends this policy to four workspace
+packages and 19 owned target roots. Production dependency checks exclude dev
+edges deliberately; the complete workspace still receives dependency/advisory
+review. The runtime boundary check prevents operator packages/parsers from
+returning to the serving package. No existing unsafe or dependency-policy rule
+is relaxed.

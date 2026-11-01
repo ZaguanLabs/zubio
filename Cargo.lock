@@ -1534,7 +1534,6 @@ dependencies = [
  "bytes",
  "clap",
  "futures-util",
- "glob",
  "h2",
  "headers",
  "http 1.5.0",
@@ -1561,4 +1560,58 @@ dependencies = [
  "tracing-subscriber",
  "x509-parser",
  "zeroize",
+ "zubio-migrate",
+ "zubio-verify",
+ "zubioctl",
+]
+
+[[package]]
+name = "zubio-migrate"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "glob",
+ "http 1.5.0",
+ "ipnet",
+ "mime_guess",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+ "zubio",
+]
+
+[[package]]
+name = "zubio-verify"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "clap",
+ "http 1.5.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "toml",
+ "zubio",
+]
+
+[[package]]
+name = "zubioctl"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "x509-parser",
+ "zubio",
 ]

@@ -24,7 +24,7 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
 }
 
 /// Read at most `limit + 1` bytes, even if a file grows after metadata is read.
-pub(crate) fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let file = open_regular(path)?;
     read_file_bounded(file, limit)
 }
@@ -97,13 +97,13 @@ fn read_file_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
 
 /// Open relative components beneath a retained directory descriptor. Symlink
 /// semantics are resolved first; NOFOLLOW component opens then enforce reads.
-pub(crate) struct ReadRoot {
+pub struct ReadRoot {
     directory: std::os::fd::OwnedFd,
 }
 
 impl ReadRoot {
     /// Create a fresh private output directory through this retained descriptor.
-    pub(crate) fn create_private_directory(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+    pub fn create_private_directory(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags};
         rustix::fs::mkdirat(&self.directory, name, Mode::from_raw_mode(0o700))?;
         let directory = rustix::fs::openat(
@@ -116,7 +116,7 @@ impl ReadRoot {
     }
 
     /// Fixed output names only; never replace any file or follow a final symlink.
-    pub(crate) fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+    pub fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         use rustix::fs::{Mode, OFlags};
         use std::io::Write;
         let fd = rustix::fs::openat(
@@ -131,7 +131,7 @@ impl ReadRoot {
         Ok(())
     }
 
-    pub(crate) fn sync(&self) -> io::Result<()> {
+    pub fn sync(&self) -> io::Result<()> {
         rustix::fs::fsync(&self.directory).map_err(Into::into)
     }
 
@@ -146,7 +146,7 @@ impl ReadRoot {
             Mode::RUSR | Mode::WUSR,
         )?))
     }
-    pub(crate) fn new(path: &Path) -> io::Result<Self> {
+    pub fn new(path: &Path) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags};
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
         let relative = path
@@ -167,7 +167,7 @@ impl ReadRoot {
         Ok(Self { directory })
     }
 
-    pub(crate) fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    pub fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
         let file = self.open(relative)?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(

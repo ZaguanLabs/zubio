@@ -282,7 +282,8 @@ python3 scripts/check_nextcloud.py \
   --php /absolute/path/php --fpm /absolute/path/php-fpm \
   --php-extensions /absolute/path/php/modules \
   --httpd /absolute/path/httpd --apache-modules /absolute/path/httpd/modules \
-  --zubio /absolute/path/zubio --output /absolute/private/new-results
+  --zubio /absolute/path/zubio --zubioctl /absolute/path/zubioctl \
+  --output /absolute/private/new-results
 ```
 
 Add `--curl /absolute/path/curl` to run both protocols. That requires an inspected

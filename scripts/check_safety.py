@@ -35,7 +35,7 @@ def main():
         result = run("rustc", "--crate-name", "zubio_negative_control", "--edition=2024", "-Funsafe_code",
                      "--emit=metadata", "--out-dir", directory, str(fixture))
         assert result.returncode != 0 and "unsafe" in result.stderr and "forbid" in result.stderr, "negative control did not demonstrate forbidden unsafe code"
-    result = run("cargo", "check", "--all-targets", "--locked", "--offline")
+    result = run("cargo", "check", "--workspace", "--all-targets", "--locked", "--offline")
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
     print(f"safety checks passed: {len(roots)} owned crate roots; compiler rejected unsafe negative control")

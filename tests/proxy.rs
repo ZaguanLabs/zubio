@@ -502,7 +502,7 @@ websocket = true
                 )
                 .into());
             }
-            if zubio::server::control(&server.config, false).is_ok() {
+            if zubioctl::control(&server.config, false).is_ok() {
                 return Ok(server);
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -527,10 +527,7 @@ websocket = true
             1,
         );
         std::fs::write(&self.config, text)?;
-        assert_eq!(
-            zubio::server::control(&self.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&self.config, true)?["reloaded"], true);
         Ok(())
     }
 }
@@ -551,10 +548,7 @@ fn configure_fallback(server: &Server) -> Result {
         )
         .replace("websocket = true", "websocket = false");
     std::fs::write(&server.config, text)?;
-    assert_eq!(
-        zubio::server::control(&server.config, true)?["reloaded"],
-        true
-    );
+    assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
     Ok(())
 }
 
@@ -569,10 +563,7 @@ fn configure_validated_authority(server: &Server) -> Result {
             "authority_policy = \"validated_request\"\nwebsocket = true",
         );
     std::fs::write(&server.config, text)?;
-    assert_eq!(
-        zubio::server::control(&server.config, true)?["reloaded"],
-        true
-    );
+    assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
     Ok(())
 }
 
@@ -586,10 +577,7 @@ fn configure_body_caps(server: &Server) -> Result {
             "{prefix}[[sites]]\nlimits={{body_bytes=4}}\n{site}\n[[sites]]\nlimits={{body_bytes=12}}\n{large}"
         ),
     )?;
-    assert_eq!(
-        zubio::server::control(&server.config, true)?["reloaded"],
-        true
-    );
+    assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
     Ok(())
 }
 
@@ -675,7 +663,7 @@ async fn site_body_caps_apply_to_proxy_lengths_chunks_and_inflight_reload() -> R
         pending.write_all(b"POST /old-cap HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\n1234\r\n").await?;
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let state = zubio::server::control(&server.config, false)?;
+            let state = zubioctl::control(&server.config, false)?;
             if state["active_requests"] == 1
                 && state["pools"][0]["connections"] == 1
                 && state["pools"][0]["idle"] == 0
@@ -694,10 +682,7 @@ async fn site_body_caps_apply_to_proxy_lengths_chunks_and_inflight_reload() -> R
             1,
         );
         std::fs::write(&server.config, text)?;
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         pending.write_all(b"0\r\n\r\n").await?;
         let mut response = String::new();
         tokio::time::timeout(
@@ -815,7 +800,7 @@ async fn native_validated_authority_preserves_aliases_with_reuse_and_keeps_names
             );
         }
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["pools"][0]["connects"], 1);
         assert_eq!(status["pools"][0]["reuses"], 2);
         for (path, host, expected) in [
@@ -947,10 +932,7 @@ async fn explicit_proxy_targets_preserve_source_forms_after_normalized_safety_ch
             "upstream = \"backend\"\nrequest_target = \"original\"",
         );
         std::fs::write(&server.config, text)?;
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         assert!(
             server
@@ -963,10 +945,7 @@ async fn explicit_proxy_targets_preserve_source_forms_after_normalized_safety_ch
             "request_target = \"canonical\"",
         );
         std::fs::write(&server.config, text)?;
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         assert!(server.raw(b"GET /punct//%3f/[square]/%252f/?q=%2f HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").await?.starts_with("HTTP/1.1 200 "));
         let oversized = format!(
             "GET /{} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n",
@@ -1012,10 +991,7 @@ upstream = "backend"
 "#,
         );
         std::fs::write(&server.config, &configuration)?;
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         for _ in 0..2 {
             for (path, host) in [
                 ("/", "public.test"),
@@ -1036,16 +1012,13 @@ upstream = "backend"
             }
         }
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 3);
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["pools_total"], 3);
         for pool in status["pools"].as_array().ok_or("missing pools")? {
             assert_eq!(pool["connects"], 1);
             assert_eq!(pool["reuses"], 1);
         }
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         assert!(
             server
                 .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
@@ -1053,7 +1026,7 @@ upstream = "backend"
                 .starts_with("HTTP/1.1 200 ")
         );
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 4);
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["pools"][0]["connects"], 1);
         assert_eq!(status["pools"][0]["reuses"], 0);
     }
@@ -1090,7 +1063,7 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
         };
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             // Physical IO release and the dispatcher's closed notification are
             // separate observations. Wait for idle-sender/request cleanup too,
             // so this request tests a fresh refusal rather than a stale sender.
@@ -1107,7 +1080,7 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(
             status["pools"][0]["connect_failures"]["refused"], 1,
             "unix={unix}: {status}"
@@ -1133,7 +1106,7 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
             1
         );
         assert_eq!(
-            zubio::server::control(&server.config, false)?["pools"][0]["connect_attempts"],
+            zubioctl::control(&server.config, false)?["pools"][0]["connect_attempts"],
             3
         );
     }
@@ -1158,7 +1131,7 @@ async fn unix_endpoint_failures_and_backlog_do_not_retry_or_leak_resources() -> 
     assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
     scratch.write("backend.sock", "regular file, never a backend")?;
     assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
-    let status = zubio::server::control(&server.config, false)?;
+    let status = zubioctl::control(&server.config, false)?;
     assert_eq!(status["pools"][0]["connect_failures"]["not_found"], 1);
     // Linux reports ECONNREFUSED for both a stale socket and a regular file;
     // counters describe kernel errors, not a claimed endpoint-identity check.
@@ -1173,7 +1146,7 @@ async fn unix_endpoint_failures_and_backlog_do_not_retry_or_leak_resources() -> 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0))?;
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 502 "));
         assert_eq!(
-            zubio::server::control(&server.config, false)?["pools"][0]["connect_failures"]["permission_denied"],
+            zubioctl::control(&server.config, false)?["pools"][0]["connect_failures"]["permission_denied"],
             1
         );
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
@@ -1197,7 +1170,7 @@ async fn unix_endpoint_failures_and_backlog_do_not_retry_or_leak_resources() -> 
         full && !queued.is_empty(),
         "fixture did not saturate its Unix backlog"
     );
-    let attempts = zubio::server::control(&server.config, false)?["pools"][0]["connect_attempts"]
+    let attempts = zubioctl::control(&server.config, false)?["pools"][0]["connect_attempts"]
         .as_u64()
         .ok_or("missing attempts")?;
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -1208,7 +1181,7 @@ async fn unix_endpoint_failures_and_backlog_do_not_retry_or_leak_resources() -> 
         Instant::now() < deadline,
         "backlog rejection was not bounded"
     );
-    let status = zubio::server::control(&server.config, false)?;
+    let status = zubioctl::control(&server.config, false)?;
     assert_eq!(status["pools"][0]["connect_failures"]["backlog"], 16);
     assert_eq!(status["pools"][0]["connect_attempts"], attempts + 16);
     assert_eq!(status["upstream_connections"], 0);
@@ -1250,7 +1223,7 @@ async fn stalled_backend_headers_and_bodies_fail_once_and_release_resources() ->
             assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
-                let status = zubio::server::control(&server.config, false)?;
+                let status = zubioctl::control(&server.config, false)?;
                 if status["upstream_connections"] == 0 && status["active_requests"] == 0 {
                     assert_eq!(status["pools"][0]["connect_attempts"], 1);
                     break;
@@ -1442,7 +1415,7 @@ async fn http2_reset_releases_stalled_upstream_and_preserves_connection() -> Res
             request.send_reset(h2::Reason::CANCEL);
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
-                let status = zubio::server::control(&server.config, false)?;
+                let status = zubioctl::control(&server.config, false)?;
                 if status["active_requests"] == 0 && status["upstream_connections"] == 0 {
                     assert_eq!(status["partial"], 1);
                     assert_eq!(status["completed"], 0);
@@ -1581,7 +1554,7 @@ async fn response_header_operations_and_overflow_preserve_bodies_cookies_and_no_
             assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
             let deadline = Instant::now() + Duration::from_secs(1);
             loop {
-                let status = zubio::server::control(&server.config, false)?;
+                let status = zubioctl::control(&server.config, false)?;
                 if status["active_requests"] == 0 && status["upstream_connections"] == 0 {
                     break;
                 }
@@ -1866,7 +1839,7 @@ async fn idle_expiry_and_disabled_reuse_release_real_socket_reservations() -> Re
         assert!(response.starts_with("HTTP/1.1 200 "));
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            if zubio::server::control(&server.config, false)?["upstream_connections"] == 0 {
+            if zubioctl::control(&server.config, false)?["upstream_connections"] == 0 {
                 break;
             }
             assert!(Instant::now() < deadline, "idle socket reservation leaked");
@@ -1940,7 +1913,7 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
             .await?;
         let deadline = Instant::now() + Duration::from_secs(1);
         while {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             status["pools"][0]["waiting"] != 1 || status["pools"][0]["queue"]["waits"] != 1
         } {
             assert!(Instant::now() < deadline);
@@ -1950,7 +1923,7 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
             .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
             .await?;
         assert!(rejected.starts_with("HTTP/1.1 503 "));
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["pools"][0]["queue"]["rejected"], 1);
         assert_eq!(status["pools"][0]["queue"]["completed"], 0);
         backend.release_stream.cancel();
@@ -1968,7 +1941,7 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
         .await??;
         assert!(response.starts_with("HTTP/1.1 200 "));
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 1);
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         let queue = &status["pools"][0]["queue"];
         assert_eq!(queue["waits"], 1);
         assert_eq!(queue["completed"], 1);
@@ -2011,7 +1984,7 @@ async fn pool_queue_timeout_and_disconnect_record_distinct_wait_outcomes() -> Re
                 .await?
                 .starts_with("HTTP/1.1 503 ")
         );
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["pools"][0]["queue"]["timed_out"], 1);
         assert_eq!(status["pools"][0]["queue"]["waits"], 1);
         let mut cancelled = tokio::net::TcpStream::connect(server.address).await?;
@@ -2022,7 +1995,7 @@ async fn pool_queue_timeout_and_disconnect_record_distinct_wait_outcomes() -> Re
         };
         cancelled.write_all(&opening).await?;
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["pools"][0]["queue"]["waits"] != 2 {
+        while zubioctl::control(&server.config, false)?["pools"][0]["queue"]["waits"] != 2 {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -2030,7 +2003,7 @@ async fn pool_queue_timeout_and_disconnect_record_distinct_wait_outcomes() -> Re
         drop(cancelled);
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             if status["pools"][0]["queue"]["cancelled"] == 1 {
                 assert_eq!(status["pools"][0]["queue"]["timed_out"], 1);
                 assert_eq!(status["pools"][0]["queue"]["completed"], 0);
@@ -2072,7 +2045,7 @@ async fn queued_half_closed_clients_preserve_bounded_pipelines_and_request_bodie
             .write_all(b"GET / HTTP/1.1\r\nHost: public.test\r\n\r\n")
             .await?;
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["pools"][0]["queue"]["waits"] != 1 {
+        while zubioctl::control(&server.config, false)?["pools"][0]["queue"]["waits"] != 1 {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -2105,7 +2078,7 @@ async fn queued_half_closed_clients_preserve_bounded_pipelines_and_request_bodie
         } else {
             assert!(responses.ends_with(b"backend response"));
         }
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         assert_eq!(status["pools"][0]["queue"]["completed"], 1);
         assert_eq!(status["pools"][0]["queue"]["cancelled"], 0);
         assert_eq!(status["pools"][0]["queue"]["timed_out"], 0);
@@ -2200,10 +2173,7 @@ async fn websocket_upgrades_require_explicit_route_permission_before_backend_adm
         let server = Server::start(&scratch, &backend.endpoint, "")?;
         let text = std::fs::read_to_string(&server.config)?.replace("websocket = true\n", "");
         std::fs::write(&server.config, text)?;
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         let response = server.raw(&websocket_opening("/ws", "")?).await?;
         assert!(response.starts_with("HTTP/1.1 400 "));
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
@@ -2319,7 +2289,7 @@ async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls(
             tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut echoed)).await??;
             assert_eq!(&echoed[..2], &[0x82, 10]);
             assert_eq!(&echoed[2..], b"prefetched");
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             assert_eq!(status["upstream_connections"], 1);
             assert_eq!(status["active_requests"], 1);
             assert_eq!(status["pools"][0]["idle"], 0);
@@ -2336,7 +2306,7 @@ async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls(
             tokio::time::timeout(Duration::from_secs(2), socket.read_to_end(&mut end)).await??;
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                if zubio::server::control(&server.config, false)?["upstream_connections"] == 0 {
+                if zubioctl::control(&server.config, false)?["upstream_connections"] == 0 {
                     break;
                 }
                 assert!(Instant::now() < deadline, "upgrade reservation leaked");
@@ -2430,7 +2400,7 @@ async fn websocket_blocked_writer_expires_despite_opposite_direction_progress() 
         // an independently blocked backend-to-client writer alive.
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
-            let status = zubio::server::control(&server.config, false)?;
+            let status = zubioctl::control(&server.config, false)?;
             if status["upstream_connections"] == 0 && status["active_requests"] == 0 {
                 break;
             }
@@ -2457,12 +2427,12 @@ async fn websocket_idle_cancel_reload_and_shutdown_release_budgets() -> Result {
         let mut end = Vec::new();
         tokio::time::timeout(Duration::from_secs(3), idle.read_to_end(&mut end)).await??;
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["upstream_connections"] != 0 {
+        while zubioctl::control(&server.config, false)?["upstream_connections"] != 0 {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(
-            zubio::server::control(&server.config, false)?["active_requests"],
+            zubioctl::control(&server.config, false)?["active_requests"],
             0
         );
         drop(server);
@@ -2479,7 +2449,7 @@ async fn websocket_idle_cancel_reload_and_shutdown_release_budgets() -> Result {
         );
         drop(cancelled);
         let deadline = Instant::now() + Duration::from_secs(1);
-        while zubio::server::control(&server.config, false)?["upstream_connections"] != 0 {
+        while zubioctl::control(&server.config, false)?["upstream_connections"] != 0 {
             assert!(
                 Instant::now() < deadline,
                 "client cancellation retained upstream"
@@ -2489,14 +2459,11 @@ async fn websocket_idle_cancel_reload_and_shutdown_release_budgets() -> Result {
         let mut retiring = tokio::net::TcpStream::connect(server.address).await?;
         retiring.write_all(&websocket_opening("/ws", "")?).await?;
         assert!(read_head(&mut retiring).await?.starts_with("HTTP/1.1 101 "));
-        assert_eq!(
-            zubio::server::control(&server.config, true)?["reloaded"],
-            true
-        );
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         let mut end = Vec::new();
         tokio::time::timeout(Duration::from_secs(3), retiring.read_to_end(&mut end)).await??;
         assert_eq!(
-            zubio::server::control(&server.config, false)?["active_requests"],
+            zubioctl::control(&server.config, false)?["active_requests"],
             0
         );
         let mut stopping = tokio::net::TcpStream::connect(server.address).await?;

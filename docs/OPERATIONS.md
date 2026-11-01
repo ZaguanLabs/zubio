@@ -4,6 +4,12 @@ Status: service artifacts and local diagnostics implemented. Target-host service
 application, capacity and rollback rehearsals are pending. Nothing in this
 document records permission to change `fidelity` or means M6 has passed.
 
+The [binary extraction](BINARY_LAYOUT.md) moves operator commands to separate
+executables. Install the matched runtime/admin pair and update unit preflight,
+reload and renewal-hook commands together. The runtime still validates startup
+and reload internally. Existing deployed monolithic canaries keep their recorded
+commands/artifact identities until an explicit deployment updates them.
+
 ## Files and service identity
 
 Before installation, retain the exact committed source and independently built
@@ -18,7 +24,7 @@ installation, group changes and activation in the reviewed deployment change.
 
 | Item | Shipped layout / ownership contract |
 |---|---|
-| Binary | `/usr/local/libexec/zubio`, root-owned, executable, not service-writable |
+| Runtime and administrator | `/usr/local/libexec/zubio` and `/usr/local/libexec/zubioctl`, root-owned, executable, not service-writable; migration/verifier executables need not be installed on the serving host |
 | Configuration | `/etc/zubio/zubio.toml`, root-owned, service-readable; directory 0750 and file 0640 with a controlled service group |
 | Runtime | `/run/zubio`, created by systemd as `zubio:zubio` mode 0700; control socket and anonymous upload spools only |
 | Document roots/scripts | Explicit qualified paths outside runtime and certificate storage; service-readable, normally not service-writable |
@@ -59,9 +65,9 @@ there. Anonymous spools cannot survive process exit as named leftovers.
 Run these as the service identity with the same filesystem/group view:
 
 ```console
-/usr/local/libexec/zubio check --config /etc/zubio/zubio.toml --json
-/usr/local/libexec/zubio doctor --config /etc/zubio/zubio.toml
-/usr/local/libexec/zubio doctor --config /etc/zubio/zubio.toml --json
+/usr/local/libexec/zubioctl check --config /etc/zubio/zubio.toml --json
+/usr/local/libexec/zubioctl doctor --config /etc/zubio/zubio.toml
+/usr/local/libexec/zubioctl doctor --config /etc/zubio/zubio.toml --json
 ```
 
 `doctor` report version 1 contains shared local preflight errors, effective UID/GID,
@@ -116,7 +122,7 @@ There is no socket activation or readiness notification in this release.
 After authorized startup, query private status as the service user:
 
 ```console
-/usr/local/libexec/zubio status --config /etc/zubio/zubio.toml
+/usr/local/libexec/zubioctl status --config /etc/zubio/zubio.toml
 ```
 
 Require `ready: true`, then run the approved Host/SNI/application manifest and
@@ -130,7 +136,7 @@ For configuration/certificate updates, retain the complete previous set, prepare
 new material under protected paths, run `check`, then request reload:
 
 ```console
-/usr/local/libexec/zubio reload --config /etc/zubio/zubio.toml
+/usr/local/libexec/zubioctl reload --config /etc/zubio/zubio.toml
 ```
 
 The unit's `ExecReload` uses that same command. Require exit 0 and

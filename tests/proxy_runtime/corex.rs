@@ -217,7 +217,7 @@ async fn frontend(server: &Server, scratch: &common::Scratch) -> Result<Client> 
 async fn idle(server: &Server) -> Result<serde_json::Value> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let status = zubio::server::control(&server.config, false)?;
+        let status = zubioctl::control(&server.config, false)?;
         if status["active_requests"] == 0 && status["pools"][0]["idle"] == 1 {
             return Ok(status);
         }

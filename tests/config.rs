@@ -763,7 +763,7 @@ fn tls_preflight_accepts_matching_material_and_rejects_mismatched_keys_and_names
         .map_err(|e| format!("{e:?}"))?;
     config.preflight().map_err(|e| format!("{e:?}"))?;
     let doctor_config = s.write("doctor.toml", &site_tls("good.pem", "good.key"))?;
-    let doctor = zubio::doctor::inspect(&doctor_config);
+    let doctor = zubioctl::doctor::inspect(&doctor_config);
     assert!(doctor.local_checks_passed, "{doctor:?}");
     assert_eq!(doctor.certificates.len(), 1);
     assert!(doctor.certificates[0].not_before_unix < doctor.certificates[0].not_after_unix);
