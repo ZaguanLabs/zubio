@@ -102,6 +102,33 @@ a new output directory.
 
 ## Recorded candidates and release gate
 
+### Four-executable extraction b362e69
+
+On 1 November 2026, report version 2 builds application revision
+`b362e69a1eb71af1be80d5ee7cd81d5c1afafc4e` twice from fresh source/target
+directories, offline with two Cargo jobs. Every executable matches:
+
+| Executable | Bytes | SHA-256 |
+|---|---:|---|
+| `zubio` | 8,372,368 | `050e22ce8913c8359480693a08b65b63022307ea39c8f2b699c583f4fd9d4616` |
+| `zubioctl` | 3,319,464 | `e942cdabe810a7feb5aa66c9d6fdaafc74b9a6d9197038580596a01a060518c9` |
+| `zubio-migrate` | 4,586,848 | `1b4df6d2893320a8466b4aa8f3ea8f935dd55fb78c3b23625ac26a95266828f4` |
+| `zubio-verify` | 4,336,616 | `d9bc0e954ce94c73f5538cb29cd186515bb695ab111b0a3c430f647c6abc06e8` |
+
+Checker SHA-256 is
+`07adf053d044cb3808739ca3a218ae5c8352121c05c7a08a94f43c24bf499737`;
+source archive SHA-256 is
+`59068481dd5367aab2c8d5ac569298ae49a702ae22c1b955f112b0ec2e3144d7`.
+The first artifact set passes all four version checks and the shipped example's
+schema check through `zubioctl`. Protected reports, logs and both artifact sets
+remain under ignored `private/mvp-binary-extraction-repro-20261101/`.
+
+The [extraction validation](BINARY_LAYOUT.md#extraction-validation) records the
+workspace tests and safety checks. This result qualifies the four-artifact
+recipe on this host with the shared-toolchain limits above. Existing canaries
+remain on their prior monolithic build; application acceptance evidence for
+that build does not qualify deployment of these new artifacts.
+
 ### Fixed candidate 72d2562
 
 On 27 October 2026, two clean offline builds of

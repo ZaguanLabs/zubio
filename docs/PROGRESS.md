@@ -4298,3 +4298,12 @@ remain on their previously qualified monolithic build; installing the extracted
 runtime requires its matched administrator and reviewed unit/hook changes.
 Publish the command map and validation scope in BINARY_LAYOUT.md. Protected
 build/test and interruption records remain outside Git.
+
+Push implementation milestone b362e69, then run the updated reproducibility
+checker against full source identity b362e69a1eb71af1be80d5ee7cd81d5c1afafc4e.
+Both fresh offline builds succeed and all four executable sizes/hashes match.
+The first artifact set passes four version checks and native example-schema
+validation through zubioctl. Record all artifact identities and the shared-host
+scope in REPRODUCIBLE_BUILD.md; retain both complete builds and logs privately.
+This completes repository extraction validation without redeploying canaries
+or extending previous live application acceptance to the new executable set.

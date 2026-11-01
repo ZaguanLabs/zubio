@@ -94,3 +94,9 @@ The first unconstrained local build was interrupted during linking under memory
 pressure before executing tests; the two-job run passes without changing test
 assertions or runtime limits. Evidence remains under ignored
 `private/mvp-binary-extraction-20261101/`. No live host or canary is changed.
+
+Two fresh offline release builds of committed source
+`b362e69a1eb71af1be80d5ee7cd81d5c1afafc4e` also produce identical copies of
+all four executables. The [artifact record](REPRODUCIBLE_BUILD.md#four-executable-extraction-b362e69)
+contains their sizes, hashes and the scope of this same-host check. These clean
+artifacts have not been deployed or given new application acceptance coverage.
