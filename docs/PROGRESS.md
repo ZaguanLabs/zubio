@@ -4307,3 +4307,41 @@ validation through zubioctl. Record all artifact identities and the shared-host
 scope in REPRODUCIBLE_BUILD.md; retain both complete builds and logs privately.
 This completes repository extraction validation without redeploying canaries
 or extending previous live application acceptance to the new executable set.
+
+## Deploy the extracted runtime/admin pair privately
+
+1 November 2026. On the owner's deployment instruction, use the reproduced
+b362e69 runtime/admin pair for all five selected fidelity canaries. Detect the
+actual AlmaLinux host, preview only four command-path substitutions per unit,
+install a versioned root-owned pair and preserve original units/binaries. Native
+preflight/doctor pass as each service identity. Add command-only drop-ins and
+extend installed manifests without changing configuration, certificates,
+accounts, limits, hardening or Apache. The unselected native PHP unit is unchanged.
+
+Activate the static unit first, pass four H1/H2 root/HEAD observations, restore
+the exact old manifest/executable arrangement and pass four observations again.
+Then activate the pair on all five selected units. Each actual systemd reload
+invokes zubioctl, advances generation 1 to 2 in the same PID and leaves zero
+automatic restarts. Later browser/readiness checks retain ready/generation-2/
+disabled state, matching running/installed hashes and no current-invocation
+warning entries. All five listeners stay on loopback. Apache master/start identity
+and all 149 included-file hashes remain unchanged; no Apache reload occurs.
+
+The selected workload run records 104 passing observations and four inconclusive
+Next.js RSC exact-byte comparisons across 304 requests. Independent Apache bodies
+vary for those four; canonical redirects, component type/root framing/no-error
+records and selected headers match. Preserve the raw failed aggregate. Twenty
+post-reload root/HEAD observations pass in another 60 requests. Preserve the first
+harness's 421/404 and immediate-200/canonical-307 expectation failures; correct
+only that harness. Retain a timed-out optional body diagnostic and its guarded
+worker cleanup. No application/server code, existing test or security rule changes.
+
+Reopen the owned isolated Brave profile on existing private forwards. Existing
+Nextcloud authentication survives refresh to Files; staging Home/Gigs render in
+the existing session. Retain protected screenshots without reading credential
+stores or changing account data. Fresh login and file mutations are not claimed.
+Verify 1,966 exported files/36,422,769 bytes, remove temporary upload/export trees,
+keep root-owned inverse inputs and verify the guarded rollback after staging
+removal. Leave the owner browser/tunnel available with updated access/closure
+instructions. Publish exact identities, projection and limitations in
+MVP_BINARY_DEPLOYMENT.md; performance and public cutover remain separate.

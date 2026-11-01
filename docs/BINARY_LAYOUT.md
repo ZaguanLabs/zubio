@@ -99,4 +99,6 @@ Two fresh offline release builds of committed source
 `b362e69a1eb71af1be80d5ee7cd81d5c1afafc4e` also produce identical copies of
 all four executables. The [artifact record](REPRODUCIBLE_BUILD.md#four-executable-extraction-b362e69)
 contains their sizes, hashes and the scope of this same-host check. These clean
-artifacts have not been deployed or given new application acceptance coverage.
+artifacts subsequently supply the matched runtime/admin pair for the
+[private deployment and application checks](MVP_BINARY_DEPLOYMENT.md). Public
+deployment and broader acceptance remain separate qualification.

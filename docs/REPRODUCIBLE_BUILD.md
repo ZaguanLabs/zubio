@@ -125,9 +125,10 @@ remain under ignored `private/mvp-binary-extraction-repro-20261101/`.
 
 The [extraction validation](BINARY_LAYOUT.md#extraction-validation) records the
 workspace tests and safety checks. This result qualifies the four-artifact
-recipe on this host with the shared-toolchain limits above. Existing canaries
-remain on their prior monolithic build; application acceptance evidence for
-that build does not qualify deployment of these new artifacts.
+recipe on this host with the shared-toolchain limits above. The subsequent
+[private deployment record](MVP_BINARY_DEPLOYMENT.md) qualifies the matched
+runtime/admin pair on the five selected canaries. Earlier monolithic application
+receipts retain their original artifact identities; public release gates remain.
 
 ### Fixed candidate 72d2562
 
