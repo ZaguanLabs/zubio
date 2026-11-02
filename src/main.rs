@@ -1,27 +1,21 @@
 #![forbid(unsafe_code)]
 
-use clap::{Parser, Subcommand};
-use std::{io, path::PathBuf, process::ExitCode};
+mod cli;
 
-#[derive(Parser)]
-#[command(version, about = "Zubio web server")]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Start the currently implemented handlers after full local preflight.
-    Run {
-        #[arg(long)]
-        config: PathBuf,
-    },
-}
+use std::{io, io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = execute(cli.command);
+    let command = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(command) => command,
+        Err(message) => {
+            // Never echo untrusted arguments or executable names into diagnostics.
+            eprintln!(
+                "E_CLI: {message}\n\nUsage: zubio run --config <CONFIG>\nTry 'zubio --help'."
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let result = execute(command);
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
@@ -32,11 +26,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn execute(command: Command) -> io::Result<u8> {
+fn execute(command: cli::Command) -> io::Result<u8> {
     match command {
-        Command::Run { config } => {
+        cli::Command::Run(config) => {
             zubio::server::run(&config)?;
-            Ok(0)
         }
+        cli::Command::Display(text) => io::stdout().lock().write_all(text.as_bytes())?,
     }
+    Ok(0)
 }

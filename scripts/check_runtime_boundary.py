@@ -7,7 +7,8 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-EXCLUDED = {"zubioctl", "zubio-migrate", "zubio-verify", "glob", "sha2"}
+EXCLUDED = {"zubioctl", "zubio-migrate", "zubio-verify", "glob", "sha2",
+            "clap", "clap_builder", "clap_derive", "clap_lex", "anstyle", "heck"}
 
 
 def main():
@@ -38,10 +39,11 @@ def main():
         source = path.read_text()
         assert not re.search(r"\bmod\s+(?:discovery|migration|verify|doctor)\s*[;{]", source), path
         assert not re.search(r"\b(?:zubio_migrate|zubio_verify|zubioctl)\s*::", source), path
+        assert not re.search(r"\bclap\s*::", source), path
         assert "include!(" not in source and "#[path" not in source.replace(
             '#[path = "../tests/common/mod.rs"]', ""
         ), "review new runtime source inclusion: " + str(path)
-    print(f"runtime boundary passed: {len(visited)} normal/build packages; no operator tools, glob or sha2")
+    print(f"runtime boundary passed: {len(visited)} normal/build packages; no operator tools, clap, glob or sha2")
 
 
 if __name__ == "__main__":

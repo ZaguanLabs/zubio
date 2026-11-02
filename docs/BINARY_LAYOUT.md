@@ -102,3 +102,8 @@ contains their sizes, hashes and the scope of this same-host check. These clean
 artifacts subsequently supply the matched runtime/admin pair for the
 [private deployment and application checks](MVP_BINARY_DEPLOYMENT.md). Public
 deployment and broader acceptance remain separate qualification.
+
+On 2 November, the [daemon CLI replacement](DAEMON_CLI.md) removes clap from the
+daemon while retaining it in the operator tools. The new production/build graph
+has 157 packages; the 163-package count above describes the original extraction.
+The deployed pair and its acceptance record keep their prior identities.

@@ -1532,7 +1532,6 @@ dependencies = [
  "actix-http",
  "base64",
  "bytes",
- "clap",
  "futures-util",
  "h2",
  "headers",

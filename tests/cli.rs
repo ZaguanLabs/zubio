@@ -357,3 +357,126 @@ fn runtime_cli_excludes_operator_commands() -> Result<(), Box<dyn std::error::Er
     }
     Ok(())
 }
+
+#[test]
+fn runtime_cli_preserves_help_version_and_rejects_ambiguous_invocations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let binary = env!("CARGO_BIN_EXE_zubio");
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["help"],
+        vec!["help", "run"],
+        vec!["help", "help"],
+        vec!["run", "--help"],
+        vec!["run", "-h"],
+        vec!["run", "--config=unused", "--help"],
+        vec!["run", "--help", "unused"],
+        vec!["-hV"],
+        vec!["run", "-hV"],
+    ] {
+        let output = Command::new(binary).args(&args).output()?;
+        assert_eq!(output.status.code(), Some(0), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert!(String::from_utf8(output.stdout)?.contains("Usage: zubio"));
+    }
+    for args in [["--version"], ["-V"], ["-Vh"]] {
+        let output = Command::new(binary).args(args).output()?;
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            output.stdout,
+            concat!("zubio ", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+    }
+    for args in [
+        vec![],
+        vec!["run"],
+        vec!["run", "--config"],
+        vec!["run", "--config="],
+        vec!["run", "--config", ""],
+        vec!["run", "--config", "--help"],
+        vec!["run", "--config", "-bad"],
+        vec!["run", "--config=x", "--config=y"],
+        vec!["run", "--config=x", "--config", "--help"],
+        vec!["run", "--config", "x", "--config", "y"],
+        vec!["run", "--config=x", "unexpected"],
+        vec!["run", "--config=x", "--", "unexpected"],
+        vec!["run", "--", "--config=x"],
+        vec!["run", "--version"],
+        vec!["run", "--help=unexpected"],
+        vec!["help", "run", "unexpected"],
+        vec!["help", "--help"],
+        vec!["--config=x", "run"],
+        vec!["--", "run"],
+    ] {
+        let output = Command::new(binary).args(&args).output()?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(String::from_utf8(output.stderr)?.starts_with("E_CLI:"));
+    }
+    Ok(())
+}
+
+#[test]
+fn runtime_cli_preserves_os_paths_and_reaches_native_validation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let scratch = common::Scratch::new()?;
+    let filename = OsString::from_vec(b"-config-\xff.toml".to_vec());
+    let config = scratch.path().join(&filename);
+    std::fs::write(&config, "schema_version = 999\n")?;
+    let mut equals = OsString::from("--config=").into_vec();
+    equals.extend(config.clone().into_os_string().into_vec());
+    let mut relative = OsString::from("--config=").into_vec();
+    relative.extend(filename.into_vec());
+    for args in [
+        vec![OsString::from("--config"), config.into_os_string()],
+        vec![OsString::from_vec(equals), OsString::from("--")],
+        vec![OsString::from_vec(relative)],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_zubio"))
+            .current_dir(scratch.path())
+            .arg("run")
+            .args(args)
+            .output()?;
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.starts_with("E_IO:"));
+        assert!(error.contains("configuration rejected"));
+        assert!(!error.contains("E_CLI:"));
+    }
+    Ok(())
+}
+
+#[test]
+fn runtime_cli_diagnostics_never_echo_untrusted_arguments() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    for args in [
+        vec![OsString::from("\x1b[2Jprivate-argument\nforged log")],
+        vec![
+            OsString::from("run"),
+            OsString::from_vec(b"\xff-private".to_vec()),
+        ],
+        vec![
+            OsString::from("run"),
+            OsString::from("--config=/private/config"),
+            OsString::from("--config=/private/other"),
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_zubio"))
+            .args(args)
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr)?;
+        assert!(error.starts_with("E_CLI:"));
+        assert!(!error.contains("private"));
+        assert!(!error.contains('\x1b'));
+    }
+    Ok(())
+}

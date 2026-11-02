@@ -4345,3 +4345,32 @@ keep root-owned inverse inputs and verify the guarded rollback after staging
 removal. Leave the owner browser/tunnel available with updated access/closure
 instructions. Publish exact identities, projection and limitations in
 MVP_BINARY_DEPLOYMENT.md; performance and public cutover remain separate.
+
+## Replace only the daemon's clap parser
+
+2 November 2026. On the owner's instruction, implement the daemon's existing
+run/config/help/version grammar with standard-library OS strings. Retain both
+config forms, Unix path bytes, duplicate/empty/unknown rejection, help/version
+precedence and native startup validation/exit codes. Static invocation errors
+omit untrusted argument values and the help executable name is fixed. Operator
+tools retain clap and no serving library module changes.
+
+Remove only the root clap dependency edge; all 169 upstream locked identities
+remain unchanged. Expand the runtime boundary checker to prohibit clap and its
+five exclusive supporting packages, reducing the normal/build closure to 157.
+Retain the initial locked-check refusal until the own lockfile edge is regenerated
+offline. Keep every existing test and add three CLI integration tests for grammar,
+non-UTF-8/dash-leading native-validation paths and argument/control-byte redaction.
+A finite 1,885-case comparison against the prior reproduced runtime finds no
+exit-code differences. Validation passes 209 Rust tests (eleven existing external
+fixtures ignored), 41 Python tests, format, strict Clippy, 19 owned-root unsafe
+checks/compiler negative control, dependency boundary and refreshed cargo audit.
+Record contracts and limitations in DAEMON_CLI.md; preserve baseline and raw
+validation under private/mvp-clap-removal-20261102. Fidelity is not redeployed by
+this source change. Release size savings require actual artifact comparison.
+
+Runtime-only and complete workspace release builds pass with two Cargo jobs;
+all four version checks and the example schema check through zubioctl pass.
+No named clap symbols remain in the optimized runtime. Commit this implementation
+before clean offline artifact comparison so the measurement names immutable
+source rather than a mutable working tree.

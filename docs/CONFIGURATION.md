@@ -3,6 +3,9 @@
 The [binary layout](BINARY_LAYOUT.md) separates runtime and operator commands.
 `zubio run` serves traffic; `zubioctl` provides check/doctor/status/reload,
 `zubio-migrate` handles source configurations and `zubio-verify` runs comparisons.
+The daemon's [fixed command grammar](DAEMON_CLI.md) uses standard-library OS
+arguments; the operator tools retain clap. Run accepts `--config PATH` or
+`--config=PATH`, with the same native startup validation and exit-code behavior.
 
 **Current implementation:** configuration/discovery, HTTP/TLS static serving
 and fixed TCP/Unix HTTP proxying with pooling, streaming, SSE and HTTP/1.1

@@ -356,3 +356,14 @@ Primary documentation:
 - [rustix filesystem APIs](https://docs.rs/rustix/1.1.5/rustix/fs/)
 - [RustSec](https://rustsec.org/)
 - [cargo-deny](https://embarkstudios.github.io/cargo-deny/)
+
+## Daemon CLI dependency removal, 2 November 2026
+
+The [fixed daemon CLI](DAEMON_CLI.md) replaces only the daemon's clap use with
+standard-library OS argument handling. Operator packages keep clap. Root
+normal/build metadata excludes clap/clap_builder/clap_derive/clap_lex/anstyle/heck,
+reducing that closure by six packages to 157. The boundary checker enforces this;
+all upstream locked identities remain unchanged. No protocol, cryptographic,
+certificate, MIME, logging or filesystem dependency is replaced. Tests preserve
+native startup validation and prove non-UTF-8 paths and invocation rejection.
+Smaller local CLI code does not establish reduced remote exploitability.
