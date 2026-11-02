@@ -102,6 +102,36 @@ a new output directory.
 
 ## Recorded candidates and release gate
 
+### Daemon CLI replacement e86f25f
+
+On 2 November 2026, report version 2 builds committed source
+`e86f25f2c2fed8de3041543729bbd7ba0f956279` twice in fresh offline source/target
+directories. All four executables match in both builds:
+
+| Executable | Bytes | SHA-256 |
+|---|---:|---|
+| `zubio` | 7,881,376 | `0c2ae4989253c8985a5ddcc185548b516f5c91096dab8527d979af4db6ebc664` |
+| `zubioctl` | 3,319,312 | `8db3b2c0df287c61e0871c1d89e21fecaeaac44f4099843c696ebbdb0610f25c` |
+| `zubio-migrate` | 4,586,336 | `d34e40da705f73de3998e36f7a96e8ba7016782a63056a465f0d823697a9f979` |
+| `zubio-verify` | 4,336,600 | `4137fcfe506c8c17e98612516d5ff0cae2f26f8d6b0e7f996baa53887c819ba9` |
+
+Checker SHA-256 remains
+`07adf053d044cb3808739ca3a218ae5c8352121c05c7a08a94f43c24bf499737`;
+source archive SHA-256 is
+`d26e7e1fbb7a9af7d4589cd66927c2def2dd667871e82249d9d5b1f7b4a6f09a`.
+All eight retained artifact sizes/hashes verify. The first set passes four
+version checks and example-schema validation through zubioctl. Protected reports,
+logs and executable sets are under ignored
+`private/mvp-clap-removal-repro-20261102/`.
+
+The [CLI change record](DAEMON_CLI.md#measured-release-result) compares the daemon
+with the earlier extraction artifact: **490,992 bytes smaller (5.86%)**, using
+the same checker, recorded Rust/Cargo executable identities, native-tool version
+strings, Cargo configuration hashes and release recipe. The same-host trust
+limits above apply. [CI 1207](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1207)
+passes both jobs on this source. No new artifact is installed on fidelity and
+earlier live application receipts retain their previous executable identities.
+
 ### Four-executable extraction b362e69
 
 On 1 November 2026, report version 2 builds application revision

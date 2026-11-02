@@ -4374,3 +4374,16 @@ all four version checks and the example schema check through zubioctl pass.
 No named clap symbols remain in the optimized runtime. Commit this implementation
 before clean offline artifact comparison so the measurement names immutable
 source rather than a mutable working tree.
+
+Push implementation e86f25f, then run the unchanged four-artifact checker against
+full source e86f25f2c2fed8de3041543729bbd7ba0f956279. Both clean offline builds
+match all four executable sizes/hashes; verify all eight retained artifacts.
+The first set passes four version checks and native example-schema validation
+through zubioctl. Daemon file size falls from 8,372,368 to 7,881,376 bytes:
+490,992 bytes/5.86% smaller. Checker/tool identities, native-tool version strings,
+Cargo config hashes and recipe match the previous reproduced record; the serving
+source at that baseline matches the parent. Record file-size scope, exact hashes
+and shared-toolchain limits in DAEMON_CLI.md and REPRODUCIBLE_BUILD.md.
+CI run 1207 succeeds on the full source identity in both Rust and dependency
+jobs, including cargo deny; retain both job logs and the source-bound result.
+No live deployment or new application-acceptance claim accompanies this change.

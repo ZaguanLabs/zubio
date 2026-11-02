@@ -56,7 +56,8 @@ their ignored status and previous artifact identities. `cargo audit` passes
 against the refreshed advisory database; the existing CI dependency/source/license
 policy remains required. Runtime-only and four-executable workspace release
 builds pass, as do all four version checks and the operator's example-schema
-check. The daemon release has no named clap symbols. Initial locked validation correctly refuses the stale
+check. The daemon release has no named clap symbols. Initial locked validation
+correctly refuses the stale
 own dependency edge; regenerate the lockfile offline without changing upstream
 identities, then run the locked checks.
 
@@ -69,3 +70,30 @@ not establish a measured reduction in remotely reachable attack surface.
 Fidelity's private canaries retain the previous reproduced runtime/admin pair.
 This source change does not deploy or restart services, change application data
 or extend their previous live acceptance evidence to a new artifact.
+
+## Measured release result
+
+Two fresh offline builds of committed source
+`e86f25f2c2fed8de3041543729bbd7ba0f956279` produce identical copies of all four
+executables. The [artifact record](REPRODUCIBLE_BUILD.md#daemon-cli-replacement-e86f25f)
+binds their sizes and hashes. Compared with the reproduced runtime deployed in
+the private canaries:
+
+| Runtime | Bytes |
+|---|---:|
+| Previous clap-based daemon (`b362e69`) | 8,372,368 |
+| Standard-library CLI (`e86f25f`) | 7,881,376 |
+| Reduction | **490,992 (5.86%; 479.48 KiB)** |
+
+Both records use the same checker, recorded Rust/Cargo executable identities,
+native-tool version strings, Cargo configuration hashes and release recipe on
+this host. The serving source at the previous artifact matches this change's
+parent. This is executable file size, not a throughput, memory-usage or security
+measurement. Shared toolchain/cache/native implementation remains trusted.
+
+[CI run 1207](https://git.kekepower.com/ZaguanAI/zubio/actions/runs/1207) succeeds
+on that source, including the Rust and dependency jobs, full tests, safety/boundary
+checks, Clippy, release build, cargo audit and cargo deny. Retain both job logs
+privately. The clean reproducibility record remains under ignored
+`private/mvp-clap-removal-repro-20261102/`; first-set version and operator schema
+checks pass. The deployed canary artifacts remain unchanged.
