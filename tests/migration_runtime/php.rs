@@ -33,7 +33,7 @@ fn real_source_php_entries_match_approved_scripts_on_real_fpm() -> Result {
                 let mime =
                     scratch.write("source/mime.types", "text/plain txt\ntext/html html\n")?;
                 let mut fpm = RealFpm::start(&scratch, unix)?;
-                let endpoint: toml::Value = toml::from_str(&fpm.endpoint)?;
+                let endpoint: serde_json::Value = crate::parse_candidate(&fpm.endpoint)?;
                 let endpoint = match (kind, unix) {
                     (SourceKind::Apache, false) => format!(
                         "fcgi://{}",
@@ -85,7 +85,7 @@ fn real_source_php_entries_match_approved_scripts_on_real_fpm() -> Result {
                 command
                     .arg("run")
                     .arg("--config")
-                    .arg(output.join("zubio.toml"));
+                    .arg(output.join("zubio.conf"));
                 drop(candidate_port);
                 let mut native = Process::start(command, &scratch, "native-php", &launch)?;
                 drop(launch);
@@ -353,7 +353,7 @@ fn real_source_php_entries_match_approved_scripts_on_real_fpm() -> Result {
                 paired += 1;
                 let deadline = Instant::now() + Duration::from_secs(3);
                 loop {
-                    let status = zubioctl::control(&output.join("zubio.toml"), false)?;
+                    let status = zubioctl::control(&output.join("zubio.conf"), false)?;
                     if status["active_requests"] == 0
                         && status["upstream_connections"] == 0
                         && status["spool_uploads_active"] == 0

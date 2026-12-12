@@ -1,5 +1,226 @@
 # Initial dependency review
 
+## 9 November explicit PHP production canary
+
+The user approved one direct `zubio-phpd` production canary. This does not establish
+a general release or independent native-code review. Fidelity's matched Remi
+PHP 8.5.12 embed/development packages were installed through signed, scoped EL9
+repositories without changing the existing PHP providers. The C worker was built
+against those headers/library with the target GCC 11 fortification level 2;
+local level 3 remains the builder default. lib64 prefix discovery and explicit
+target fortification are build compatibility fixes, not alternate request policy.
+The supervisor is linked for glibc 2.34 with the installed Zig compiler, retaining
+Rust's supported fallback for unavailable newer process APIs rather than deploying
+a private libc or native syscall shim.
+
+No new Rust dependency or frontend wire field. Ordered deployment-only extension
+paths are capped at sixteen, checked for regular-file/owner/mode/absolute-path
+policy in Rust and C, then pinned through PHP initialization via descriptors.
+Only descriptor numbers enter the INI extension directives. HTTP requests cannot
+select extensions, and the native code stays outside the Rust daemon. Target
+module/SQLite checks and 43 native probes passed, including invalid extension
+paths/counts. Local owned-C ASan/UBSan probes and companion regressions pass too.
+The existing request limits, private-state and OS boundaries remain material;
+trusted native extensions and their library dependencies still need per-build
+review. Actual production acceptance and remaining limits are recorded in
+[the canary notes](PRODUCTION_PILOT.md#first-php-companion-canary-9-november).
+
+## 9 November optional warm PHP replacement
+
+No registry package, Rust dependency feature, frontend protocol or daemon-runtime
+change. The supervisor uses existing Tokio bounded mpsc `reserve`/`try_recv`
+operations to retain one opt-in standby position through process startup and
+physical kill/reap. Standby preparation never submits an application request.
+Only successful planned retirement can take it, after reaping the old worker;
+failure/backoff/no-replay and execution limits remain separate from that position.
+The managed process cap is N+1, with N request slots; cgroups still contain
+application descendants. The extra position defaults off and needs explicit
+per-application memory/task headroom.
+
+The worker-pipe startup contract adds an eight-byte `ZPW1RDY\0` acknowledgement
+after PHP module initialization and before application bytes. It is a separate
+ABI from frontend ZPH2; old supervisor/worker artifacts must not be mixed. C stays
+outside all owned Rust targets. Malformed/stalled readiness and shutdown reaping
+have regressions; normal/ASan real PHP, frontend and framing tests pass. Optimized
+cold/warm/cold measurements record PSS and the additional process budget explicitly.
+Independent native/lifecycle review and real application qualification remain gates.
+
+## 9 November PHP compatibility and comparison
+
+No Rust dependency, feature, PHP source patch or private wire-version change.
+The standalone C SAPI registers `getallheaders`/`apache_request_headers` through
+PHP's `sapi_module_struct.additional_functions`, using upstream
+`sapi_add_request_header` to copy bounded validated request fields into new Zend
+arrays. It never consults mutable application `$_SERVER` and does not implement
+early completion. This keeps native callbacks in the separate worker executable.
+ASan/UBSan framing/lifecycle and real-PHP tests cover the changed worker; the
+private sanitizer runtime is used without changing installed packages.
+
+A private FPM build uses the same verified upstream PHP 8.5.11 tarball and
+minimal session-enabled NTS profile as the embed fixture. The comparison records
+actual INI/extensions/OPcache and refuses differing application output/profiles;
+FPM's own `cgi-fcgi` SAPI module is explicitly accounted for. No production
+extension, framework, package/advisory qualification or blanket speed claim follows.
+It exposed an empty-PATH_INFO/PHP_SELF mismatch in the existing FastCGI adapter,
+now corrected with real Unix/TCP regressions while retaining cgi.fix_pathinfo=0.
+
+## 8 November optional PHP companion experiment
+
+`zubio-phpd` adds one owned optional workspace package and no registry package or
+version change. It reuses reviewed http/httparse/rustix/clap/tokio/tokio-util;
+serde_json is test-only. Its local Tokio dependency additionally enables `process`.
+The inspected pinned subprocess API delegates spawn/process groups to standard
+library/OS facilities and exposes piped async I/O and explicit kill/wait. The
+supervisor clears environment, inherits no custom pre-exec hook, uses bounded
+client/worker admission and output, kills the child group before waiting, and
+never retries an uncertain request. `kill_on_drop` is a fallback, not a claim
+that dropping a child waits for it. No new unsafe Rust or root runtime dependency
+on the companion is introduced; runtime boundary enforcement excludes the new
+package and its module name explicitly.
+
+The separate owned C SAPI linked to PHP is a significant new **experimental native
+boundary**, explicitly documented in [the safety policy](SAFETY_POLICY.md) and
+[prototype record](EXPERIMENTAL_PHPD.md). It is not compiled by Cargo, not linked
+to any owned Rust target, and not part of the qualified production artifacts.
+The APIs/lifecycle were inspected in upstream PHP's
+[SAPI declarations](https://github.com/php/php-src/blob/PHP-8.5/main/SAPI.h),
+[embed implementation](https://github.com/php/php-src/blob/PHP-8.5/sapi/embed/php_embed.c),
+and [request execution](https://github.com/php/php-src/blob/PHP-8.5/main/main.c),
+then verified against the signature-verified Mageia source archive's headers and
+implementation. All bailouts stay in C; no PHP callback crosses a Rust stack.
+The minimal private NTS PHP 8.5.11 fixture is not a qualification of Fidelity's
+PHP packages/extensions or PHP's advisory state. No package scripts or host
+package changes were used. PHP's upstream license/native dependencies and their
+distribution notices need separate packaging/release review; Cargo audit/deny
+cover the Rust graph only. No claim of zero-copy, complete compatibility or
+performance advantage is established by these tests.
+
+The follow-up protocol version 2 adds no package, registry version or dependency
+feature. Explicit frontend identity/authorization, CGI alias collision rules,
+commit/cancellation and deadline-bound client I/O reuse the same dependency APIs.
+Rust/C independently reject reserved header overrides, including underscore
+aliases. Debug output redacts all request/credential data. A client cancellation
+closes the socket, and the supervisor retains its slot while killing/reaping PHP.
+These are experimental local boundaries; no runtime route or production exposure
+is enabled by this change.
+
+The native follow-up extracts the same reviewed protocol/context/client code
+into an owned `zubio-php-protocol` library. The main daemon depends on it only
+with the explicit `experimental-phpd` feature; no CLI, process-supervisor or C/PHP
+code enters that dependency path. No registry package/version or direct dependency
+feature changes. Existing shared raw pool/global socket quotas admit the Unix
+connection after complete request framing; the adapter reserves a conservative
+4 MiB + 128 KiB shared byte budget before collection and transfers its permit
+with the response's Bytes owner. Socket peer UID is checked, retries/reuse remain
+disabled, generation/shutdown cancellation drops the connection, and the full
+counted response plus EOF is validated before headers are published. Default and
+experimental dependency graphs are checked separately using the runtime-boundary
+script's new explicit switch. This is opt-in local integration, not production
+qualification or an OS sandbox.
+
+The next isolation milestone adds no Rust dependency or wire-version change.
+Configured kernel UIDs authenticate both directions before payload parsing; shared
+socket traversal is separate from owner-only session/upload state. A RootDirectory
+profile bounds mounts, network families, CPU/memory/tasks and volatile storage.
+The opt-in probe uses only private synthetic data and a transient local systemd
+unit; no production account/unit/install is changed. A verified local conflict
+between openat2 and RestrictSUIDSGID/DynamicUser is documented; the profile keeps
+the atomic file boundary and uses stable identities plus no-new-privileges,
+capability removal and nosuid storage. This is target-specific isolation evidence,
+not an independent sandbox audit or a generic OS/version compatibility claim.
+
+## 21 November HTTP parser and Rustix security refresh
+
+The current candidate raises `actix-http` from 3.20.3 to 3.21.3 and `rustix`
+from 1.1.5 to 1.1.6. A fresh RustSec snapshot reported
+[bare LF in chunked trailers](https://rustsec.org/advisories/RUSTSEC-2026-0552.html),
+[malformed quoted chunk extensions](https://rustsec.org/advisories/RUSTSEC-2026-0553.html),
+[partial follow-up requests bypassing Actix's header timeout](https://rustsec.org/advisories/RUSTSEC-2026-0554.html)
+and [zero-length xattr buffers marking unwritten memory initialized](https://rustsec.org/advisories/RUSTSEC-2026-0486.html).
+The new chunk-framing regression reproduced two 200 responses and disclosure of
+a pipelined resource on 3.20.3. On 3.21.3, malformed trailer LF and control
+bytes inside quoted extensions must return one 400 over plaintext and TLS,
+including fragmented input, while valid quoted extensions retain ordinary
+pipelining. Zubio's outer request loop already applies its own deadline to later
+partial requests; explicit keep-alive and pipelined regressions preserve that
+behavior independently of Actix's dispatcher fix.
+
+Actix optional features remain empty. Its 3.21.3 source also changes bodiless
+response framing and dispatcher output buffering, so the complete runtime and
+proxy suites remain required rather than treating this as an isolated decoder
+patch. Zubio does not call the affected xattr functions, but 1.1.6 removes the
+unsound API from the selected graph and retains the existing fs/process/net
+features. The verified crate archive SHA-256 values are respectively
+`b90352ea64d82226a82060c41dc5fe3925696076f55998ec1bd44ae54611e593`
+and `e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa`.
+No advisory ignore is added. On 21 November 2026, this dirty working tree passed
+60 Python tests, formatting, the 27-root unsafe-policy check, ordinary and
+experimental runtime-boundary checks, strict Clippy, the full default workspace
+test suite, the optimized workspace binary build and schema-only validation.
+Default-ignored external PHP/Apache fixtures were not enabled and are not claimed
+as passes. Cargo-audit 0.22.2 reported no vulnerabilities or warnings across 185
+lockfile dependencies using RustSec commit
+`55e1c3dfbd834237a05bbbf7b50ba3b5be27b662`; cargo-deny 0.22.0 passed
+advisories, bans, licenses and sources with only the reviewed duplicate-version
+warnings. The release security probe passed for `zubio` SHA-256
+`24e0ad1c6e9a10ab43e3dfe8595c29d6ff3fbb6e7334a197adfa43cdfff305db`,
+including stalled H2 headers beside an active response and complete resource
+release. This qualifies the checked local candidate, not a deployed service or
+the skipped external application fixtures.
+
+## 7 November HTTP decoder security update
+
+The current candidate raises the `actix-http` minimum and lock from 3.20.0 to
+3.20.3. A fresh RustSec snapshot exposed three advisories published on 6 November:
+[malformed final-chunk request smuggling](https://rustsec.org/advisories/RUSTSEC-2026-0446.html),
+[unbounded decoding](https://rustsec.org/advisories/RUSTSEC-2026-0448.html) and
+[large-window Brotli allocation](https://rustsec.org/advisories/RUSTSEC-2026-0455.html).
+The decoder flaw reproduced against the pre-update daemon: bytes from a pipelined
+request body became a further HTTP request. The owned regression requires one 400
+and no resource body for malformed framing; a valid chunk terminator must still
+allow both ordinary pipelined requests. Plain HTTP and negotiated HTTP/1 over TLS,
+empty/nonempty chunks and fragmented terminators are covered.
+
+Actix optional features remain empty. Neither compression advisory's decoder is
+enabled; the runtime boundary now explicitly rejects any Actix feature introduced
+by workspace feature unification. This also prevents adding an unused protocol or
+TLS stack. The patched archive's SHA-256 is
+`cd4ef186188fed2d4f8177d712ad623c751c6e84f45b31da694cc53f483f320b`.
+Its changes include the chunk decoder fix, optional decompression fixes, charset
+allocation changes and documentation/tests; no new build script is selected.
+The locked package count remains183. Target, advisory and release checks for this
+new graph must be recorded separately from the earlier component receipts.
+
+## 3 November native Markdown renderer addition
+
+The dirty working-tree renderer adds only `pulldown-cmark 0.13.6` and
+`pulldown-cmark-escape 0.11.0`, both MIT. Existing package versions remain unchanged.
+Registry archives were independently downloaded, bounded and checksum-verified
+before building: respectively
+`3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b`
+and `007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae`.
+Only `html` is enabled, without defaults/getopts/SIMD/serde/test generation. The
+selected build-script branch is a no-op. Disabled SIMD contains dependency unsafe
+code; the renderer forbids unsafe when SIMD is absent. The runtime boundary check
+now enforces this exact feature boundary, including the escaping helper.
+
+Initial source research found 0.13.4, but Cargo's registry exposed newer patches.
+It was superseded before any build: upstream
+[0.13.5 security fixes](https://github.com/pulldown-cmark/pulldown-cmark/releases/tag/v0.13.5)
+and [0.13.6 parsing complexity fix](https://github.com/pulldown-cmark/pulldown-cmark/releases/tag/v0.13.6)
+were reviewed before selecting the current patched archive. No old candidate was
+deployed. Owned code imposes input/output/depth, work and physical cancellation
+bounds; see [the rendering decision](ADR_NATIVE_MARKDOWN_HTML.md). This is a
+trusted-content renderer, not an HTML/URL sanitizer or Discount equivalence claim.
+
+The fresh Cargo audit reported zero vulnerabilities and no warnings against
+1,403 RustSec advisories, database commit
+`6c5fedf8ff03c485ed674d8f941e0180f3f72d70`, updated 3 November 2026. Source and
+advisory review do not replace workload, target or release qualification. The
+historical fixed package described below does not contain these new artifacts.
+Cargo-deny 0.20.2 also passes advisories, bans, licenses and sources with no new
+exceptions; existing duplicate-version warnings remain visible in its evidence.
+
 The current MVP candidate's [fixed UAT package](MVP_FIXED_CANDIDATE_PACKAGE.md) supplies the locked
 third-party source/notice collection required below: all 169 registry archives
 verified against `Cargo.lock`, preserved attribution files and inline notices,
@@ -30,7 +251,7 @@ resource/operational qualification remains pending.
 | glob | 0.3.4 | Pattern matching only; Zubio controls bounded directory enumeration and forbids recursive globs |
 | sha2 | 0.11.1 | Fingerprint source snapshots; default optional features disabled; not a replacement TLS/cryptographic design |
 | rustls | 0.23.46 | Stable 0.23 TLS API for certificate/key/name preflight; explicit std/ring/tls12, no default provider selection; 0.24 prerelease deliberately not selected |
-| rustix | 1.1.5 | Safe OS file APIs: nonblocking regular-file reads and directory-descriptor-relative discovery opens; std/fs/process only |
+| rustix | 1.1.6 | Safe OS file APIs: nonblocking regular-file reads and directory-descriptor-relative discovery opens; std/fs/process/net |
 
 The Rustls cryptographic provider is **ring 0.17.14**, including its native
 crypto/compiler inputs. This is deliberate reuse of an established supported
@@ -79,7 +300,7 @@ have safe public APIs, but their unsafe/native internals remain trusted.
 
 | Direct component | Selected version | Exposure, features and review decision |
 |---|---|---|
-| actix-http | 3.20.0 | Sole untrusted HTTP/1 parser/encoder; optional framework TLS/compression/WS features disabled. Targeted decoder/codec/encoder review and raw framing tests. Historical framing advisory linked in the protocol decision; enforce CL+TE, duplicate Host/length and chunk regressions on upgrades. Codec is local-thread state and runs on Tokio LocalSet. |
+| actix-http | 3.21.3 | Sole untrusted HTTP/1 parser/encoder; optional framework TLS/compression/WS features disabled. Targeted decoder/codec/encoder review and raw framing tests. Historical framing advisory linked in the protocol decision; enforce CL+TE, duplicate Host/length and chunk regressions on upgrades. Codec is local-thread state and runs on Tokio LocalSet. |
 | h2 | 0.4.20 | HTTP/2 pseudo-headers/HPACK/frames/flow control through its public server API, including informational responses. Inspected content-length underflow/overflow checks, windows, reset/header limits, send capacity and graceful shutdown APIs. Interop tests pass; continuation/control-frame stress remains a release gate. |
 | tokio | 1.54.1 | Standard scheduler, sockets, bounded semaphores, signals and file I/O; explicit rt-multi-thread/macros/net/io-util/fs/signal/sync/time. No owned scheduler/waker or unsafe glue. Blocking thread count finite; async file operations may outlive cancellation and require resource qualification. |
 | tokio-rustls | 0.26.6 | Safe Tokio TLS transport, defaults disabled, ring/tls12 explicit; no extra crypto provider. Unknown/missing SNI fails, chain validity and site names checked before activation. |
@@ -353,7 +574,7 @@ Primary documentation:
 - [Serde attributes](https://serde.rs/attributes.html)
 - [TOML API](https://docs.rs/toml/1.1.8+spec-1.1.0/toml/)
 - [Rustls 0.23 providers](https://docs.rs/rustls/0.23.46/rustls/)
-- [rustix filesystem APIs](https://docs.rs/rustix/1.1.5/rustix/fs/)
+- [rustix filesystem APIs](https://docs.rs/rustix/1.1.6/rustix/fs/)
 - [RustSec](https://rustsec.org/)
 - [cargo-deny](https://embarkstudios.github.io/cargo-deny/)
 
@@ -367,3 +588,234 @@ all upstream locked identities remain unchanged. No protocol, cryptographic,
 certificate, MIME, logging or filesystem dependency is replaced. Tests preserve
 native startup validation and prove non-UTF-8 paths and invocation rejection.
 Smaller local CLI code does not establish reduced remote exploitability.
+
+## Post audit hardening on 2 November 2026
+
+The [hardening milestone](DAEMON_HARDENING.md) changes no locked dependency or
+feature. New safe API use includes `Bytes::from_owner` to retain read-buffer
+reservations through downstream byte clones, and explicit Tokio blocking jobs
+whose closures retain the shared work quota after waiter cancellation. Running
+filesystem calls remain uncancellable; the quota follows physical ownership.
+
+Upstream TLS reuses the existing Rustls/ring provider and verified client APIs,
+with explicit bounded PEM trust roots, a configured server identity, normal
+chain/name/time verification, disabled resumption/early data and a bounded
+TCP-plus-handshake lifetime. HTTP and FastCGI share that authenticated transport;
+no custom verifier or opportunistic plaintext fallback is introduced.
+
+The pinned `h2` server API has no partial-header deadline hook. A new owned safe
+transport observer tracks the 24-byte preface offset and 9-byte frame envelopes
+solely to maintain a cumulative deadline over HEADERS/CONTINUATION. It passes
+all bytes unchanged and does not parse HPACK, construct headers or replace h2's
+validation. This is an additional protocol-boundary policy requiring independent
+review. Fragmentation, partial payloads, continuation drips and active-stream
+cancellation have targeted regressions; an IO timeout closes the connection
+without promising a particular GOAWAY code. The owned-unsafe prohibition and
+all upstream framing/reset limits remain in force.
+
+## Frontend worker integration (2 November 2026)
+
+Configurable frontend sharding adds no dependency, feature or owned unsafe code.
+Each `!Send` frontend codec stays inside its worker's `LocalSet`. Dedicated
+frontend threads drive LocalSets through a single shared multi-thread Tokio
+runtime, preserving one IO/scheduler pool and one bounded blocking pool.
+Thread-safe generation/pool state is shared through existing Arc, locks and
+semaphores. Only nonblocking standard TCP sockets and owned admission leases
+cross bounded Tokio MPSC handoffs; accepted sockets are registered from the
+receiving worker. No custom scheduler/waker or SO_REUSEPORT policy is added.
+
+The selected Tokio runtime's public `Runtime::block_on` and `LocalSet::block_on`
+contracts support this arrangement; see [the integration evidence](FRONTEND_WORKERS.md).
+Protocol parsing, TLS, upstream drivers and their trust boundaries remain with
+the pinned libraries. Shared runtime use also preserves upstream socket/driver
+lifetime when a pooled connection is reused by a different frontend worker.
+
+## Bounded synthetic responses and reputation (2 November 2026)
+
+[Tarpits/canaries](TARPITS.md) add no dependency, feature or owned unsafe boundary.
+Synthetic HTTP/1 headers/chunks still use actix-http; H2 headers/data/reset/flow
+control still use h2. Tokio Sleep and separate exact semaphores bound active
+synthetic work and reservations. Standard-library ordered maps/sets implement a
+bounded site/IP TTL/LRU cache, with limited expiry cleanup and generation checks.
+There is no custom protocol encoder, timer wheel, fingerprint classifier,
+forwarded-header trust or cryptographic identity claim. These owned policy and
+cancellation paths require independent review as part of release qualification.
+
+## Static variants and generated agent metadata (2 November 2026)
+
+[Agent serving](AGENT_SERVING.md) adds no crate, feature or owned unsafe code.
+The existing mime 0.3.17 parser validates media ranges; a bounded Accept policy
+compares q values/specificity against the offered Markdown and real fallback
+MIME, with at most 128 list items and sixteen parameters per item. Canonical
+semicolon whitespace avoids an observed quoted-UTF-8/additional-parameter shortcut
+in the pinned parser; the mixed-case/quoted regression is retained. This is a
+representation-selection boundary and requires review on MIME dependency updates.
+
+Markdown file opens and reads retain the existing descriptor-relative and shared
+blocking/buffer quotas. Both the original index and alternate file must agree
+with native routing; no HTML parser, DOM stripper or dynamic transform/cache is
+introduced. Generated metadata is bounded at configuration validation and built
+once per generation, with shared immutable byte storage. Existing HTTP encoders,
+conditional field types, TLS and streaming paths supply the transport boundary.
+
+## Native bcrypt Basic authentication (3 November 2026)
+
+The native Apache migration work adds `bcrypt 0.19.3` with default features
+disabled and only `alloc`/`zeroize`. This supports existing bcrypt htpasswd
+records through the maintained library's verification API; Zubio does not own a
+password-hash implementation. [Upstream API and compatibility guidance](https://docs.rs/bcrypt/0.19.3/bcrypt/)
+require the ordinary verifier for hashes from other implementations. Zubio
+separately rejects passwords over 72 bytes and NUL-bearing credentials rather
+than silently accepting truncation. No password hash is generated for live users.
+
+New locked packages are bcrypt, blowfish 0.10.0, cipher 0.5.2, byteorder 1.5.0,
+inout 0.2.5, base64 0.23.1, getrandom 0.4.3 and target-conditional r-efi 6.0.0.
+The selected verification API's alloc feature also enables getrandom; verification
+uses the stored salt and does not request entropy. Existing dependency versions
+were retained. Reviewed source/API boundaries include bcrypt's safe verification,
+HashParts parsing, version handling, constant-time digest comparison and optional
+state zeroization, plus its RustCrypto Blowfish/cipher dependencies. This is a
+scoped dependency review, not independent formal audit coverage.
+
+Private user files are freshly descriptor-resolved per credential attempt without following path symlinks,
+read through stable bounded secret buffers and restricted to root/service
+ownership without world access or group write. Files are limited to 64 KiB and
+256 unique users; distinct retained files total at most 1 MiB per generation.
+Only 2a/2b/2y bcrypt hashes with a uniform file-wide cost of 4..12 are accepted.
+Unsupported/malformed/mixed-cost inputs reject preflight/reload; no hash is
+printed in diagnostics. Unknown users still run the same-cost verification
+without being authenticated. No claim of perfectly constant request timing or
+erasure of all provider/HTTP/allocator copies follows.
+
+Hash work acquires both a dedicated global authentication quota (at most two
+jobs and no more than half the blocking quota) and the existing global blocking
+semaphore before submission, retaining both permits inside the physical job
+through async cancellation. Authentication requires at least two blocking tasks
+so credential floods cannot consume the complete filesystem quota. There is
+no unbounded authentication queue, success cache or upstream attempt before the
+gate passes. Basic auth is restricted to HTTPS origins and HTTPS-bound listeners;
+protected responses enforce no-store. Advisory scanning passes with 181 lockfile
+packages and no reported vulnerability; cargo-deny's advisory/bans/license/source
+checks pass without ignores. Additional base64/getrandom version pairs are
+reviewed duplicate-version warnings, not advisory exceptions. The Linux runtime
+normal/build graph is now 167 packages; operator tools/clap/glob/sha2 remain
+excluded. This source work has not qualified or activated a production cutover.
+
+WireGuard transport enables `net` on the existing rustix dependency and `all`
+on the existing socket2 dependency, without adding packages or changing versions.
+Runtime code uses their safe APIs for route-netlink reads and SO_BINDTOIFINDEX;
+there is no new unsafe code or external command execution. The small bounded
+NETLINK_ROUTE codec handles link metadata only, validates kernel sender/sequence/
+length/type/name/index/state and never requests WireGuard keys or peer dumps.
+Potentially blocking RTNL work uses physical quotas and retained reservations;
+negative framing, cancellation and actual unprivileged sandbox probes cover the
+boundary. Full native-wireguard gates and target receipts remain distinct from
+application/production qualification. See ADR_WIREGUARD_TRANSPORT.md.
+
+Linux directory confinement uses the existing safe rustix1.1.6 `openat2` API;
+it adds no package, version or feature. Explicit BENEATH/NO_MAGICLINKS/
+NO_SYMLINKS flags constrain complete paths, with retained NONBLOCK/CLOEXEC and
+type checks. Kernel/policy failures never fall back to component walking on
+Linux. Magic-link, rename-race, preflight and actual UID969/capability0/sandbox
+checks cover the boundary, including a denied-syscall negative control. The
+non-Linux component implementation has no claim of the Linux guarantee.
+See ADR_CONFINED_FILE_RESOLUTION.md for scope and deployment requirements.
+
+The Apache proxy-environment conversion adds no dependency, version, feature,
+runtime parser or environment inheritance. It reuses native HTTP/1.1 streaming
+and existing pool options through the operator-only compiler. On 2026-11-05,
+the locked working tree passed fresh cargo-audit (1,403 advisories, database
+commit `965bf9ad083b58e6340d65829d85217b18be9290`, no reported vulnerabilities
+or warnings) and offline cargo-deny without ignores. The runtime boundary check
+passed at 169 packages. These results describe this dependency snapshot, not a
+production release qualification.
+
+The response-only reverse-alias compiler and Destination header extension also
+add no dependencies, versions or features. Existing URI validation, native
+ordered reverse tables and response-header budgets remain the boundary; a
+response reference never reaches endpoint/DNS/socket/TLS construction. The
+2026-11-05 checks were rerun against this source and lockfile with the same
+recorded advisory database and successful runtime-boundary result.
+
+Proxy default charset uses existing HeaderMap/HeaderValue and bounded ASCII
+byte comparisons, with no new MIME/encoding parser, transcoder, dependency,
+version, feature or unsafe code. Disabled policy allocates no charset label;
+enabled labels are limited to 64 bytes and appended metadata must fit the full
+header bound. Fresh 2026-11-05 audit/deny and the 169-package runtime boundary
+passed again for this source/lockfile, with the recorded advisory database
+unchanged and no reported vulnerability or warning.
+
+Shared proxy MIME fallback reuses the existing MIME/header types and bounded
+literal config. Each named table compiles once and is shared with Arc; request
+lookup uses a 32-byte extension buffer, one canonical percent-decoding pass,
+and no body/file/DNS/handler work. Source content identities use the operator's
+existing SHA-256 dependency, which remains outside the runtime graph. The 304
+HTTP/1 encoder correction also adds no dependency or unsafe code. The recorded
+2026-11-05 audit/deny and 169-package runtime boundary were rerun for this source.
+
+Literal alias/index applicability is confined to the operator compiler and
+reuses existing bounded source metadata. It adds no filesystem probe, runtime
+code, package, version, feature or unsafe code. Inactive target paths never
+become native file roots or upstream destinations. Existing unknown-policy and
+aggregate configuration gates remain in force.
+
+The fixed-Host migration contract also changes only the operator compiler. It
+uses bounded authority validation, existing native upstream authority and
+configured forwarding policy, without adding runtime code, fields, DNS work,
+packages, versions, features or unsafe code. The supplied literal controls only
+the HTTP Host metadata; endpoint and transport protection remain separately
+validated. Trusted single-public-host normalization is an explicit contract
+difference from Apache's forwarding-list behavior.
+
+Root-proxy DirectoryMatch/autoindex inactivity uses only bounded operator source
+metadata and three exact recognized regex spellings. No regex engine, filesystem
+lookup, network request, runtime handler/schema or dependency/version/feature/
+unsafe addition is introduced. Unknown descendants and active URL/representation
+policy remain independently blocking; inactive display data becomes no native
+configuration or runtime work.
+
+The literal CGI/local-directory inactivity subset also uses existing bounded
+operator metadata and validators. It adds no runtime handler, interpreter,
+process launch, filesystem/user lookup, dependency/version/feature or unsafe
+code. Source cgid fixture helpers are limited to an owned process group; this
+test-only cleanup uses existing safe rustix process APIs. Filters/MIME and URL
+authorization remain independent gates, supported by retained positive/negative
+source observations rather than an assumed blanket proxy exemption.
+
+The 9 November development DAV/PATH_INFO change adds no package, feature, wire
+field, owned unsafe Rust or PHP library linkage to the frontend. New method names
+are checked independently in Rust and the isolated C worker. The opt-in suffix
+decoder uses fixed-size buffers and never supplies a filename to filesystem
+resolution; atomic fixed-script opening, descriptor-pinned extensions and
+admission limits remain unchanged. The existing owned-C boundary still requires
+independent review before general release. Local owned-C ASan/UBSan probes and
+target PHP 8.5.12 package-module tests cover these additions, not arbitrary PHP
+extensions or the full Nextcloud application. The live canary artifacts were
+not replaced by these development builds.
+
+The subsequent bounded entrypoint mapper and reserved script pools add no
+dependency, protocol field or owned unsafe Rust. Every script remains a trusted
+fixed file with atomic no-symlink opens; per-script process reservations share
+the existing total quota. A restart-backoff correction prevents request traffic
+from perpetually postponing a failed worker's recovery. The C SAPI now removes
+only a single valid zero Content-Length from an empty 204 application response;
+malformed/nonzero/duplicate lengths and body bytes remain rejected. The strict
+private protocol has not been relaxed. The changed C boundary passed 92 native
+and owned-C ASan/UBSan probes and matching PHP 8.5.12 package-module probes.
+An isolated Nextcloud SQLite fixture passed 25 small-request application checks;
+this does not qualify production database/Redis behavior, large transfers or
+arbitrary extensions. No production binary was replaced.
+
+The 10 November ZPH3 companion transport adds no packages, feature changes or
+owned unsafe Rust. It reuses safe rustix anonymous-file APIs and Tokio's existing
+blocking jobs. File, byte, blocking-job and buffer reservations remain owned by
+physical storage jobs after waiter cancellation; native worker file reservations
+remain charged through a completion acknowledgement or kill/reap. The C worker
+implements an explicit startup-only mode with bounded 64 KiB copies, checked
+body limits, anonymous temporary files and distinct readiness/completion markers.
+ZPH2 remains unchanged for the live canaries and rejects ZPH3; there is no
+automatic downgrade. Native and ASan/UBSan probes cover both modes and package
+module combinations. A private Nextcloud SQLite fixture passed 32 MiB DAV
+transfers; this does not qualify the not-yet-integrated HTTP frontend, production
+database/Redis behavior or arbitrary application storage. Independent native
+boundary review remains a general-release gate.

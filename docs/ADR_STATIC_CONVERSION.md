@@ -33,7 +33,7 @@ target does not prove its contents, permissions or layout match the source.
 Mapped root components must not be symlink aliases under this no-follow subset.
 Runtime and TLS material remain outside every document root.
 
-`files` is native-only, requires the exact representation policy and cannot be
+`files` is native-only, requires a reviewed representation policy and cannot be
 combined with a proxy handler. A proxy-only selection cannot silently discard
 newly recognized file-serving declarations. Generated static sites have one
 native root route and no synthetic upstream. Common names/listener cohorts,
@@ -62,7 +62,19 @@ This proves the supported source does not consult access files at any ancestor
 or descendant of the root: no recursive .htaccess read is needed for this
 disabled-override case. An enabled/unknown override policy still blocks native
 generation; active .htaccess discovery/translation remains separate required
-work. No access file is interpreted by Zubio at request time.
+work. Explicit source-bound access snapshots can now be captured and parsed via
+[the separate inventory input](ADR_APACHE_ACCESS_INVENTORY.md); that does not
+waive enabled overrides. A separate opt-in [restrictive authorization
+contract](ADR_ACCESS_AUTHORIZATION_CONVERSION.md) qualifies flat all/IP restrictions
+under explicit permissions and complete coverage; other active policies remain
+blocked. No access file is interpreted
+by Zubio at request time.
+
+The separate opt-in [literal directory tree policy](ADR_DIRECTORY_INHERITANCE.md)
+extends the original two-directory model to global and selected virtual-host
+ancestors, with ordered metadata/auth/override inheritance and
+per-site disjoint-directory provenance. Namespace, boundary and unknown-policy
+gates remain; it is not general DirectoryMatch, alias or rewrite support.
 [Apache override policy](https://httpd.apache.org/docs/2.4/mod/core.html#allowoverride).
 
 Resolve DirectoryIndex arrays across known server/directory levels. A local
@@ -71,9 +83,35 @@ and a standalone `disabled` clears it. Indexes must be unprotected plain file
 names, at most 16; PHP/front-controller discovery is not inferred. Support
 DirectorySlash On, DirectoryIndexRedirect Off, AcceptPathInfo Off and
 AddDefaultCharset Off. Unsupported values block. Canonical redirects require
-UseCanonicalName On and UseCanonicalPhysicalPort Off. The explicit public origin
-uses the primary source name and protocol-default port.
+UseCanonicalName On and UseCanonicalPhysicalPort Off under `zubio_static_v1`.
+The explicit public origin uses the primary source name and protocol-default port.
 [Apache directory indexes](https://httpd.apache.org/docs/2.4/mod/mod_dir.html).
+
+The separate Apache-only `representation_policy='zubio_static_request_host_v1'`
+retains every file/access/override/MIME/index gate above and accepts effective
+UseCanonicalName On, Off, or its documented Off default. On retains the configured
+origin; Off/default emits `directory_redirect_authority='validated_name'`.
+UseCanonicalPhysicalPort must be Off or its documented Off default. DNS, On for
+physical ports, duplicate scalar declarations and unknown contexts remain blocked.
+The already matched normalized DNS name replaces only the origin hostname.
+Client-selected ports, raw Host casing/trailing dots, forwarded fields and reverse
+DNS are not reproduced. The configured public port always wins, an explicit
+difference from Apache Off semantics that requires application qualification.
+This contract does not select the independent FastCGI identity policy or authorize
+live access files. [Apache canonical-name/port semantics](https://httpd.apache.org/docs/2.4/mod/core.html#usecanonicalname).
+
+All native static directory Location values are bounded by request-target and
+response-header budgets. Overflow returns 500 with no Location; scheme/port remain
+configured. Path/query validation, listener ownership, SNI isolation and confined
+filesystem opens precede redirect construction. Native H1/H2 tests cover aliases,
+wildcards, spoofed forwarding metadata, bounded output and reload; source-mapping
+tests cover defaults/On/Off and retained file-policy failures. The explicitly
+invoked `real_apache_directory_redirect_host_policy_matches_qualified_names_and_defaults`
+fixture compares default/Off/On against a reviewed local Apache executable and
+static DSOs, using four native frontend workers, GET/HEAD, escaped paths and
+queries. It does not require nginx or proxy modules. Apache's generated bodies
+and client-port behavior remain explicit differences. These component tests do
+not qualify captured applications or a full-server cutover.
 
 Require one effective global captured TypesConfig. Per-vhost TypesConfig is
 blocked: the reviewed module initializes a global table and must not be modeled

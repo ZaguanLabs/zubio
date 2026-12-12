@@ -2,16 +2,23 @@
 
 //! Native configuration and the bounded Zubio web-server runtime.
 
+mod agent;
+mod auth;
+mod client_ip;
 pub mod config;
 pub mod diagnostic;
 pub mod fastcgi;
 mod framing;
+mod markdown_html;
+mod negotiation;
+mod read_only;
 mod redirect;
 mod routing;
 pub mod server;
 mod source;
 mod static_files;
 mod streaming;
+mod tunnel;
 
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]

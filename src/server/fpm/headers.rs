@@ -33,8 +33,15 @@ impl Decoder {
             .len()
             .min(self.limit.saturating_sub(self.buffer.len()));
         self.buffer.extend_from_slice(&bytes[..take]);
-        let mut fields = vec![httparse::EMPTY_HEADER; self.count];
-        let (end, fields) = match httparse::parse_headers(&self.buffer, &mut fields)
+        let mut stack_fields = [httparse::EMPTY_HEADER; 96];
+        let mut heap_fields = Vec::new();
+        let slots: &mut [httparse::Header<'_>] = if self.count <= stack_fields.len() {
+            &mut stack_fields[..self.count]
+        } else {
+            heap_fields.resize(self.count, httparse::EMPTY_HEADER);
+            &mut heap_fields
+        };
+        let (end, fields) = match httparse::parse_headers(&self.buffer, slots)
             .map_err(|_| StatusCode::BAD_GATEWAY)?
         {
             httparse::Status::Partial if self.buffer.len() >= self.limit || take < bytes.len() => {
@@ -43,7 +50,7 @@ impl Decoder {
             httparse::Status::Partial => return Ok(None),
             httparse::Status::Complete(parsed) => parsed,
         };
-        let mut headers = HeaderMap::new();
+        let mut headers = HeaderMap::with_capacity(fields.len());
         let mut status = None;
         for field in fields {
             let name = HeaderName::from_bytes(field.name.as_bytes())

@@ -12,9 +12,9 @@ UMask=0077
 WorkingDirectory=/
 RuntimeDirectory=zubio
 RuntimeDirectoryMode=0700
-ExecStartPre=/usr/local/libexec/zubioctl check --config /etc/zubio/zubio.toml --json
-ExecStart=/usr/local/libexec/zubio run --config /etc/zubio/zubio.toml
-ExecReload=/usr/local/libexec/zubioctl reload --config /etc/zubio/zubio.toml
+ExecStartPre=/usr/local/libexec/zubioctl check --config /etc/zubio/zubio.conf --json
+ExecStart=/usr/local/libexec/zubio run --config /etc/zubio/zubio.conf
+ExecReload=/usr/local/libexec/zubioctl reload --config /etc/zubio/zubio.conf
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStartSec=60
@@ -24,6 +24,14 @@ RestartSec=5
 LimitNOFILE=8192
 LimitCORE=0
 TasksMax=256
+MemoryAccounting=yes
+# Default profile: 64 MiB application buffer reservations + 512 MiB anonymous
+# spool budget, with additional process/kernel headroom. Requalify these limits
+# in a drop-in when changing admission/spool settings or workload requirements.
+MemoryHigh=768M
+MemoryMax=1G
+CPUAccounting=yes
+CPUWeight=100
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
@@ -31,6 +39,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+# Verified WireGuard upstreams additionally need the zubio-wireguard.conf drop-in.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/run/zubio
 StandardOutput=journal

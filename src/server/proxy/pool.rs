@@ -9,13 +9,13 @@ use std::{
     time::Duration,
 };
 
-use http::StatusCode;
+use http::{HeaderValue, StatusCode};
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpStream, UnixStream},
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
     task::AbortHandle,
     time::Instant,
 };
@@ -25,7 +25,13 @@ use crate::config::{Endpoint, Pool as Options, Upstream};
 use crate::server::{State, seconds};
 
 pub(in crate::server) struct Pool {
+    tunnel: Option<Arc<crate::tunnel::Verified>>,
+    tls: Option<(
+        Arc<rustls::ClientConfig>,
+        rustls::pki_types::ServerName<'static>,
+    )>,
     pub(super) authority: String,
+    pub(super) authority_header: HeaderValue,
     pub(super) options: Options,
     endpoint: Endpoint,
     capacity: Arc<Semaphore>,
@@ -118,12 +124,9 @@ impl Queued<'_> {
 impl Drop for Queued<'_> {
     fn drop(&mut self) {
         let elapsed = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let _ =
-            self.queue
-                .total_wait_ns
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
-                    Some(total.saturating_add(elapsed))
-                });
+        self.queue
+            .total_wait_ns
+            .fetch_add(elapsed, Ordering::Relaxed);
         self.queue.max_wait_ns.fetch_max(elapsed, Ordering::Relaxed);
         match self.outcome {
             QueueOutcome::Completed => &self.queue.completed,
@@ -199,7 +202,7 @@ impl Drop for Resources {
         drop(self._pool.take());
         drop(self._buffer.take());
         if let Some(pool) = self.pool.upgrade() {
-            pool.ready.notify_waiters();
+            pool.ready.notify_one();
         }
     }
 }
@@ -207,7 +210,8 @@ impl Drop for Resources {
 struct Connection {
     sender: SendRequest<Upload>,
     task: AbortHandle,
-    idle_deadline: watch::Sender<Option<Instant>>,
+    activity: Arc<crate::fastcgi::ActivityClock>,
+    idle_deadline: Arc<AtomicU64>,
     timed_out: Arc<AtomicBool>,
     created: Instant,
     exchanges: u32,
@@ -225,6 +229,40 @@ pub(super) struct Lease {
 }
 
 impl Pool {
+    pub(in crate::server) fn response_timeout(&self, default: u32) -> u32 {
+        self.options.response_timeout_seconds.unwrap_or(default)
+    }
+    pub(super) fn available(&self) -> bool {
+        self.capacity.available_permits() != 0
+            || self
+                .idle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|connection| !connection.sender.is_closed())
+    }
+    pub(super) fn discard_idle(&self) {
+        self.idle.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.ready.notify_waiters();
+    }
+    pub(super) async fn acquire_now(
+        self: &Arc<Self>,
+        state: &Arc<State>,
+    ) -> Result<Lease, StatusCode> {
+        if let Some(connection) = self.take_idle() {
+            self.reuses.fetch_add(1, Ordering::Relaxed);
+            return Ok(Lease {
+                connection: Some(connection),
+                pool: self.clone(),
+            });
+        }
+        let permit = self
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        self.connect(state, permit).await
+    }
     pub(in crate::server) fn snapshot(&self) -> Snapshot {
         Snapshot {
             connections: self.options.connections as usize - self.capacity.available_permits(),
@@ -244,9 +282,23 @@ impl Pool {
             queue: self.queue.snapshot(),
         }
     }
-    pub(in crate::server) fn new(upstream: &Upstream) -> Arc<Self> {
-        Arc::new(Self {
-            authority: upstream.authority.clone().unwrap_or_default(),
+    pub(in crate::server) fn new(upstream: &Upstream) -> io::Result<Arc<Self>> {
+        let tls = upstream
+            .tls
+            .as_ref()
+            .map(|tls| {
+                crate::config::load_upstream_tls(tls, &upstream.protocol)
+                    .map_err(|_| io::Error::other("upstream TLS material rejected"))
+            })
+            .transpose()?;
+        let authority = upstream.authority.clone().unwrap_or_default();
+        let authority_header =
+            HeaderValue::from_str(&authority).unwrap_or_else(|_| HeaderValue::from_static(""));
+        Ok(Arc::new(Self {
+            tunnel: upstream.tunnel.as_ref().map(|t| t.prepared()).transpose()?,
+            tls,
+            authority,
+            authority_header,
             options: upstream.pool.clone(),
             endpoint: upstream.endpoint.clone(),
             capacity: Arc::new(Semaphore::new(upstream.pool.connections as usize)),
@@ -259,7 +311,7 @@ impl Pool {
             connects: AtomicU64::new(0),
             exchanges: AtomicU64::new(0),
             reuses: AtomicU64::new(0),
-        })
+        }))
     }
 
     pub(super) async fn acquire(self: &Arc<Self>, state: &Arc<State>) -> Result<Lease, StatusCode> {
@@ -303,20 +355,29 @@ impl Pool {
     }
 
     fn take_idle(&self) -> Option<Connection> {
-        let mut idle = self.idle.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
-        idle.retain(|connection| {
-            !connection.sender.is_closed()
-                && now.duration_since(connection.returned)
-                    < seconds(self.options.idle_timeout_seconds)
-                && now.duration_since(connection.created) < seconds(self.options.max_age_seconds)
-        });
-        while let Some(connection) = idle.pop() {
-            if connection.idle_deadline.send(None).is_ok() {
-                return Some(connection);
+        let idle_timeout = seconds(self.options.idle_timeout_seconds);
+        let max_age = seconds(self.options.max_age_seconds);
+        let mut expired = Vec::new();
+        let chosen = {
+            let mut idle = self.idle.lock().unwrap_or_else(|p| p.into_inner());
+            let mut found = None;
+            while let Some(connection) = idle.pop() {
+                if !connection.sender.is_closed()
+                    && !connection.timed_out.load(Ordering::Acquire)
+                    && now.duration_since(connection.returned) < idle_timeout
+                    && now.duration_since(connection.created) < max_age
+                {
+                    connection.idle_deadline.store(0, Ordering::Release);
+                    found = Some(connection);
+                    break;
+                }
+                expired.push(connection);
             }
-        }
-        None
+            found
+        };
+        drop(expired);
+        chosen
     }
 
     pub(in crate::server) async fn acquire_raw(
@@ -356,6 +417,7 @@ impl Pool {
         self.exchanges.fetch_add(1, Ordering::Relaxed);
     }
 
+    #[inline(never)]
     async fn dial(
         self: &Arc<Self>,
         state: &Arc<State>,
@@ -386,9 +448,43 @@ impl Pool {
         let connect = async {
             match &self.endpoint {
                 Endpoint::Tcp { address } => {
-                    let stream = TcpStream::connect(address).await?;
+                    let stream = if let Some(tunnel) = &self.tunnel {
+                        let unavailable = || {
+                            io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "WireGuard proof admission exhausted",
+                            )
+                        };
+                        let limited = state
+                            .tunnel_checks
+                            .clone()
+                            .try_acquire_owned()
+                            .map_err(|_| unavailable())?;
+                        let blocking = state
+                            .blocking
+                            .clone()
+                            .try_acquire_owned()
+                            .map_err(|_| unavailable())?;
+                        let buffer = state
+                            .buffer(crate::tunnel::BUFFER_BYTES)
+                            .map_err(|_| unavailable())?;
+                        tunnel
+                            .connect(*address, [limited, blocking, buffer])
+                            .await?
+                    } else {
+                        TcpStream::connect(address).await?
+                    };
                     stream.set_nodelay(true)?;
-                    Ok(Transport::Tcp(stream))
+                    if self.options.tcp_keepalive {
+                        socket2::SockRef::from(&stream).set_keepalive(true)?;
+                    }
+                    if let Some((config, name)) = &self.tls {
+                        let connector = tokio_rustls::TlsConnector::from(config.clone());
+                        let stream = connector.connect(name.clone(), stream).await?;
+                        Ok(Transport::Tls(Box::new(stream)))
+                    } else {
+                        Ok(Transport::Tcp(stream))
+                    }
                 }
                 Endpoint::Unix { path } => UnixStream::connect(path).await.map(Transport::Unix),
             }
@@ -405,6 +501,8 @@ impl Pool {
                 self.connect_failures.record(&error);
                 return Err(if error.kind() == io::ErrorKind::TimedOut {
                     StatusCode::GATEWAY_TIMEOUT
+                } else if self.tunnel.is_some() && error.kind() == io::ErrorKind::WouldBlock {
+                    StatusCode::SERVICE_UNAVAILABLE
                 } else {
                     StatusCode::BAD_GATEWAY
                 });
@@ -416,14 +514,15 @@ impl Pool {
                 return Err(StatusCode::GATEWAY_TIMEOUT);
             }
         };
-        let activity = Arc::new(Mutex::new(Instant::now()));
+        let activity = Arc::new(crate::fastcgi::ActivityClock::new());
         Ok(Tracked {
             transport,
-            activity: activity.clone(),
+            activity,
             _resources: resources,
         })
     }
 
+    #[inline(never)]
     async fn connect(
         self: &Arc<Self>,
         state: &Arc<State>,
@@ -443,17 +542,25 @@ impl Pool {
             .handshake::<_, Upload>(TokioIo::new(io))
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
-        let (idle_deadline, receiver) = watch::channel(None);
+        let idle_deadline = Arc::new(AtomicU64::new(0));
         let timed_out = Arc::new(AtomicBool::new(false));
-        let progress = seconds(state.limits.progress_timeout_seconds);
+        let progress = seconds(
+            self.options
+                .response_timeout_seconds
+                .unwrap_or(state.limits.progress_timeout_seconds),
+        );
+        let idle_timeout = seconds(self.options.idle_timeout_seconds);
         let driver_timed_out = timed_out.clone();
+        let driver_idle = idle_deadline.clone();
+        let driver_activity = activity.clone();
         let task = tokio::spawn(async move {
             drive(
                 connection.with_upgrades(),
-                receiver,
-                activity,
+                driver_idle,
+                driver_activity,
                 driver_timed_out,
                 progress,
+                idle_timeout,
             )
             .await;
         })
@@ -464,6 +571,7 @@ impl Pool {
             connection: Some(Connection {
                 sender,
                 task,
+                activity,
                 idle_deadline,
                 timed_out,
                 created: now,
@@ -508,54 +616,88 @@ impl Lease {
         {
             let deadline = (now + seconds(self.pool.options.idle_timeout_seconds))
                 .min(connection.created + seconds(self.pool.options.max_age_seconds));
+            let deadline_ns = connection.activity.elapsed_ns(deadline).max(1);
             connection.returned = now;
             let mut idle = self.pool.idle.lock().unwrap_or_else(|p| p.into_inner());
             if idle.len() < self.pool.options.idle_connections as usize
-                && connection.idle_deadline.send(Some(deadline)).is_ok()
+                && !connection.timed_out.load(Ordering::Acquire)
             {
+                connection
+                    .idle_deadline
+                    .store(deadline_ns, Ordering::Release);
                 idle.push(connection);
-                self.pool.ready.notify_waiters();
+                drop(idle);
+                self.pool.ready.notify_one();
             }
         }
     }
 }
 
+#[inline(never)]
 async fn drive<F: std::future::Future>(
     connection: F,
-    mut idle: watch::Receiver<Option<Instant>>,
-    activity: Arc<Mutex<Instant>>,
+    idle_deadline: Arc<AtomicU64>,
+    activity: Arc<crate::fastcgi::ActivityClock>,
     timed_out: Arc<AtomicBool>,
     progress: Duration,
+    idle_timeout: Duration,
 ) {
     tokio::pin!(connection);
+    let check_step = progress.min(idle_timeout).max(Duration::from_millis(50));
     loop {
-        let now = *activity.lock().unwrap_or_else(|p| p.into_inner());
-        let deadline = idle.borrow().unwrap_or(now + progress);
+        let idle_ns = idle_deadline.load(Ordering::Acquire);
+        let (last_active, active_deadline, wake_at) = if idle_ns != 0 {
+            let d = activity.instant_from_ns(idle_ns);
+            (d, d, d)
+        } else {
+            let last = activity.last_instant();
+            let active = last + progress;
+            let step = Instant::now() + check_step;
+            (last, active, active.min(step))
+        };
         tokio::select! {
             _ = &mut connection => break,
-            _ = tokio::time::sleep_until(deadline) => {
-                let last = *activity.lock().unwrap_or_else(|p| p.into_inner());
-                if idle.borrow().is_some() || last == now { timed_out.store(true, Ordering::Release); break; }
+            _ = tokio::time::sleep_until(wake_at) => {
+                let cur_idle = idle_deadline.load(Ordering::Acquire);
+                if cur_idle != 0 {
+                    if Instant::now() >= activity.instant_from_ns(cur_idle) {
+                        timed_out.store(true, Ordering::Release);
+                        break;
+                    }
+                } else if idle_ns == 0
+                    && activity.last_instant() == last_active
+                    && Instant::now() >= active_deadline
+                {
+                    timed_out.store(true, Ordering::Release);
+                    break;
+                }
             }
-            changed = idle.changed() => { if changed.is_err() { break; } }
         }
     }
 }
 
 enum Transport {
     Tcp(TcpStream),
+    Tls(Box<tokio_rustls::client::TlsStream<TcpStream>>),
     Unix(UnixStream),
 }
 pub(in crate::server) struct Tracked {
     // Field order closes the physical socket before releasing reservations.
     // These permits also follow the IO into a WebSocket upgrade.
     transport: Transport,
-    activity: Arc<Mutex<Instant>>,
+    activity: Arc<crate::fastcgi::ActivityClock>,
     _resources: Resources,
 }
 
 impl Tracked {
-    pub(in crate::server) fn activity(&self) -> Arc<Mutex<Instant>> {
+    #[cfg(feature = "experimental-phpd")]
+    pub(in crate::server) fn private_peer_uid(&self) -> io::Result<u32> {
+        match &self.transport {
+            Transport::Unix(socket) => Ok(socket.peer_cred()?.uid()),
+            _ => Err(io::Error::other("PHP companion requires Unix transport")),
+        }
+    }
+    pub(in crate::server) fn activity(&self) -> Arc<crate::fastcgi::ActivityClock> {
         self.activity.clone()
     }
 }
@@ -569,10 +711,11 @@ impl AsyncRead for Tracked {
         let before = buffer.filled().len();
         let result = match &mut self.transport {
             Transport::Tcp(socket) => Pin::new(socket).poll_read(cx, buffer),
+            Transport::Tls(socket) => Pin::new(socket.as_mut()).poll_read(cx, buffer),
             Transport::Unix(socket) => Pin::new(socket).poll_read(cx, buffer),
         };
         if matches!(result, Poll::Ready(Ok(()))) && buffer.filled().len() > before {
-            *self.activity.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+            self.activity.touch();
         }
         result
     }
@@ -585,22 +728,25 @@ impl AsyncWrite for Tracked {
     ) -> Poll<io::Result<usize>> {
         let result = match &mut self.transport {
             Transport::Tcp(socket) => Pin::new(socket).poll_write(cx, bytes),
+            Transport::Tls(socket) => Pin::new(socket.as_mut()).poll_write(cx, bytes),
             Transport::Unix(socket) => Pin::new(socket).poll_write(cx, bytes),
         };
         if matches!(result, Poll::Ready(Ok(count)) if count > 0) {
-            *self.activity.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+            self.activity.touch();
         }
         result
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.transport {
             Transport::Tcp(socket) => Pin::new(socket).poll_flush(cx),
+            Transport::Tls(socket) => Pin::new(socket.as_mut()).poll_flush(cx),
             Transport::Unix(socket) => Pin::new(socket).poll_flush(cx),
         }
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match &mut self.transport {
             Transport::Tcp(socket) => Pin::new(socket).poll_shutdown(cx),
+            Transport::Tls(socket) => Pin::new(socket.as_mut()).poll_shutdown(cx),
             Transport::Unix(socket) => Pin::new(socket).poll_shutdown(cx),
         }
     }

@@ -1,8 +1,16 @@
 //! Read-only, source-aware discovery. No conversion or equivalence is claimed.
 
+mod access_files;
+mod alias_targets;
 mod modules;
 mod paths;
 mod syntax;
+pub use access_files::{Inventory as AccessInventory, inspect_file as inspect_with_access_file};
+pub use alias_targets::capture_directories_file as capture_alias_directories_file;
+pub use alias_targets::{
+    Inventory as AliasTargetTypes, Kind as AliasTargetKind,
+    inspect_file as inspect_with_alias_target_file,
+};
 pub use modules::{Condition as ModuleCondition, Resolution as ModuleResolution};
 pub use modules::{inspect as inspect_with_modules, inspect_file as inspect_with_module_file};
 
@@ -87,9 +95,15 @@ pub struct Report {
     pub deployable: bool,
     pub files: Vec<SourceFile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub mime_files: Vec<MimeFile>,
+    pub mime_files: Vec<SourceAsset>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proxy_files: Vec<SourceAsset>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_resolution: Option<ModuleResolution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_inventory: Option<AccessInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias_targets: Option<AliasTargetTypes>,
     pub rules: Vec<Rule>,
     pub diagnostics: Vec<Diagnostic>,
     pub limitations: Vec<&'static str>,
@@ -98,22 +112,44 @@ pub struct Report {
     #[serde(skip)]
     pub(crate) captured: Vec<Captured>,
     #[serde(skip)]
-    pub(crate) mime_data: BTreeMap<usize, MimeData>,
+    pub(crate) mime_data: BTreeMap<usize, CapturedText>,
+    #[serde(skip)]
+    pub(crate) proxy_data: BTreeMap<usize, CapturedText>,
     #[serde(skip)]
     pub(crate) boundary: PathBuf,
+    /// Derived only from parsed, source-bound evidence; its digest is already
+    /// included in the fingerprint through module_resolution.
+    #[serde(skip)]
+    pub(crate) observed_modules: ObservedModules,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct MimeFile {
+pub struct SourceAsset {
     pub rule: usize,
     pub source: SourceFile,
 }
 
 #[derive(Clone)]
-pub(crate) struct MimeData(pub String);
-impl std::fmt::Debug for MimeData {
+pub(crate) struct CapturedText(pub String);
+
+#[derive(Clone, Default)]
+pub(crate) struct ObservedModules(BTreeSet<String>);
+impl ObservedModules {
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.0.contains(name)
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(String::as_str)
+    }
+}
+impl std::fmt::Debug for ObservedModules {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MimeData([redacted])")
+        f.write_str("ObservedModules([redacted])")
+    }
+}
+impl std::fmt::Debug for CapturedText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CapturedText([redacted])")
     }
 }
 
@@ -208,24 +244,55 @@ impl Report {
                 part(asset.source.sha256.as_bytes());
             }
         }
+        if !self.proxy_files.is_empty() {
+            part(b"zubio-trusted-proxy-assets-v1");
+            for asset in &self.proxy_files {
+                part(&(asset.rule as u64).to_be_bytes());
+                part(asset.source.path.as_bytes());
+                part(asset.source.sha256.as_bytes());
+            }
+        }
         if let Some(resolution) = &self.module_resolution {
             part(b"zubio-apache-module-evidence-v1");
             part(resolution.evidence_sha256.as_bytes());
             for condition in &resolution.conditions {
                 part(&(condition.rule as u64).to_be_bytes());
-                part(&(condition.loaded_by as u64).to_be_bytes());
+                part(&(condition.loaded_by.unwrap_or(0) as u64).to_be_bytes());
                 part(&[u8::from(condition.result)]);
                 if let Some(alias) = condition.alias {
                     part(b"zubio-observed-source-alias-v1");
                     part(&(alias as u64).to_be_bytes());
                 }
+                if let Some(absence) = condition.absence {
+                    part(b"zubio-observed-module-absence-v1");
+                    part(&(absence as u64).to_be_bytes());
+                }
+                if let Some(directive) = condition.directive {
+                    part(b"zubio-observed-directive-v1");
+                    part(&(directive as u64).to_be_bytes());
+                }
             }
         }
-        hash.finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        if let Some(inventory) = &self.access_inventory {
+            part(b"zubio-apache-access-inventory-v1");
+            part(&inventory.fingerprint_bytes());
+        }
+        if let Some(inventory) = &self.alias_targets {
+            part(b"zubio-apache-alias-target-types-v1");
+            part(inventory.base_source_sha256.as_bytes());
+            part(inventory.evidence_sha256.as_bytes());
+        }
+        hex_digest(&hash.finalize())
     }
+}
+
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 /// Argument values remain process-local; Debug and serialized reports redact them.
@@ -235,6 +302,7 @@ pub(crate) struct Captured {
     pub directive: String,
     pub arguments: Vec<String>,
     pub block: bool,
+    pub safe_open_comment_suffix: bool,
 }
 impl std::fmt::Debug for Captured {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -379,8 +447,10 @@ fn inspect_inner(options: Options, module_facts: Option<modules::Facts>) -> io::
         identities: BTreeMap::new(),
         files: BTreeMap::new(),
         pending_mime: vec![],
+        pending_proxy_lists: vec![],
         module_facts,
         loaded_before: BTreeMap::new(),
+        uncertain_module_prefix: false,
         transparent: BTreeSet::new(),
         report: Report {
             report_version: 2,
@@ -389,7 +459,10 @@ fn inspect_inner(options: Options, module_facts: Option<modules::Facts>) -> io::
             deployable: false,
             files: vec![],
             mime_files: vec![],
+            proxy_files: vec![],
             module_resolution: None,
+            access_inventory: None,
+            alias_targets: None,
             rules: vec![],
             diagnostics: vec![],
             limitations: vec![
@@ -401,7 +474,9 @@ fn inspect_inner(options: Options, module_facts: Option<modules::Facts>) -> io::
             snapshot_root: None,
             captured: vec![],
             mime_data: BTreeMap::new(),
+            proxy_data: BTreeMap::new(),
             boundary,
+            observed_modules: ObservedModules::default(),
         },
     };
     discovery.report.snapshot_root = if discovery.namespace.snapshot {
@@ -413,8 +488,14 @@ fn inspect_inner(options: Options, module_facts: Option<modules::Facts>) -> io::
     for (index, operand) in std::mem::take(&mut discovery.pending_mime) {
         discovery.mime_file(index, &operand);
     }
+    for (index, operand) in std::mem::take(&mut discovery.pending_proxy_lists) {
+        discovery.proxy_file(index, &operand);
+    }
     discovery.report.files = discovery.files.into_values().collect();
-    discovery.report.module_resolution = discovery.module_facts.map(|facts| facts.resolution);
+    if let Some(facts) = discovery.module_facts {
+        discovery.report.observed_modules = ObservedModules(facts.loaded);
+        discovery.report.module_resolution = Some(facts.resolution);
+    }
     discovery.report.source_sha256 = discovery.report.fingerprint();
     if discovery.report.rules.is_empty() && discovery.report.diagnostics.is_empty() {
         discovery.report.diagnostics.push(Diagnostic::new(
@@ -443,8 +524,10 @@ struct Discovery {
     identities: BTreeMap<PathBuf, String>,
     files: BTreeMap<PathBuf, SourceFile>,
     pending_mime: Vec<(usize, String)>,
+    pending_proxy_lists: Vec<(usize, String)>,
     module_facts: Option<modules::Facts>,
     loaded_before: BTreeMap<String, (usize, String)>,
+    uncertain_module_prefix: bool,
     transparent: BTreeSet<usize>,
     report: Report,
 }
@@ -477,7 +560,7 @@ impl Discovery {
             if !self.transparent.contains(&id)
                 && (matches!(
                     name.as_str(),
-                    "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
+                    "ifmodule" | "ifdirective" | "ifdefine" | "if" | "ifversion" | "macro"
                 ) || matches!(classify(&name, self.kind, true), Intent::Unknown))
             {
                 return true;
@@ -487,8 +570,8 @@ impl Discovery {
         false
     }
 
-    fn mime_file(&mut self, index: usize, operand: &str) {
-        let loaded = (|| -> io::Result<_> {
+    fn auxiliary_file(&mut self, operand: &str) -> io::Result<(String, SourceFile)> {
+        (|| -> io::Result<_> {
             let operand = Path::new(operand);
             let path = if operand.is_absolute() {
                 self.namespace.absolute(operand)?
@@ -534,11 +617,22 @@ impl Discovery {
                 sha256: digest,
             };
             Ok((text, file))
-        })();
-        match loaded {
+        })()
+    }
+    fn proxy_file(&mut self, index: usize, operand: &str) {
+        match self.auxiliary_file(operand) {
             Ok((text, source)) => {
-                self.report.mime_files.push(MimeFile { rule: index + 1, source });
-                self.report.mime_data.insert(index + 1, MimeData(text));
+                self.report.proxy_files.push(SourceAsset { rule: index + 1, source });
+                self.report.proxy_data.insert(index + 1, CapturedText(text));
+            }
+            Err(_) => self.block_rule(index, "E_REMOTEIP_SOURCE", "trusted proxy lists require a bounded regular UTF-8 file within the explicit source namespace and share discovery file/byte budgets"),
+        }
+    }
+    fn mime_file(&mut self, index: usize, operand: &str) {
+        match self.auxiliary_file(operand) {
+            Ok((text, source)) => {
+                self.report.mime_files.push(SourceAsset { rule: index + 1, source });
+                self.report.mime_data.insert(index + 1, CapturedText(text));
             }
             Err(_) => self.block_rule(index, "E_MIME_SOURCE", "TypesConfig requires a readable bounded UTF-8 regular file inside the explicit source namespace; MIME assets share discovery file/byte budgets"),
         }
@@ -583,10 +677,7 @@ impl Discovery {
         }
         self.reads += 1;
         self.total_bytes += bytes.len() as u64;
-        let digest: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let digest = hex_digest(&Sha256::digest(&bytes));
         if self
             .identities
             .get(&identity)
@@ -601,10 +692,11 @@ impl Discovery {
             );
         }
         self.identities.insert(identity.clone(), digest.clone());
+        let logical_file = self.namespace.logical(&path).display().to_string();
         self.files.insert(
             path.clone(),
             SourceFile {
-                path: self.namespace.logical(&path).display().to_string(),
+                path: logical_file.clone(),
                 snapshot_path: if self.namespace.snapshot {
                     Some(path.display().to_string())
                 } else {
@@ -617,7 +709,19 @@ impl Discovery {
         );
         match String::from_utf8(bytes) {
             Ok(text) => match syntax::parse(&text, self.kind) {
-                Ok(nodes) => self.walk(&path, &text, &nodes, context, chain, parent),
+                Ok(nodes) => {
+                    let lines = zubio::diagnostic::LineIndex::new(&text);
+                    self.walk(
+                        &path,
+                        &logical_file,
+                        &lines,
+                        &text,
+                        &nodes,
+                        context,
+                        chain,
+                        parent,
+                    );
+                }
                 Err(e) => self.problem("E_SOURCE_SYNTAX", e.message, &path, &text, e.span),
             },
             Err(_) => self.problem(
@@ -631,9 +735,12 @@ impl Discovery {
         self.active.remove(&identity);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &mut self,
         path: &Path,
+        logical_file: &str,
+        lines: &zubio::diagnostic::LineIndex,
         text: &str,
         nodes: &[Node],
         context: &[String],
@@ -664,9 +771,9 @@ impl Discovery {
                         && (pair[1].is_ascii_alphanumeric() || matches!(pair[1], b'_' | b'{'))
                 }),
             });
-            let module_proof = if self.kind == SourceKind::Apache
+            let condition_proof = if self.kind == SourceKind::Apache
                 && node.block
-                && name == "ifmodule"
+                && matches!(name.as_str(), "ifmodule" | "ifdirective")
                 && !conditional
                 && !variable
                 && !node.section_suffix
@@ -678,8 +785,19 @@ impl Discovery {
                     .map_or((false, operand.as_str()), |s| (true, s));
                 self.module_facts
                     .as_ref()
-                    .and_then(|facts| facts.proof(identity, &self.loaded_before))
-                    .map(|(load, alias)| (!negated, load, alias))
+                    .and_then(|facts| {
+                        if name == "ifmodule" {
+                            facts.proof(identity, &self.loaded_before)
+                        } else if !self.uncertain_module_prefix {
+                            facts.directive_proof(identity, &self.loaded_before)
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|mut proof| {
+                        proof.present ^= negated;
+                        proof
+                    })
             } else {
                 None
             };
@@ -690,15 +808,21 @@ impl Discovery {
                     "E_CONDITIONAL",
                     "effective conditional/macro context is unresolved; nested includes are not executed",
                 )
-            } else if let Some((result, _, _)) = module_proof {
+            } else if let Some(proof) = condition_proof {
                 (
                     Disposition::Supported,
-                    if result {
+                    if name == "ifdirective" {
+                        if proof.present {
+                            "S_DIRECTIVE_TRUE"
+                        } else {
+                            "S_DIRECTIVE_FALSE"
+                        }
+                    } else if proof.present {
                         "S_MODULE_TRUE"
                     } else {
                         "S_MODULE_FALSE"
                     },
-                    "source-bound observed module identity and an earlier eligible LoadModule establish this condition; source-name aliases need bound identity facts and absence is not inferred",
+                    "source-bound observed module identity/absence or directive availability at the exact ordered module-load prefix establishes this condition; unknown absence is not inferred",
                 )
             } else if variable {
                 (
@@ -714,7 +838,7 @@ impl Discovery {
                 )
             } else if matches!(
                 name.as_str(),
-                "ifmodule" | "ifdefine" | "if" | "ifversion" | "macro"
+                "ifmodule" | "ifdirective" | "ifdefine" | "if" | "ifversion" | "macro"
             ) {
                 (
                     Disposition::Blocking,
@@ -758,7 +882,7 @@ impl Discovery {
                 disposition,
                 code,
                 reason,
-                location: self.location(path, text, node.span.clone()),
+                location: lines.location(logical_file, text, node.span.clone()),
                 include_chain: chain.to_vec(),
             });
             self.report.captured.push(Captured {
@@ -766,17 +890,20 @@ impl Discovery {
                 directive: node.name.clone(),
                 arguments: node.arguments.clone(),
                 block: node.block,
+                safe_open_comment_suffix: node.safe_open_comment_suffix,
             });
-            if let Some((result, loaded_by, alias)) = module_proof {
+            if let Some(proof) = condition_proof {
                 if let Some(facts) = &mut self.module_facts {
                     facts.resolution.conditions.push(ModuleCondition {
                         rule: index + 1,
-                        loaded_by,
-                        result,
-                        alias,
+                        loaded_by: proof.loaded_by,
+                        result: proof.present,
+                        alias: proof.alias,
+                        absence: proof.absence,
+                        directive: proof.directive,
                     });
                 }
-                if result {
+                if proof.present {
                     self.transparent.insert(index + 1);
                 }
             }
@@ -787,14 +914,28 @@ impl Discovery {
                 && !variable
                 && node.arguments.len() == 2
                 && self.effective_parent(parent).is_none()
-                && self
-                    .module_facts
-                    .as_ref()
-                    .is_some_and(|facts| facts.loaded.contains(&node.arguments[0]))
             {
-                self.loaded_before
-                    .entry(node.arguments[0].clone())
-                    .or_insert((index + 1, node.arguments[1].clone()));
+                if self.loaded_before.contains_key(&node.arguments[0]) {
+                    self.uncertain_module_prefix = true;
+                } else {
+                    self.loaded_before.insert(
+                        node.arguments[0].clone(),
+                        (index + 1, node.arguments[1].clone()),
+                    );
+                }
+            } else if self.kind == SourceKind::Apache
+                && matches!(name.as_str(), "loadmodule" | "loadfile" | "use")
+            {
+                // A conditional, variable, duplicate or otherwise ineligible load
+                // prevents proving the complete prefix at later directive checks.
+                self.uncertain_module_prefix = true;
+            }
+            if self.kind == SourceKind::Apache
+                && include
+                && (conditional || variable || node.section_suffix || node.arguments.len() != 1)
+            {
+                // A skipped include may contain another load or macro use.
+                self.uncertain_module_prefix = true;
             }
             if self.kind == SourceKind::Apache && name == "typesconfig" && !conditional && !variable
             {
@@ -806,6 +947,25 @@ impl Discovery {
                         "E_MIME_SOURCE",
                         "TypesConfig requires one literal operand at global scope; per-vhost declarations are not treated as separate MIME tables",
                     );
+                }
+            }
+            if self.kind == SourceKind::Apache
+                && name == "remoteiptrustedproxylist"
+                && !conditional
+                && !variable
+            {
+                let parent = self.effective_parent(parent);
+                let eligible = parent.is_none()
+                    || parent
+                        .and_then(|id| self.report.rules.get(id - 1))
+                        .is_some_and(|r| {
+                            r.block && r.directive.eq_ignore_ascii_case("virtualhost")
+                        });
+                if !node.block && node.arguments.len() == 1 && eligible {
+                    self.pending_proxy_lists
+                        .push((index, node.arguments[0].clone()));
+                } else {
+                    self.block_rule(index, "E_REMOTEIP_SOURCE", "trusted proxy lists require one literal operand at global/virtual-host scope");
                 }
             }
             if self.kind == SourceKind::Apache && name == "serverroot" && !conditional && !variable
@@ -839,7 +999,7 @@ impl Discovery {
                     );
                 } else {
                     let mut next_chain = chain.to_vec();
-                    next_chain.push(self.location(path, text, node.span.clone()));
+                    next_chain.push(lines.location(logical_file, text, node.span.clone()));
                     let optional = name == "includeoptional"
                         || self.kind == SourceKind::Nginx && contains_glob(&node.arguments[0]);
                     let before = self.report.diagnostics.len();
@@ -887,10 +1047,19 @@ impl Discovery {
                     }
                 }
             }
-            if node.block && module_proof.is_none_or(|(result, _, _)| result) {
+            if node.block && condition_proof.is_none_or(|proof| proof.present) {
                 let mut nested = context.to_vec();
                 nested.push(name);
-                self.walk(path, text, &node.children, &nested, chain, Some(index + 1));
+                self.walk(
+                    path,
+                    logical_file,
+                    lines,
+                    text,
+                    &node.children,
+                    &nested,
+                    chain,
+                    Some(index + 1),
+                );
             }
         }
     }
@@ -1030,10 +1199,6 @@ impl Discovery {
         Ok(result)
     }
 
-    fn location(&self, path: &Path, text: &str, span: std::ops::Range<usize>) -> Location {
-        Location::new(&self.namespace.logical(path), text, span)
-    }
-
     fn block_rule(&mut self, index: usize, code: &'static str, reason: &'static str) {
         if let Some(rule) = self.report.rules.get_mut(index) {
             rule.disposition = Disposition::Blocking;
@@ -1074,8 +1239,8 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             SourceKind::Apache,
             "virtualhost" | "directory" | "directorymatch" | "location" | "locationmatch" | "files"
-            | "filesmatch" | "proxy" | "proxymatch" | "ifmodule" | "ifdefine" | "if" | "ifversion"
-            | "macro",
+            | "filesmatch" | "proxy" | "proxymatch" | "ifmodule" | "ifdirective" | "ifdefine"
+            | "if" | "ifversion" | "macro",
         ) if block => Context,
         (SourceKind::Nginx, "http" | "server" | "location" | "upstream" | "events" | "if")
             if block =>
@@ -1129,6 +1294,9 @@ fn classify(name: &str, format: SourceKind, block: bool) -> Intent {
         (
             _,
             "require"
+            | "remoteipheader"
+            | "remoteiptrustedproxy"
+            | "remoteiptrustedproxylist"
             | "cgipassauth"
             | "order"
             | "allow"

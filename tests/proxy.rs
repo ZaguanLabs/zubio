@@ -1,8 +1,20 @@
 #![forbid(unsafe_code)]
 
+#[path = "proxy_balancer/mod.rs"]
+mod balanced;
+#[path = "proxy_runtime/client_ip_header.rs"]
+mod client_ip_header;
 mod common;
 #[path = "proxy_runtime/corex.rs"]
 mod corex;
+#[path = "proxy_runtime/encoded_slashes.rs"]
+mod encoded_slashes;
+#[path = "proxy_runtime/etag.rs"]
+mod etag;
+#[path = "proxy_runtime/read_only.rs"]
+mod read_only;
+#[path = "proxy_runtime/site_charset.rs"]
+mod site_charset;
 
 use std::{
     io,
@@ -103,6 +115,8 @@ impl Backend {
                     }
                 }
             }
+            connections.abort_all();
+            while connections.join_next().await.is_some() {}
         });
         Ok(Self {
             endpoint,
@@ -118,7 +132,7 @@ impl Backend {
             let path = scratch.path().join("backend.sock");
             (
                 Listener::Unix(tokio::net::UnixListener::bind(&path)?),
-                format!("transport = \"unix\"\npath = {path:?}"),
+                format!("unix {}", zubio::config::quote(&path.to_string_lossy())),
             )
         } else {
             // Restart fixtures must keep their endpoint outside the automatic
@@ -138,10 +152,7 @@ impl Backend {
         socket.listen(128)?;
         socket.set_nonblocking(true)?;
         let listener: std::net::TcpListener = socket.into();
-        let endpoint = format!(
-            "transport = \"tcp\"\naddress = {:?}",
-            listener.local_addr()?.to_string()
-        );
+        let endpoint = format!("tcp {}", listener.local_addr()?);
         Ok((
             Listener::Tcp(tokio::net::TcpListener::from_std(listener)?),
             endpoint,
@@ -151,8 +162,28 @@ impl Backend {
         let (listener, endpoint) = Self::bind(unix, scratch)?;
         Self::serving(listener, endpoint)
     }
+    fn parse_endpoint(endpoint: &str) -> Result<zubio::config::Endpoint> {
+        let trimmed = endpoint.trim();
+        if let Some(addr) = trimmed.strip_prefix("tcp ") {
+            return Ok(zubio::config::Endpoint::Tcp {
+                address: addr.trim().trim_matches('"').parse()?,
+            });
+        }
+        if let Some(rest) = trimmed.strip_prefix("unix ") {
+            let raw = rest.trim();
+            let path: String = if raw.starts_with('"') {
+                serde_json::from_str(raw)?
+            } else {
+                raw.to_owned()
+            };
+            return Ok(zubio::config::Endpoint::Unix {
+                path: PathBuf::from(path),
+            });
+        }
+        Err(format!("unsupported endpoint syntax: {endpoint}").into())
+    }
     fn restart(endpoint: &str) -> Result<Self> {
-        let (listener, endpoint) = match toml::from_str::<zubio::config::Endpoint>(endpoint)? {
+        let (listener, endpoint) = match Self::parse_endpoint(endpoint)? {
             zubio::config::Endpoint::Tcp { address } => Self::bind_tcp(address)?,
             zubio::config::Endpoint::Unix { path } => {
                 // This is the fixture's own listener, stopped by the caller.
@@ -167,11 +198,25 @@ impl Backend {
     }
     async fn halt(&mut self) {
         self.stop.cancel();
-        self.task.abort();
-        let _ = (&mut self.task).await;
-        tokio::task::yield_now().await;
+        // Wait for listener and accepted sockets to close before a restart
+        // fixture reserves the same port. Aborting a JoinSet only schedules
+        // child cancellation; it does not finish descriptor cleanup.
+        if tokio::time::timeout(Duration::from_secs(2), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+        }
     }
     fn serving(listener: Listener, endpoint: String) -> Result<Self> {
+        Self::serving_tls(listener, endpoint, None)
+    }
+    fn serving_tls(
+        listener: Listener,
+        endpoint: String,
+        tls: Option<tokio_rustls::TlsAcceptor>,
+    ) -> Result<Self> {
         let accepted = Arc::new(AtomicU64::new(0));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = CancellationToken::new();
@@ -192,7 +237,11 @@ impl Backend {
                         let records = records.clone();
                         let release = release.clone();
                         let socket_stop = token.clone();
+                        let tls = tls.clone();
                         connections.spawn(async move {
+                            let socket: Box<dyn Socket> = if let Some(tls) = tls {
+                                match tls.accept(socket).await { Ok(socket) => Box::new(socket), Err(_) => return }
+                            } else { socket };
                             let service = hyper::service::service_fn(move |mut request: http::Request<hyper::body::Incoming>| {
                                 let records = records.clone();
                                 let release = release.clone();
@@ -220,7 +269,23 @@ impl Backend {
                                         })).boxed_unsync()
                                     } else { Full::new(if body.is_empty() { Bytes::from_static(b"backend response") } else { body }).map_err(|never| match never {}).boxed_unsync() };
                                     let mut response = http::Response::new(output);
+                                    if head.uri.path().starts_with("/charset") || head.uri.path() == "/api/reverse-map" {
+                                        response.headers_mut().insert("content-type", http::HeaderValue::from_static("text/plain"));
+                                        if head.uri.path() == "/charset/duplicate" {
+                                            response.headers_mut().append("content-type", http::HeaderValue::from_static("text/html"));
+                                        }
+                                    }
+                                    if head.uri.path() == "/api/reverse-map" {
+                                        response.headers_mut().insert("location", http::HeaderValue::from_static("http://application.internal/api/new?q=%25#part"));
+                                        response.headers_mut().insert("content-location", http::HeaderValue::from_static("http://application.internal/api/data"));
+                                        response.headers_mut().insert("uri", http::HeaderValue::from_static("http://application.internal/api/reference"));
+                                        response.headers_mut().insert("destination", http::HeaderValue::from_static("http://application.internal/api/destination"));
+                                    }
                                     if streaming { response.headers_mut().insert("content-type", http::HeaderValue::from_static("text/event-stream")); }
+                                    if head.uri.path().starts_with("/etag/") {
+                                        response.headers_mut().insert("etag", http::HeaderValue::from_static("\"stream-proof\""));
+                                        response.headers_mut().insert("last-modified", http::HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"));
+                                    }
                                     response.headers_mut().append("set-cookie", http::HeaderValue::from_static("one=1; HttpOnly"));
                                     response.headers_mut().append("set-cookie", http::HeaderValue::from_static("two=2; Secure"));
                                     response.headers_mut().insert("connection", http::HeaderValue::from_static("x-hop"));
@@ -234,6 +299,7 @@ impl Backend {
                 }
             }
             connections.abort_all();
+            while connections.join_next().await.is_some() {}
         });
         Ok(Self {
             endpoint,
@@ -311,6 +377,14 @@ fn websocket_fixture(
             );
         }
         _ => {}
+    }
+    if request.uri().path().ends_with(".shtml") {
+        response
+            .headers_mut()
+            .insert("etag", http::HeaderValue::from_static("\"upgrade-proof\""));
+        response
+            .headers_mut()
+            .insert("content-type", http::HeaderValue::from_static("text/plain"));
     }
     let idle = request.uri().path() == "/ws-idle";
     let flood = request.uri().path() == "/ws-flood";
@@ -434,48 +508,52 @@ impl Server {
                 .status()?;
             assert!(status.success());
             tls_config = format!(
-                "[sites.tls]\ncertificate = {:?}\nkey = {:?}\n",
-                scratch.path().join("tls.pem"),
-                scratch.path().join("tls.key")
+                "    tls {{\n        certificate {}\n        key {}\n    }}\n",
+                zubio::config::quote(&scratch.path().join("tls.pem").to_string_lossy()),
+                zubio::config::quote(&scratch.path().join("tls.key").to_string_lossy()),
             );
         }
         let reservation = common::reserve_listener("127.0.0.1:0", &launch)?;
         let address = reservation.local_addr()?;
         let config = scratch.write(
-            "zubio.toml",
+            "zubio.conf",
             &format!(
-                r#"schema_version = 1
-[runtime]
-directory = {directory:?}
-[limits]
-progress_timeout_seconds = {progress}
-header_timeout_seconds = 2
-shutdown_timeout_seconds = {shutdown}
-[[listeners]]
-name = "test"
-address = "{address}"
-https = {tls}
-[[upstreams]]
-name = "backend"
-protocol = "http"
-authority = "application.internal"
-[upstreams.endpoint]
-{endpoint}
-[upstreams.pool]
+                r#"schema 1
+
+runtime {{
+    directory {directory}
+    frontend_workers {workers}
+}}
+
+limits {{
+    progress_timeout_seconds {progress}
+    header_timeout_seconds 2
+    shutdown_timeout_seconds {shutdown}
+}}
+
+listener test {address}{https_flag}
+
+upstream backend http {{
+    authority "application.internal"
+    {endpoint}
+    pool {{
 {extra_pool}
-[[sites]]
-names = ["public.test"]
-public_origin = "{scheme}://public.test"
-{tls_config}
-[[sites.routes]]
-prefix = "/"
-[sites.routes.handler]
-kind = "proxy"
-upstream = "backend"
-websocket = true
+    }}
+}}
+
+site "public.test" {{
+    origin "{scheme}://public.test"
+{tls_config}    route / {{
+        proxy backend {{
+            websocket true
+        }}
+    }}
+}}
 "#,
-                directory = scratch.path(),
-                scheme = if tls { "https" } else { "http" }
+                directory = zubio::config::quote(&scratch.path().to_string_lossy()),
+                workers = common::frontend_workers()?,
+                https_flag = if tls { " https" } else { "" },
+                scheme = if tls { "https" } else { "http" },
             ),
         )?;
         drop(reservation);
@@ -522,8 +600,8 @@ websocket = true
     }
     fn response_headers(&self, rules: &str) -> Result {
         let text = std::fs::read_to_string(&self.config)?.replacen(
-            "names = [\"public.test\"]",
-            &format!("names = [\"public.test\"]\nresponse_headers = {rules}"),
+            "site \"public.test\" {\n",
+            &format!("site \"public.test\" {{\n{rules}\n"),
             1,
         );
         std::fs::write(&self.config, text)?;
@@ -538,15 +616,454 @@ impl Drop for Server {
     }
 }
 
+#[tokio::test]
+async fn trace_is_rejected_before_http_upstream_acquisition_or_body_wait() -> Result {
+    for unix in [false, true] {
+        for delegated in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server = Server::start(&scratch, &backend.endpoint, "")?;
+            if delegated {
+                configure_fallback(&server)?;
+            }
+            for (method, framing) in [
+                ("TRACE", ""),
+                ("trace", "Content-Length: 32\r\nExpect: 100-continue\r\n"),
+                ("TrAcE", "Transfer-Encoding: chunked\r\n"),
+            ] {
+                let request = format!(
+                    "{method} /ordinary HTTP/1.1\r\nHost: public.test\r\nAuthorization: Bearer fixture-secret\r\nCookie: fixture=private\r\nMax-Forwards: 0\r\n{framing}\r\n"
+                );
+                let response = server.raw(request.as_bytes()).await?;
+                assert!(response.starts_with("HTTP/1.1 405 "), "{response}");
+                assert!(
+                    !response.contains("fixture-secret") && !response.contains("fixture=private")
+                );
+                assert_eq!(backend.accepted.load(Ordering::SeqCst), 0);
+                assert!(
+                    backend
+                        .requests
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .is_empty()
+                );
+                let state = zubioctl::control(&server.config, false)?;
+                for key in [
+                    "active_requests",
+                    "upstream_connections",
+                    "spool_uploads_active",
+                    "blocking_tasks_active",
+                ] {
+                    assert_eq!(state[key], 0, "{key}");
+                }
+            }
+            assert!(
+                server
+                    .raw(
+                        b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                    )
+                    .await?
+                    .starts_with("HTTP/1.1 200 ")
+            );
+            assert_eq!(backend.accepted.load(Ordering::SeqCst), 1);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_trace_is_rejected_without_upstream_contact_and_keeps_connection_usable() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for unix in [false, true] {
+        for delegated in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server =
+                Server::start_protocol(&scratch, &backend.endpoint, "idle_connections 0", true)?;
+            if delegated {
+                configure_fallback(&server)?;
+            }
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+                scratch.path().join("tls.pem"),
+            )?)?)?;
+            let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                zubio::config::ring_provider(),
+            ))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            config.alpn_protocols = vec![b"h2".to_vec()];
+            let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(
+                    ServerName::try_from("public.test")?,
+                    tokio::net::TcpStream::connect(server.address).await?,
+                )
+                .await?;
+            let (mut client, connection) = h2::client::handshake(socket).await?;
+            let task = tokio::spawn(connection);
+            for method in ["TRACE", "trace", "TrAcE"] {
+                let request = http::Request::builder()
+                    .method(method)
+                    .uri("https://public.test/ordinary")
+                    .header("content-length", "32")
+                    .header("authorization", "Bearer fixture-secret")
+                    .header("cookie", "fixture=private")
+                    .body(())?;
+                let (response, mut upload) = client.send_request(request, false)?;
+                let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+                assert_eq!(response.status(), 405);
+                let mut body = response.into_body();
+                while let Some(data) = body.data().await {
+                    assert!(data?.is_empty());
+                }
+                upload.send_reset(h2::Reason::CANCEL);
+                assert_eq!(backend.accepted.load(Ordering::SeqCst), 0);
+                assert_eq!(
+                    zubioctl::control(&server.config, false)?["active_requests"],
+                    0
+                );
+            }
+            let (response, _) = client.send_request(
+                http::Request::builder()
+                    .uri("https://public.test/ordinary")
+                    .body(())?,
+                true,
+            )?;
+            let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+            assert_eq!(response.status(), 200);
+            let mut body = response.into_body();
+            while let Some(data) = body.data().await {
+                let data = data?;
+                body.flow_control().release_capacity(data.len())?;
+            }
+            assert_eq!(backend.accepted.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                backend
+                    .requests
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .len(),
+                1
+            );
+            task.abort();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn trusted_client_ip_controls_access_and_rebuilds_upstream_identity() -> Result {
+    for trusted in [true, false] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(false, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let original = std::fs::read_to_string(&server.config)?;
+        let network = if trusted {
+            "127.0.0.0/8"
+        } else {
+            "203.0.113.0/24"
+        };
+        let text = original.replace(
+            "site \"public.test\" {",
+            &format!("site \"public.test\" {{\n    client_ip cf-connecting-ip {network}"),
+        );
+        std::fs::write(&server.config, &text)?;
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+        let response = server.raw(b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nCF-Connecting-IP: 198.51.100.7\r\nCF_Connecting_IP: 198.51.100.8\r\nTrue-Client-IP: 198.51.100.9\r\nCF-Connecting-IPv6: 2001:db8::1\r\nCF-Visitor: forged\r\nCF_Visitor: forged\r\nFront-End-Https: on\r\nFront_End_Https: on\r\nX-Zubio-Verified-Agent: forged\r\nX_Zubio_Verified_Agent: forged\r\nX-Zubio-Agent-Tier: 1\r\nX-Forwarded-For: 198.51.100.10\r\nX-Real-IP: 198.51.100.11\r\nConnection: close\r\n\r\n").await?;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        {
+            let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+            let headers = &records[0].headers;
+            let expected = if trusted { "198.51.100.7" } else { "127.0.0.1" };
+            assert_eq!(headers["x-forwarded-for"], expected);
+            assert!(
+                headers["forwarded"]
+                    .to_str()?
+                    .contains(&format!("for={expected};"))
+            );
+            for name in [
+                "cf-connecting-ip",
+                "cf_connecting_ip",
+                "cf-connecting-ipv6",
+                "true-client-ip",
+                "cf-visitor",
+                "cf_visitor",
+                "front-end-https",
+                "front_end_https",
+                "x-zubio-verified-agent",
+                "x_zubio_verified_agent",
+                "x-zubio-agent-tier",
+                "x-real-ip",
+            ] {
+                assert!(!headers.contains_key(name));
+            }
+        }
+        let guarded = text.replace(
+            "site \"public.test\" {",
+            "site \"public.test\" {\n    access {\n        allow 198.51.100.0/24\n    }",
+        );
+        std::fs::write(&server.config, &guarded)?;
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+        let response = server.raw(b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nCF-Connecting-IP: 198.51.100.7\r\nConnection: close\r\n\r\n").await?;
+        assert!(response.starts_with(if trusted {
+            "HTTP/1.1 200 "
+        } else {
+            "HTTP/1.1 403 "
+        }));
+        let response = server.raw(b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nCF-Connecting-IP: 198.51.100.7\r\nCF-Connecting-IP: 198.51.100.8\r\nConnection: close\r\n\r\n").await?;
+        assert!(response.starts_with(if trusted {
+            "HTTP/1.1 400 "
+        } else {
+            "HTTP/1.1 403 "
+        }));
+        let response = server
+            .raw(b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(response.starts_with("HTTP/1.1 403 "));
+        // Policy removal takes effect on a fresh request after transactional reload.
+        std::fs::write(&server.config, original)?;
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+        assert!(server.raw(b"GET /ordinary HTTP/1.1\r\nHost: public.test\r\nCF-Connecting-IP: 198.51.100.7\r\nConnection: close\r\n\r\n").await?.starts_with("HTTP/1.1 200 "));
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(
+            records.last().ok_or("missing request")?.headers["x-forwarded-for"],
+            "127.0.0.1"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_path_mapping_preserves_guards_queries_and_websocket_upgrades() -> Result {
+    let scratch = common::Scratch::new()?;
+    let backend = Backend::start(false, &scratch)?;
+    let server = Server::start(&scratch, &backend.endpoint, "")?;
+    let text = std::fs::read_to_string(&server.config)?
+        .replace("route / {", "route literal /r3m0t3/api/ {")
+        .replace(
+            "websocket true",
+            "websocket false\n            request_target canonical\n            path_prefix /api/\n            reverse \"http://application.internal/api/\" \"/r3m0t3/api/\"",
+        );
+    let prefix = text
+        .trim_end()
+        .strip_suffix('}')
+        .ok_or("site closing brace")?;
+    let text = format!(
+        "{prefix}\n    route literal /r3m0t3/ws {{\n        proxy backend {{\n            websocket true\n            request_target canonical\n            path_prefix /ws\n        }}\n    }}\n    route literal /strip {{\n        proxy backend {{\n            request_target canonical\n            path_prefix /\n        }}\n    }}\n}}\n"
+    );
+    std::fs::write(&server.config, text)?;
+    assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+    for path in ["/r3m0t3/api/a%20b?raw=%252F", "/r3m0t3/api/reverse-map"] {
+        let response = server
+            .raw(
+                format!("GET {path} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await?;
+        assert!(response.starts_with("HTTP/1.1 200 "));
+        if path.ends_with("reverse-map") {
+            let response = response.to_ascii_lowercase();
+            for expected in [
+                "location: http://public.test/r3m0t3/api/new?q=%25#part",
+                "content-location: http://public.test/r3m0t3/api/data",
+                "uri: http://public.test/r3m0t3/api/reference",
+                "destination: http://public.test/r3m0t3/api/destination",
+            ] {
+                assert!(
+                    response.contains(expected),
+                    "missing rewritten response field"
+                );
+            }
+        }
+    }
+    for (path, code) in [
+        ("/r3m0t3/api/.env", 403),
+        ("/r3m0t3/api/%2eenv", 403),
+        ("/r3m0t3/api/secret%2fdata", 400),
+        ("/r3m0t3/api%20/no", 404),
+        ("/r3m0t3/apix/data", 404),
+        ("/strip../private", 400),
+        ("/strip.env", 403),
+        ("/strip//private", 400),
+    ] {
+        assert!(
+            server
+                .raw(
+                    format!(
+                        "GET {path} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes()
+                )
+                .await?
+                .starts_with(&format!("HTTP/1.1 {code} "))
+        );
+    }
+    let mut socket = tokio::net::TcpStream::connect(server.address).await?;
+    socket
+        .write_all(&websocket_opening("/r3m0t3/ws/chat?session=fixture", "")?)
+        .await?;
+    assert!(read_head(&mut socket).await?.starts_with("HTTP/1.1 101 "));
+    socket.write_all(&masked_frame(0x88, b"")?).await?;
+    let mut close = [0; 2];
+    tokio::time::timeout(Duration::from_secs(3), socket.read_exact(&mut close)).await??;
+    assert_eq!(close, [0x88, 0]);
+    let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].uri, "/api/a%20b?raw=%252F");
+    assert_eq!(records[1].uri, "/api/reverse-map");
+    assert_eq!(records[2].uri, "/ws/chat?session=fixture");
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_mime_table_is_opt_in_shared_and_changes_transactionally() -> Result {
+    for unix in [false, true] {
+        let s = common::Scratch::new()?;
+        let backend = Backend::start(unix, &s)?;
+        let server = Server::start(&s, &backend.endpoint, "")?;
+        let original = std::fs::read_to_string(&server.config)?;
+        for kind in [
+            None,
+            Some("text/plain"),
+            Some("application/x-changed"),
+            None,
+        ] {
+            let text = if let Some(kind) = kind {
+                original
+                    .replacen(
+                        "site \"public.test\" {",
+                        &format!(
+                            "mime_table fallback {{\n    txt {kind:?}\n}}\n\nsite \"public.test\" {{"
+                        ),
+                        1,
+                    )
+                    .replace(
+                        "websocket true",
+                        "websocket true\n            mime_table fallback\n            request_target canonical\n            default_charset UTF-8",
+                    )
+            } else {
+                original.clone()
+            };
+            std::fs::write(&server.config, text)?;
+            assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+            for method in ["GET", "HEAD"] {
+                for path in ["/mime/file.txt", "/charset/plain/file.txt"] {
+                    let response=server.raw(format!("{method} {path} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+                    let (head, body) = response.split_once("\r\n\r\n").ok_or("no response")?;
+                    assert_eq!(head.split_whitespace().nth(1), Some("200"));
+                    let expected = if path.starts_with("/charset/") {
+                        Some("text/plain")
+                    } else {
+                        kind
+                    }
+                    .map(|v| {
+                        if kind.is_some() && v == "text/plain" {
+                            format!("{v}; charset=UTF-8")
+                        } else {
+                            v.to_owned()
+                        }
+                    });
+                    let values = head
+                        .lines()
+                        .filter_map(|r| r.split_once(':'))
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                        .map(|(_, v)| v.trim().to_owned())
+                        .collect::<Vec<_>>();
+                    assert_eq!(values, expected.into_iter().collect::<Vec<_>>());
+                    assert_eq!(
+                        body,
+                        if method == "HEAD" {
+                            ""
+                        } else {
+                            "backend response"
+                        }
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            backend
+                .requests
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            16
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn proxy_default_charset_is_opt_in_reloads_and_rejects_ambiguous_type_without_replay()
+-> Result {
+    for unix in [false, true] {
+        let s = common::Scratch::new()?;
+        let backend = Backend::start(unix, &s)?;
+        let server = Server::start(&s, &backend.endpoint, "")?;
+        let original = std::fs::read_to_string(&server.config)?;
+        for label in [None, Some("UTF-8"), Some("iso-8859-1"), None] {
+            let text = if let Some(label) = label {
+                original.replace(
+                    "proxy backend {",
+                    &format!("proxy backend {{\n            default_charset {label:?}"),
+                )
+            } else {
+                original.clone()
+            };
+            std::fs::write(&server.config, text)?;
+            assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+            for method in ["GET", "HEAD"] {
+                let response=server.raw(format!("{method} /charset/plain HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+                let (head, body) = response.split_once("\r\n\r\n").ok_or("no response")?;
+                assert_eq!(head.split_whitespace().nth(1), Some("200"));
+                let expected = label.map_or_else(
+                    || "text/plain".to_owned(),
+                    |v| format!("text/plain; charset={v}"),
+                );
+                let fields = head
+                    .lines()
+                    .filter_map(|r| r.split_once(':'))
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, v)| v.trim())
+                    .collect::<Vec<_>>();
+                assert_eq!(fields, [expected.as_str()]);
+                assert_eq!(
+                    body,
+                    if method == "HEAD" {
+                        ""
+                    } else {
+                        "backend response"
+                    }
+                );
+            }
+            if label == Some("UTF-8") {
+                let response=server.raw(b"GET /charset/duplicate HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").await?;
+                assert!(response.starts_with("HTTP/1.1 502 "));
+            }
+        }
+        let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(records.len(), 9);
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| r.uri == "/charset/duplicate")
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
 fn configure_fallback(server: &Server) -> Result {
     let text = std::fs::read_to_string(&server.config)?
-        .replace("kind = \"proxy\"", "kind = \"apache_fallback\"")
+        .replace("proxy backend {", "apache_fallback backend {")
         .replace("application.internal", "public.test")
         .replace(
-            "names = [\"public.test\"]",
-            "names = [\"public.test\", \"alias.test\"]",
+            "site \"public.test\" {",
+            "site \"public.test\" \"alias.test\" {",
         )
-        .replace("websocket = true", "websocket = false");
+        .replace("websocket true", "websocket false");
     std::fs::write(&server.config, text)?;
     assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
     Ok(())
@@ -555,12 +1072,12 @@ fn configure_fallback(server: &Server) -> Result {
 fn configure_validated_authority(server: &Server) -> Result {
     let text = std::fs::read_to_string(&server.config)?
         .replace(
-            "names = [\"public.test\"]",
-            "names = [\"public.test\", \"alias.test\"]",
+            "site \"public.test\" {",
+            "site \"public.test\" \"alias.test\" {",
         )
         .replace(
-            "websocket = true",
-            "authority_policy = \"validated_request\"\nwebsocket = true",
+            "websocket true",
+            "authority_policy validated_request\n            websocket true",
         );
     std::fs::write(&server.config, text)?;
     assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
@@ -569,15 +1086,209 @@ fn configure_validated_authority(server: &Server) -> Result {
 
 fn configure_body_caps(server: &Server) -> Result {
     let text = std::fs::read_to_string(&server.config)?;
-    let (prefix, site) = text.split_once("[[sites]]\n").ok_or("site missing")?;
+    let (prefix, site) = text
+        .split_once("site \"public.test\" {\n")
+        .ok_or("site missing")?;
     let large = site.replace("public.test", "alias.test");
     std::fs::write(
         &server.config,
         format!(
-            "{prefix}[[sites]]\nlimits={{body_bytes=4}}\n{site}\n[[sites]]\nlimits={{body_bytes=12}}\n{large}"
+            "{prefix}site \"public.test\" {{\n    limits {{\n        body_bytes 4\n    }}\n{site}\nsite \"alias.test\" {{\n    limits {{\n        body_bytes 12\n    }}\n{large}"
         ),
     )?;
     assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_upload_limits_expire_progressing_clients_and_release_upstream_capacity() -> Result {
+    for unix in [false, true] {
+        for policy in [
+            "max_duration_seconds 1\n            min_rate_bytes_per_second 1\n            rate_window_seconds 10",
+            "max_duration_seconds 5\n            min_rate_bytes_per_second 1024\n            rate_window_seconds 1",
+        ] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server = Server::start(&scratch, &backend.endpoint, "")?;
+            let config = std::fs::read_to_string(&server.config)?.replacen(
+                "route / {",
+                &format!("route / {{\n        upload {{\n            {policy}\n        }}"),
+                1,
+            );
+            std::fs::write(&server.config, config)?;
+            assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+            let mut socket = tokio::net::TcpStream::connect(server.address).await?;
+            socket.write_all(b"POST /echo HTTP/1.1\r\nHost: public.test\r\nContent-Length: 100\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").await?;
+            assert!(read_head(&mut socket).await?.contains("100 Continue"));
+            for _ in 0..4 {
+                socket.write_all(b"x").await?;
+                tokio::time::sleep(Duration::from_millis(180)).await;
+            }
+            let mut response = String::new();
+            tokio::time::timeout(Duration::from_secs(2), socket.read_to_string(&mut response))
+                .await??;
+            assert!(response.starts_with("HTTP/1.1 408 "), "{response}");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let status = zubioctl::control(&server.config, false)?;
+                if status["active_requests"] == 0 && status["upstream_connections"] == 0 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed-out proxy retained admission"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                server
+                    .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+                    .await?
+                    .starts_with("HTTP/1.1 200 ")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verified_upstream_tls_enforces_names_roots_and_handshake_deadlines_without_replay()
+-> Result {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    fn certificate(
+        scratch: &common::Scratch,
+        stem: &str,
+        name: &str,
+    ) -> Result<(tokio_rustls::TlsAcceptor, PathBuf)> {
+        let launch = common::process_lock();
+        let key = scratch.path().join(format!("{stem}.key"));
+        let cert = scratch.path().join(format!("{stem}.pem"));
+        let status = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                &format!("/CN={name}"),
+                "-addext",
+                &format!("subjectAltName=DNS:{name}"),
+                "-addext",
+                "basicConstraints=critical,CA:FALSE",
+                "-keyout",
+            ])
+            .arg(&key)
+            .arg("-out")
+            .arg(&cert)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        drop(launch);
+        assert!(status.success());
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![CertificateDer::from_pem_slice(&std::fs::read(&cert)?)?],
+                    PrivateKeyDer::from_pem_slice(&std::fs::read(key)?)?,
+                )?;
+        Ok((tokio_rustls::TlsAcceptor::from(Arc::new(config)), cert))
+    }
+    let scratch = common::Scratch::new()?;
+    let (tls, ca) = certificate(&scratch, "backend", "backend.test")?;
+    let (_, unrelated) = certificate(&scratch, "unrelated", "unrelated.test")?;
+    let (listener, endpoint) = Backend::bind(false, &scratch)?;
+    let backend = Backend::serving_tls(listener, endpoint, Some(tls))?;
+    let server = Server::start(&scratch, &backend.endpoint, "connect_timeout_seconds 1")?;
+    let base = std::fs::read_to_string(&server.config)?;
+    for (name, root, expected) in [
+        ("backend.test", &ca, 200),
+        ("wrong.test", &ca, 502),
+        ("backend.test", &unrelated, 502),
+        ("backend.test", &ca, 200),
+    ] {
+        let text = base.replace(
+            "authority \"application.internal\"",
+            &format!(
+                "authority \"application.internal\"\n    tls {{\n        server_name {name:?}\n        ca_certificate {}\n    }}",
+                zubio::config::quote(&root.to_string_lossy()),
+            ),
+        );
+        std::fs::write(&server.config, text)?;
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+        let before = backend
+            .requests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
+        let response = server
+            .raw(b"GET /secure HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {expected} ")),
+            "{response}"
+        );
+        assert_eq!(
+            backend
+                .requests
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .len(),
+            before + usize::from(expected == 200)
+        );
+        assert_eq!(
+            zubioctl::control(&server.config, false)?["pools"][0]["connect_attempts"],
+            1
+        );
+    }
+    let original = std::fs::read(&server.config)?;
+    std::fs::write(
+        &server.config,
+        String::from_utf8(original.clone())?.replace("backend.pem", "missing.pem"),
+    )?;
+    assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], false);
+    assert!(
+        server
+            .raw(b"GET /still-trusted HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?
+            .starts_with("HTTP/1.1 200 ")
+    );
+    std::fs::write(&server.config, original)?;
+    let stalled_scratch = common::Scratch::new()?;
+    let stalled = Backend::raw(false, &stalled_scratch, Vec::new())?;
+    let timeout = Server::start(
+        &stalled_scratch,
+        &stalled.endpoint,
+        "connect_timeout_seconds 1",
+    )?;
+    let text = std::fs::read_to_string(&timeout.config)?.replace(
+        "authority \"application.internal\"",
+        &format!(
+            "authority \"application.internal\"\n    tls {{\n        server_name \"backend.test\"\n        ca_certificate {}\n    }}",
+            zubio::config::quote(&ca.to_string_lossy()),
+        ),
+    );
+    std::fs::write(&timeout.config, text)?;
+    assert_eq!(zubioctl::control(&timeout.config, true)?["reloaded"], true);
+    assert!(
+        timeout
+            .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
+            .await?
+            .starts_with("HTTP/1.1 504 ")
+    );
+    let status = zubioctl::control(&timeout.config, false)?;
+    assert_eq!(status["upstream_connections"], 0);
+    assert_eq!(status["pools"][0]["connect_failures"]["timeout"], 1);
     Ok(())
 }
 
@@ -676,11 +1387,8 @@ async fn site_body_caps_apply_to_proxy_lengths_chunks_and_inflight_reload() -> R
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let text = std::fs::read_to_string(&server.config)?.replacen(
-            "limits={body_bytes=4}",
-            "limits={body_bytes=2}",
-            1,
-        );
+        let text =
+            std::fs::read_to_string(&server.config)?.replacen("body_bytes 4", "body_bytes 2", 1);
         std::fs::write(&server.config, text)?;
         assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         pending.write_all(b"0\r\n\r\n").await?;
@@ -716,12 +1424,11 @@ async fn tls_http2_proxy_caps_use_the_selected_site_for_declared_and_streamed_da
         roots.add(CertificateDer::from_pem_slice(&std::fs::read(
             scratch.path().join("tls.pem"),
         )?)?)?;
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
         for host in ["public.test", "alias.test"] {
@@ -777,6 +1484,98 @@ async fn tls_http2_proxy_caps_use_the_selected_site_for_declared_and_streamed_da
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forwarded_port_header_is_opt_in_and_uses_origin_after_spoof_sanitization() -> Result {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    for tls in [false, true] {
+        for unix in [false, true] {
+            let scratch = common::Scratch::new()?;
+            let backend = Backend::start(unix, &scratch)?;
+            let server = Server::start_protocol(&scratch, &backend.endpoint, "", tls)?;
+            let original = std::fs::read_to_string(&server.config)?;
+            let scheme = if tls { "https" } else { "http" };
+            let default_port = if tls { 443 } else { 80 };
+            let custom_port = if tls { 9443 } else { 8080 };
+            for (enabled, port) in [
+                (false, default_port),
+                (true, default_port),
+                (true, custom_port),
+                (false, custom_port),
+            ] {
+                let origin = if port == default_port {
+                    format!("{scheme}://public.test")
+                } else {
+                    format!("{scheme}://public.test:{port}")
+                };
+                let config = original
+                    .replace(
+                        &format!("origin \"{scheme}://public.test\""),
+                        &format!("origin {origin:?}"),
+                    )
+                    .replace(
+                        "proxy backend {",
+                        &format!("proxy backend {{\n            forwarded_port_header {enabled}"),
+                    );
+                std::fs::write(&server.config, config)?;
+                assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+                if tls {
+                    let mut roots = rustls::RootCertStore::empty();
+                    roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+                        scratch.path().join("tls.pem"),
+                    )?)?)?;
+                    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                        zubio::config::ring_provider(),
+                    ))
+                    .with_safe_default_protocol_versions()?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+                    config.alpn_protocols = vec![b"h2".to_vec()];
+                    let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+                        .connect(
+                            ServerName::try_from("public.test")?,
+                            tokio::net::TcpStream::connect(server.address).await?,
+                        )
+                        .await?;
+                    let (mut client, connection) = h2::client::handshake(socket).await?;
+                    let driver = tokio::spawn(connection);
+                    let request = http::Request::builder()
+                        .uri(format!("{origin}/ordinary"))
+                        .header("x-forwarded-port", "999")
+                        .header("x_forwarded_port", "998")
+                        .header("x-forwarded-proto", "http")
+                        .body(())?;
+                    let (response, _) = client.send_request(request, true)?;
+                    let response = response.await?;
+                    assert_eq!(response.status(), http::StatusCode::OK);
+                    let mut body = response.into_body();
+                    while let Some(data) = body.data().await {
+                        let data = data?;
+                        body.flow_control().release_capacity(data.len())?;
+                    }
+                    drop(client);
+                    driver.abort();
+                } else {
+                    let response=server.raw(format!("GET /ordinary HTTP/1.1\r\nHost: public.test:{port}\r\nX-Forwarded-Port: 999\r\nX_Forwarded_Port: 998\r\nX-Forwarded-Proto: https\r\nConnection: close, X-Forwarded-Port, X_Forwarded_Port\r\n\r\n").as_bytes()).await?;
+                    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+                }
+                let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
+                let record = records.last().ok_or("no upstream request")?;
+                assert_eq!(
+                    record
+                        .headers
+                        .get("x-forwarded-port")
+                        .map(|v| v.to_str())
+                        .transpose()?,
+                    enabled.then(|| port.to_string()).as_deref()
+                );
+                assert!(!record.headers.contains_key("x_forwarded_port"));
+                assert_eq!(record.headers["x-forwarded-proto"], scheme);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_validated_authority_preserves_aliases_with_reuse_and_keeps_namespace_guards()
 -> Result {
     for unix in [false, true] {
@@ -785,7 +1584,7 @@ async fn native_validated_authority_preserves_aliases_with_reuse_and_keeps_names
         let server = Server::start(
             &scratch,
             &backend.endpoint,
-            "connections=1\nidle_connections=1",
+            "connections 1\nidle_connections 1",
         )?;
         configure_validated_authority(&server)?;
         for host in ["ALIAS.test:80", "public.test", "alias.test:080"] {
@@ -807,6 +1606,10 @@ async fn native_validated_authority_preserves_aliases_with_reuse_and_keeps_names
             ("/.env", "public.test", 403),
             ("/files/secrets.key", "alias.test", 403),
             ("/files/archive.bak", "public.test", 403),
+            ("/files/database.sql.gz", "public.test", 403),
+            ("/files/application%2eENV", "alias.test", 403),
+            ("/files/settings.save", "public.test", 403),
+            ("/files/application.LOG", "public.test", 403),
             ("/ordinary", "public.test:81", 400),
             ("/ordinary", "unowned.test", 404),
             ("/ordinary", "alias.test.", 400),
@@ -928,8 +1731,8 @@ async fn explicit_proxy_targets_preserve_source_forms_after_normalized_safety_ch
         let request = b"GET /%61pi/../resource?value=%2f HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n";
         assert!(server.raw(request).await?.starts_with("HTTP/1.1 200 "));
         let text = std::fs::read_to_string(&server.config)?.replace(
-            "upstream = \"backend\"",
-            "upstream = \"backend\"\nrequest_target = \"original\"",
+            "proxy backend {",
+            "proxy backend {\n            request_target original",
         );
         std::fs::write(&server.config, text)?;
         assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
@@ -940,10 +1743,8 @@ async fn explicit_proxy_targets_preserve_source_forms_after_normalized_safety_ch
                 .await?
                 .starts_with("HTTP/1.1 403 ")
         );
-        let text = std::fs::read_to_string(&server.config)?.replace(
-            "request_target = \"original\"",
-            "request_target = \"canonical\"",
-        );
+        let text = std::fs::read_to_string(&server.config)?
+            .replace("request_target original", "request_target canonical");
         std::fs::write(&server.config, text)?;
         assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         assert!(server.raw(b"GET /punct//%3f/[square]/%252f/?q=%2f HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n").await?.starts_with("HTTP/1.1 200 "));
@@ -967,28 +1768,97 @@ async fn explicit_proxy_targets_preserve_source_forms_after_normalized_safety_ch
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ambiguous_route_aliases_are_rejected_before_proxy_admission() -> Result {
+    for unix in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(unix, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        let raw_config = std::fs::read_to_string(&server.config)?;
+        let prefix = raw_config
+            .trim_end()
+            .strip_suffix('}')
+            .ok_or("site closing brace")?;
+        let config = format!(
+            r#"{prefix}
+    route /private/inner {{
+        deny
+    }}
+    exact "/reserved:name" {{
+        access {{
+            allow
+        }}
+        proxy backend {{
+        }}
+    }}
+}}
+"#
+        );
+        for mode in ["normalized", "original", "canonical"] {
+            let config = config.replace(
+                "proxy backend {",
+                &format!("proxy backend {{\n            request_target {mode}"),
+            );
+            std::fs::write(&server.config, config)?;
+            assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
+            for path in [
+                "/private/inner/file",
+                "/private//inner/file",
+                "/private///inner/file",
+                "/reserved:name",
+                "/reserved%3Aname",
+                "/reserved%3aname",
+            ] {
+                let response = server
+                    .raw(
+                        format!(
+                            "GET {path} HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+                assert!(
+                    response.starts_with("HTTP/1.1 403 "),
+                    "proxy guard bypass: {mode} {path}: {response}"
+                );
+            }
+        }
+        assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
+        assert!(
+            backend
+                .requests
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pools_are_isolated_by_route_site_and_generation() -> Result {
     for unix in [false, true] {
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch)?;
         let server = Server::start(&scratch, &backend.endpoint, "")?;
-        let mut configuration = std::fs::read_to_string(&server.config)?;
-        configuration.push_str(
-            r#"
-[[sites.routes]]
-prefix = "/separate"
-[sites.routes.handler]
-kind = "proxy"
-upstream = "backend"
-[[sites]]
-names = ["other.test"]
-public_origin = "http://other.test"
-[[sites.routes]]
-prefix = "/"
-[sites.routes.handler]
-kind = "proxy"
-upstream = "backend"
-"#,
+        let raw = std::fs::read_to_string(&server.config)?;
+        let prefix = raw
+            .trim_end()
+            .strip_suffix('}')
+            .ok_or("site closing brace")?;
+        let configuration = format!(
+            r#"{prefix}
+    route /separate {{
+        proxy backend
+    }}
+}}
+
+site "other.test" {{
+    origin "http://other.test"
+    route / {{
+        proxy backend
+    }}
+}}
+"#
         );
         std::fs::write(&server.config, &configuration)?;
         assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
@@ -1048,7 +1918,7 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
         // while this test expects refusal and then binds it for the restart.
         let reservation = {
             let _launch = common::process_lock();
-            match toml::from_str::<zubio::config::Endpoint>(&backend.endpoint)? {
+            match Backend::parse_endpoint(&backend.endpoint)? {
                 zubio::config::Endpoint::Tcp { address } => {
                     let socket =
                         socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
@@ -1121,7 +1991,7 @@ async fn unix_endpoint_failures_and_backlog_do_not_retry_or_leak_resources() -> 
     let server = Server::start(
         &scratch,
         &backend.endpoint,
-        "reuse = false\nidle_connections = 0\nconnect_timeout_seconds = 1",
+        "reuse false\nidle_connections 0\nconnect_timeout_seconds 1",
     )?;
     backend.halt().await;
     let path = scratch.path().join("backend.sock");
@@ -1353,7 +2223,7 @@ async fn http2_reset_releases_stalled_upstream_and_preserves_connection() -> Res
             let server = Server::start_timeouts(
                 &scratch,
                 &backend.endpoint,
-                "connections = 1\nidle_connections = 1",
+                "connections 1\nidle_connections 1",
                 true,
                 10,
                 2,
@@ -1363,7 +2233,7 @@ async fn http2_reset_releases_stalled_upstream_and_preserves_connection() -> Res
                 scratch.path().join("tls.pem"),
             )?)?)?;
             let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                zubio::config::ring_provider(),
             ))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
@@ -1469,7 +2339,9 @@ async fn response_header_operations_and_overflow_preserve_bodies_cookies_and_no_
         let scratch = common::Scratch::new()?;
         let backend = Backend::raw(unix, &scratch, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nX-Order: backend-one\r\nX-Order: backend-two\r\nX-Remove: backend\r\nSet-Cookie: one=1\r\nSet-Cookie: two=2\r\nConnection: close\r\n\r\nbody".to_vec())?;
         let server = Server::start(&scratch, &backend.endpoint, "")?;
-        server.response_headers("[{name='X-Order',operation='add',value='tail'}, {name='X-Order',operation='prepend',value='head'}, {name='X-Remove',operation='remove'}, {name='X-Policy',operation='set',value='final'}]")?;
+        server.response_headers(
+            "    header add X-Order tail\n    header prepend X-Order head\n    header remove X-Remove\n    header set X-Policy final",
+        )?;
         let response = server
             .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
             .await?;
@@ -1500,10 +2372,10 @@ async fn response_header_operations_and_overflow_preserve_bodies_cookies_and_no_
             let backend = Backend::raw(unix, &scratch, raw.into_bytes())?;
             let server = Server::start_protocol(&scratch, &backend.endpoint, "", http2)?;
             let rules = (0..32)
-                .map(|i| format!("{{name='X-Policy-{i}',operation='add',value='retained'}}"))
+                .map(|i| format!("    header add X-Policy-{i} retained"))
                 .collect::<Vec<_>>()
-                .join(",");
-            server.response_headers(&format!("[{rules}]"))?;
+                .join("\n");
+            server.response_headers(&rules)?;
             if http2 {
                 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
                 let mut roots = rustls::RootCertStore::empty();
@@ -1511,7 +2383,7 @@ async fn response_header_operations_and_overflow_preserve_bodies_cookies_and_no_
                     scratch.path().join("tls.pem"),
                 )?)?)?;
                 let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
+                    zubio::config::ring_provider(),
                 ))
                 .with_safe_default_protocol_versions()?
                 .with_root_certificates(roots)
@@ -1576,17 +2448,31 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch)?;
         let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
-        server.response_headers("[{name='X-Policy',operation='add',value='once'}]")?;
+        server.response_headers("    header add X-Policy once")?;
+        let current = std::fs::read_to_string(&server.config)?;
+        let prefix = current
+            .trim_end()
+            .strip_suffix('}')
+            .ok_or("site closing brace")?;
+        let mapped = format!(
+            "{prefix}\n    route literal /edge/api/ {{\n        proxy backend {{\n            request_target canonical\n            path_prefix /api/\n            default_charset UTF-8\n            mime_table fallback\n            reverse \"http://application.internal/api/\" \"/edge/api/\"\n        }}\n    }}\n}}\n"
+        );
+        let mapped = mapped.replacen(
+            "site \"public.test\" {",
+            "mime_table fallback {\n    txt \"text/plain\"\n}\n\nsite \"public.test\" {",
+            1,
+        );
+        std::fs::write(&server.config, mapped)?;
+        assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from_pem_slice(&std::fs::read(
             scratch.path().join("tls.pem"),
         )?)?)?;
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
         let socket = connector
@@ -1619,8 +2505,51 @@ async fn tls_http2_proxy_uploads_and_headers_match_both_transports() -> Result {
             bytes.extend_from_slice(&data);
         }
         assert_eq!(bytes, b"HTTP2 upload");
+        let (response, _) = client.send_request(
+            http::Request::builder()
+                .uri("https://public.test/edge/api/reverse-map")
+                .body(())?,
+            true,
+        )?;
+        let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()["location"],
+            "https://public.test/edge/api/new?q=%25#part"
+        );
+        assert_eq!(
+            response.headers()["destination"],
+            "https://public.test/edge/api/destination"
+        );
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=UTF-8"
+        );
+        let mut body = response.into_body();
+        while let Some(data) = body.data().await {
+            let data = data?;
+            body.flow_control().release_capacity(data.len())?;
+        }
+        let (response, _) = client.send_request(
+            http::Request::builder()
+                .uri("https://public.test/edge/api/file.txt")
+                .body(())?,
+            true,
+        )?;
+        let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; charset=UTF-8"
+        );
+        let mut body = response.into_body();
+        while let Some(data) = body.data().await {
+            let data = data?;
+            body.flow_control().release_capacity(data.len())?;
+        }
         let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
-        assert_eq!(records.len(), 1);
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[1].uri, "/api/reverse-map");
         assert_eq!(records[0].headers["x-forwarded-proto"], "https");
         assert_eq!(records[0].headers.get_all("cookie").iter().count(), 1);
         assert_eq!(
@@ -1646,12 +2575,11 @@ async fn tls_http2_native_proxy_validates_authority_without_delegating_namespace
         roots.add(CertificateDer::from_pem_slice(&std::fs::read(
             scratch.path().join("tls.pem"),
         )?)?)?;
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];
         let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(
@@ -1712,12 +2640,11 @@ async fn tls_http2_fallback_uses_validated_alias_and_observed_https() -> Result 
         roots.add(CertificateDer::from_pem_slice(&std::fs::read(
             scratch.path().join("tls.pem"),
         )?)?)?;
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];
         let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(
@@ -1832,7 +2759,7 @@ async fn idle_expiry_and_disabled_reuse_release_real_socket_reservations() -> Re
     for unix in [false, true] {
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch)?;
-        let mut server = Server::start(&scratch, &backend.endpoint, "idle_timeout_seconds = 1")?;
+        let mut server = Server::start(&scratch, &backend.endpoint, "idle_timeout_seconds 1")?;
         let response = server
             .raw(b"GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n")
             .await?;
@@ -1872,7 +2799,7 @@ async fn idle_expiry_and_disabled_reuse_release_real_socket_reservations() -> Re
             );
         }
     }
-    for policy in ["reuse = false\nidle_connections = 0", "max_requests = 1"] {
+    for policy in ["reuse false\nidle_connections 0", "max_requests 1"] {
         for unix in [false, true] {
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(unix, &scratch)?;
@@ -1899,7 +2826,7 @@ async fn bounded_pool_waiters_wake_when_a_stream_completes() -> Result {
         let server = Server::start(
             &scratch,
             &backend.endpoint,
-            "connections = 1\nidle_connections = 1\nwaiting_requests = 1",
+            "connections 1\nidle_connections 1\nwaiting_requests 1",
         )?;
         let mut first = tokio::net::TcpStream::connect(server.address).await?;
         first
@@ -1967,7 +2894,7 @@ async fn pool_queue_timeout_and_disconnect_record_distinct_wait_outcomes() -> Re
         let server = Server::start_timeouts(
             &scratch,
             &backend.endpoint,
-            "connections = 1\nidle_connections = 1\nwaiting_requests = 1\nwait_timeout_seconds = 1",
+            "connections 1\nidle_connections 1\nwaiting_requests 1\nwait_timeout_seconds 1",
             false,
             5,
             2,
@@ -2032,7 +2959,7 @@ async fn queued_half_closed_clients_preserve_bounded_pipelines_and_request_bodie
         let server = Server::start(
             &scratch,
             &backend.endpoint,
-            "connections = 1\nidle_connections = 1\nwaiting_requests = 1",
+            "connections 1\nidle_connections 1\nwaiting_requests 1",
         )?;
         let mut first = tokio::net::TcpStream::connect(server.address).await?;
         first
@@ -2097,58 +3024,65 @@ async fn queued_half_closed_clients_preserve_bounded_pipelines_and_request_bodie
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bodyless_statuses_and_head_metadata_keep_correct_framing() -> Result {
-    for unix in [false, true] {
-        for (method, wire, status) in [
-            ("GET", "HTTP/1.1 204 No Content\r\n\r\n", 204),
-            (
-                "GET",
-                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
-                502,
-            ),
-            (
-                "GET",
-                "HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n",
-                205,
-            ),
-            (
-                "GET",
-                "HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
-                205,
-            ),
-            (
-                "GET",
-                "HTTP/1.1 205 Reset Content\r\nContent-Length: 1\r\n\r\nX",
-                502,
-            ),
-            ("HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n", 200),
-            (
-                "GET",
-                "HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n",
-                304,
-            ),
-        ] {
-            let scratch = common::Scratch::new()?;
-            let backend = Backend::raw(unix, &scratch, wire.as_bytes().to_vec())?;
-            let server = Server::start(&scratch, &backend.endpoint, "")?;
-            let response = server
-                .raw(
-                    format!(
-                        "{method} / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+    for secure in [false, true] {
+        for unix in [false, true] {
+            for (method, wire, status) in [
+                ("GET", "HTTP/1.1 204 No Content\r\n\r\n", 204),
+                (
+                    "GET",
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+                    502,
+                ),
+                (
+                    "GET",
+                    "HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n",
+                    205,
+                ),
+                (
+                    "GET",
+                    "HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                    205,
+                ),
+                (
+                    "GET",
+                    "HTTP/1.1 205 Reset Content\r\nContent-Length: 1\r\n\r\nX",
+                    502,
+                ),
+                ("HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n", 200),
+                (
+                    "GET",
+                    "HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n",
+                    304,
+                ),
+            ] {
+                let scratch = common::Scratch::new()?;
+                let backend = Backend::raw(unix, &scratch, wire.as_bytes().to_vec())?;
+                let server = Server::start_protocol(&scratch, &backend.endpoint, "", secure)?;
+                let mut socket = frontend_socket(&server, &scratch, secure).await?;
+                socket
+                    .write_all(
+                        format!(
+                            "{method} / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
                     )
-                    .as_bytes(),
-                )
-                .await?;
-            assert!(
-                response.starts_with(&format!("HTTP/1.1 {status} ")),
-                "wrong bodyless framing: {response:?}"
-            );
-            assert!(response.ends_with("\r\n\r\n"));
-            if method == "HEAD" || status == 304 {
+                    .await?;
+                let mut bytes = Vec::new();
+                tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut bytes))
+                    .await??;
+                let response = String::from_utf8(bytes)?;
                 assert!(
-                    response
-                        .to_ascii_lowercase()
-                        .contains("content-length: 12\r\n")
+                    response.starts_with(&format!("HTTP/1.1 {status} ")),
+                    "wrong bodyless framing: {response:?}"
                 );
+                assert!(response.ends_with("\r\n\r\n"));
+                if method == "HEAD" || status == 304 {
+                    assert!(
+                        response
+                            .to_ascii_lowercase()
+                            .contains("content-length: 12\r\n")
+                    );
+                }
             }
         }
     }
@@ -2171,7 +3105,8 @@ async fn websocket_upgrades_require_explicit_route_permission_before_backend_adm
         let scratch = common::Scratch::new()?;
         let backend = Backend::start(unix, &scratch)?;
         let server = Server::start(&scratch, &backend.endpoint, "")?;
-        let text = std::fs::read_to_string(&server.config)?.replace("websocket = true\n", "");
+        let text =
+            std::fs::read_to_string(&server.config)?.replace("            websocket true\n", "");
         std::fs::write(&server.config, text)?;
         assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
         let response = server.raw(&websocket_opening("/ws", "")?).await?;
@@ -2234,12 +3169,11 @@ async fn frontend_socket(
     roots.add(CertificateDer::from_pem_slice(&std::fs::read(
         scratch.path().join("tls.pem"),
     )?)?)?;
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Box::new(
         tokio_rustls::TlsConnector::from(Arc::new(config))
@@ -2255,7 +3189,7 @@ async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls(
             let scratch = common::Scratch::new()?;
             let backend = Backend::start(unix, &scratch)?;
             let server = Server::start_protocol(&scratch, &backend.endpoint, "", tls)?;
-            server.response_headers("[{name='X-Upgrade-Policy',operation='add',value='once'}]")?;
+            server.response_headers("    header add X-Upgrade-Policy once")?;
             let mut socket = frontend_socket(&server, &scratch, tls).await?;
             let mut opening = websocket_opening(
                 "/ws",

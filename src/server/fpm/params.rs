@@ -11,9 +11,22 @@ pub(in crate::server) fn parameters(
     let mapping = context
         .generation
         .fpm
-        .get(&(context.site, context.route))
+        .get(&context.route_key()?)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
-    let info = mapping.path_info(&context.target.file_path)?;
+    let selected = context.resolved_script.as_deref();
+    let info = if let Some(name) = selected {
+        if !mapping.approved_scripts.contains(name) {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        context
+            .target
+            .file_path()
+            .strip_prefix(name)
+            .filter(|tail| mapping.path_info && tail.starts_with('/'))
+            .unwrap_or("")
+    } else {
+        mapping.path_info(context.target.file_path())?
+    };
     let site = context
         .generation
         .config
@@ -24,15 +37,40 @@ pub(in crate::server) fn parameters(
         .public_origin
         .parse()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let authority = origin
-        .authority()
+    let crate::config::Handler::Fastcgi {
+        server_name_policy, ..
+    } = &site
+        .routes
+        .get(context.route_key()?.1)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-        .as_str();
+        .get_ref()
+        .handler
+    else {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let site_meta = context
+        .generation
+        .sites_meta
+        .get(context.site)
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (authority, authority_header) = if let Some(authority) = &context.validated_authority {
+        (
+            authority.as_str(),
+            http::HeaderValue::from_str(authority)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        )
+    } else {
+        (
+            site_meta.origin_authority.as_str(),
+            site_meta.origin_authority_header.clone(),
+        )
+    };
     let headers = proxy::headers::request(
         context.headers.clone(),
+        &authority_header,
         authority,
-        authority,
-        context.lease.peer,
+        &authority_header,
+        context.client_ip,
         context.secure,
         false,
     )?;
@@ -47,13 +85,18 @@ pub(in crate::server) fn parameters(
         ("REDIRECT_STATUS", "200".to_owned()),
         (
             "SCRIPT_FILENAME",
-            mapping
-                .script
+            selected
+                .map(|name| mapping.document_root.join(name.trim_start_matches('/')))
+                .as_deref()
+                .unwrap_or(&mapping.script)
                 .to_str()
                 .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
                 .to_owned(),
         ),
-        ("SCRIPT_NAME", mapping.script_name.clone()),
+        (
+            "SCRIPT_NAME",
+            selected.unwrap_or(&mapping.script_name).to_owned(),
+        ),
         (
             "DOCUMENT_ROOT",
             mapping
@@ -62,7 +105,6 @@ pub(in crate::server) fn parameters(
                 .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
                 .to_owned(),
         ),
-        ("PATH_INFO", info.to_owned()),
         ("DOCUMENT_URI", context.target.route_path.clone()),
         ("QUERY_STRING", context.uri.query().unwrap_or("").to_owned()),
         ("REQUEST_URI", request_uri),
@@ -86,10 +128,13 @@ pub(in crate::server) fn parameters(
         ),
         (
             "SERVER_NAME",
-            origin
-                .host()
-                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-                .to_owned(),
+            match server_name_policy {
+                crate::config::FastcgiServerName::Configured => {
+                    origin.host().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+                }
+                crate::config::FastcgiServerName::ValidatedName => &context.host,
+            }
+            .to_owned(),
         ),
         (
             "SERVER_PORT",
@@ -102,12 +147,17 @@ pub(in crate::server) fn parameters(
                 })
                 .to_string(),
         ),
-        ("REMOTE_ADDR", context.lease.peer.to_string()),
+        ("REMOTE_ADDR", context.client_ip.to_string()),
         ("REMOTE_PORT", context.endpoints.peer.port().to_string()),
         ("SERVER_ADDR", context.endpoints.local.ip().to_string()),
         ("CONTENT_LENGTH", length.to_string()),
     ] {
         params.insert(name.to_owned(), value.into_bytes());
+    }
+    // With cgi.fix_pathinfo=0, FPM prefers even an empty PATH_INFO over
+    // SCRIPT_NAME when constructing PHP_SELF. Absence represents no extra path.
+    if !info.is_empty() {
+        params.insert("PATH_INFO".to_owned(), info.as_bytes().to_vec());
     }
     // Detect distinct header names collapsing to the same CGI environment name
     // before combining repeated values of the same actual header.
@@ -150,6 +200,14 @@ pub(in crate::server) fn parameters(
             value.extend_from_slice(field.as_bytes());
         }
         params.insert(environment, value);
+    }
+    for (name, value) in mapping.environment.iter() {
+        if params
+            .insert(name.clone(), value.as_bytes().to_vec())
+            .is_some()
+        {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
     }
     let size = params
         .iter()

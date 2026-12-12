@@ -1,4 +1,11 @@
-use std::{cell::RefCell, io, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    pin::Pin,
+    rc::Rc,
+    sync::{Arc, atomic::Ordering},
+    task::{Context, Poll},
+};
 
 use actix_http::{
     ConnectionType, ServiceConfig,
@@ -9,67 +16,446 @@ use bytes::BytesMut;
 use http::{HeaderMap, Method, StatusCode, Uri, Version, header};
 use http_body::Body;
 use http_body_util::BodyExt;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_util::codec::{Decoder, Encoder};
 
-use super::{Generation, RequestContext, SocketIdentity, State, empty, seconds};
-use crate::static_files::Representation;
+use super::{Generation, Peer, RequestContext, SocketIdentity, State, empty, seconds};
+use crate::{static_files::Representation, streaming::Payload};
 
 type Codec = Rc<RefCell<ProtocolCodec>>;
+type TlsStream = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
 
-pub(super) async fn serve<T>(
-    io: T,
+/// Concrete frontend transport enum eliminating dual monomorphization of HTTP/1
+/// and WebSocket code across TCP and TLS streams while boxing TLS state.
+pub(in crate::server) enum FrontendIo {
+    Tcp(tokio::net::TcpStream),
+    Tls(Box<TlsStream>),
+}
+
+impl FrontendIo {
+    #[inline]
+    fn try_write_fast(&mut self, buf: &[u8]) -> Option<io::Result<usize>> {
+        match self {
+            Self::Tcp(tcp) => Some(tcp.try_write(buf)),
+            Self::Tls(_) => None,
+        }
+    }
+
+    fn is_tcp(&self) -> bool {
+        matches!(self, Self::Tcp(_))
+    }
+
+    /// Non-blocking single read into `input` for TCP keep-alive hot bursts.
+    /// Returns `None` if TLS (not directly try-readable) or `WouldBlock`.
+    fn try_read_tcp(&self, input: &mut BytesMut, limit: usize) -> Option<io::Result<usize>> {
+        let Self::Tcp(tcp) = self else {
+            return None;
+        };
+        let allowed = limit.saturating_sub(input.len());
+        if allowed == 0 {
+            return Some(Ok(0));
+        }
+        let min_spare = allowed.min(512);
+        if input.capacity().saturating_sub(input.len()) < min_spare {
+            input.reserve(allowed.min(2048));
+        }
+        // Cap spare capacity visible to `try_read_buf` using a small stack slice
+        // only if spare capacity exceeds `allowed`; otherwise zero-copy directly
+        // into `input`.
+        let spare = input.capacity() - input.len();
+        if spare <= allowed {
+            match tcp.try_read_buf(input) {
+                Ok(n) => Some(Ok(n)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            let mut tmp = [0u8; 2048];
+            let cap = allowed.min(tmp.len());
+            match tcp.try_read(&mut tmp[..cap]) {
+                Ok(n) => {
+                    input.extend_from_slice(&tmp[..n]);
+                    Some(Ok(n))
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                Err(e) => Some(Err(e)),
+            }
+        }
+    }
+
+    async fn wait_readable_tcp(&self) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp) => tcp.readable().await,
+            Self::Tls(_) => Ok(()),
+        }
+    }
+
+    fn split_ref(&mut self) -> (SplitReader<'_>, SplitWriter<'_>) {
+        match self {
+            Self::Tcp(tcp) => {
+                let (reader, writer) = tcp.split();
+                (SplitReader::Tcp(reader), SplitWriter::Tcp(writer))
+            }
+            Self::Tls(tls) => {
+                let (reader, writer) = tokio::io::split(&mut **tls);
+                (SplitReader::Tls(reader), SplitWriter::Tls(writer))
+            }
+        }
+    }
+}
+
+impl AsyncRead for FrontendIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_read(cx, buf),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for FrontendIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_write(cx, buf),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_flush(cx),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_shutdown(cx),
+            Self::Tls(tls) => Pin::new(&mut **tls).poll_shutdown(cx),
+        }
+    }
+}
+
+enum SplitReader<'a> {
+    Tcp(tokio::net::tcp::ReadHalf<'a>),
+    Tls(tokio::io::ReadHalf<&'a mut TlsStream>),
+}
+
+impl AsyncRead for SplitReader<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_read(cx, buf),
+            Self::Tls(tls) => Pin::new(tls).poll_read(cx, buf),
+        }
+    }
+}
+
+enum SplitWriter<'a> {
+    Tcp(tokio::net::tcp::WriteHalf<'a>),
+    Tls(tokio::io::WriteHalf<&'a mut TlsStream>),
+}
+
+impl SplitWriter<'_> {
+    #[inline]
+    fn try_write_fast(&mut self, buf: &[u8]) -> Option<io::Result<usize>> {
+        match self {
+            Self::Tcp(tcp) => Some(tcp.try_write(buf)),
+            Self::Tls(_) => None,
+        }
+    }
+}
+
+impl AsyncWrite for SplitWriter<'_> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_write(cx, buf),
+            Self::Tls(tls) => Pin::new(tls).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_flush(cx),
+            Self::Tls(tls) => Pin::new(tls).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Tcp(tcp) => Pin::new(tcp).poll_shutdown(cx),
+            Self::Tls(tls) => Pin::new(tls).poll_shutdown(cx),
+        }
+    }
+}
+
+enum ReadHalfRef<'a, 'b> {
+    Full(&'a mut FrontendIo),
+    Split(&'a mut SplitReader<'b>),
+}
+
+impl AsyncRead for ReadHalfRef<'_, '_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Full(io) => Pin::new(&mut **io).poll_read(cx, buf),
+            Self::Split(io) => Pin::new(&mut **io).poll_read(cx, buf),
+        }
+    }
+}
+
+enum WriteHalfRef<'a, 'b> {
+    Full(&'a mut FrontendIo),
+    Split(&'a mut SplitWriter<'b>),
+}
+
+impl WriteHalfRef<'_, '_> {
+    #[inline]
+    fn try_write_fast(&mut self, buf: &[u8]) -> Option<io::Result<usize>> {
+        match self {
+            Self::Full(io) => io.try_write_fast(buf),
+            Self::Split(io) => io.try_write_fast(buf),
+        }
+    }
+}
+
+impl AsyncWrite for WriteHalfRef<'_, '_> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match &mut *self {
+            Self::Full(io) => Pin::new(&mut **io).poll_write(cx, buf),
+            Self::Split(io) => Pin::new(&mut **io).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Full(io) => Pin::new(&mut **io).poll_flush(cx),
+            Self::Split(io) => Pin::new(&mut **io).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &mut *self {
+            Self::Full(io) => Pin::new(&mut **io).poll_shutdown(cx),
+            Self::Split(io) => Pin::new(&mut **io).poll_shutdown(cx),
+        }
+    }
+}
+
+enum IdleTimer {
+    Unarmed,
+    Grace(tokio::time::Instant),
+    Idle(tokio::time::Instant),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn serve(
+    mut io: FrontendIo,
     state: Arc<State>,
+    worker_id: u16,
     peer: SocketIdentity,
+    peer_slot: Arc<Peer>,
     sni: Option<String>,
     generation: Arc<Generation>,
     config: ServiceConfig,
-) -> io::Result<()>
-where
-    T: AsyncRead + AsyncWrite + Unpin,
-{
-    let (mut reader, mut writer) = tokio::io::split(io);
+    initial_deadline: tokio::time::Instant,
+) -> io::Result<()> {
     let limits = &state.limits;
     let codec = Rc::new(RefCell::new(ProtocolCodec::new(config)));
-    let mut input = BytesMut::with_capacity(8192);
+    let mut input = BytesMut::new();
+    let mut output = BytesMut::new();
     let mut first = true;
-    loop {
+    let mut served_requests = 0u64;
+    let header_limit = limits.header_bytes as usize;
+    let stop = state.stop.cancelled();
+    let retired = generation.retired.cancelled();
+    let sleep = tokio::time::sleep_until(initial_deadline);
+    tokio::pin!(stop);
+    tokio::pin!(retired);
+    tokio::pin!(sleep);
+    let mut idle_timer = IdleTimer::Unarmed;
+    let mut burst_active = false;
+    'conn: loop {
         if state.stop.is_cancelled() || generation.retired.is_cancelled() {
             break;
         }
         if !first && input.is_empty() {
-            let mut byte = [0];
-            let n = tokio::select! {
-                _ = state.stop.cancelled() => break,
-                _ = generation.retired.cancelled() => break,
-                n = tokio::time::timeout(seconds(limits.idle_timeout_seconds), reader.read(&mut byte)) => n??,
+            // Hot keep-alive fast path: attempt one non-blocking read before
+            // touching epoll or the Tokio timer wheel.
+            let immediate = if io.is_tcp() {
+                io.try_read_tcp(&mut input, header_limit)
+            } else {
+                None
             };
-            if n == 0 {
-                break;
+            match immediate {
+                Some(Ok(0)) => break,
+                Some(Ok(_)) => {
+                    burst_active = true;
+                }
+                Some(Err(error)) => return Err(error),
+                None => {
+                    if io.is_tcp() {
+                        // Reuse one pinned Sleep with a lazy 20 ms active-burst
+                        // grace window: hot keep-alive loops pay zero clock_gettime
+                        // and zero timer-wheel operations per request, while truly
+                        // idle connections release all heap buffers after 20-40 ms.
+                        if !matches!(idle_timer, IdleTimer::Grace(_)) {
+                            let now = tokio::time::Instant::now();
+                            let idle_deadline = now + seconds(limits.idle_timeout_seconds);
+                            let grace =
+                                (now + std::time::Duration::from_millis(20)).min(idle_deadline);
+                            sleep.as_mut().reset(grace);
+                            idle_timer = if grace >= idle_deadline {
+                                IdleTimer::Idle(idle_deadline)
+                            } else {
+                                IdleTimer::Grace(idle_deadline)
+                            };
+                            burst_active = false;
+                        }
+                        loop {
+                            tokio::select! {
+                                biased;
+                                ready = io.wait_readable_tcp() => {
+                                    ready?;
+                                    burst_active = true;
+                                    break;
+                                }
+                                _ = &mut sleep => {
+                                    let now = tokio::time::Instant::now();
+                                    if burst_active {
+                                        burst_active = false;
+                                        let idle_deadline = now + seconds(limits.idle_timeout_seconds);
+                                        let grace = (now + std::time::Duration::from_millis(20))
+                                            .min(idle_deadline);
+                                        sleep.as_mut().reset(grace);
+                                        idle_timer = if grace >= idle_deadline {
+                                            IdleTimer::Idle(idle_deadline)
+                                        } else {
+                                            IdleTimer::Grace(idle_deadline)
+                                        };
+                                    } else {
+                                        match idle_timer {
+                                            IdleTimer::Grace(idle_deadline) => {
+                                                if now >= idle_deadline {
+                                                    break 'conn;
+                                                }
+                                                if input.capacity() > 0 {
+                                                    input = BytesMut::new();
+                                                }
+                                                if output.capacity() > 0 {
+                                                    output = BytesMut::new();
+                                                }
+                                                sleep.as_mut().reset(idle_deadline);
+                                                idle_timer = IdleTimer::Idle(idle_deadline);
+                                            }
+                                            IdleTimer::Idle(idle_deadline) => {
+                                                if now >= idle_deadline {
+                                                    break 'conn;
+                                                }
+                                                sleep.as_mut().reset(idle_deadline);
+                                            }
+                                            IdleTimer::Unarmed => break 'conn,
+                                        }
+                                    }
+                                }
+                                _ = &mut stop => break 'conn,
+                                _ = &mut retired => break 'conn,
+                            }
+                        }
+                        match io.try_read_tcp(&mut input, header_limit) {
+                            Some(Ok(0)) => break,
+                            Some(Ok(_)) => {}
+                            Some(Err(error)) => return Err(error),
+                            None => continue,
+                        }
+                    } else {
+                        let idle_deadline =
+                            tokio::time::Instant::now() + seconds(limits.idle_timeout_seconds);
+                        sleep.as_mut().reset(idle_deadline);
+                        idle_timer = IdleTimer::Unarmed;
+                        let n = tokio::select! {
+                            _ = &mut stop => break 'conn,
+                            _ = &mut retired => break 'conn,
+                            _ = &mut sleep => break 'conn,
+                            n = read_limited(ReadHalfRef::Full(&mut io), &mut input, header_limit) => n?,
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                }
             }
-            input.extend_from_slice(&byte[..n]);
         }
-        first = false;
-        let request = tokio::select! {
-            _ = state.stop.cancelled() => break,
-            _ = generation.retired.cancelled() => break,
-            request = tokio::time::timeout(seconds(limits.header_timeout_seconds), head(&mut reader, &codec, &mut input, limits.header_bytes as usize)) => request,
+        // Fast path: try decoding from already-buffered bytes synchronously
+        // before touching the header-timeout timer.
+        let decoded = if !input.is_empty() {
+            try_decode_head(&codec, &mut input, header_limit)
+        } else {
+            Ok(None)
+        };
+        let request = match decoded {
+            Ok(Some(request)) => {
+                first = false;
+                Ok(Ok(Some(request)))
+            }
+            Err(status) => {
+                first = false;
+                Ok(Err(status))
+            }
+            Ok(None) => {
+                let deadline = if first {
+                    initial_deadline
+                } else {
+                    tokio::time::Instant::now() + seconds(limits.header_timeout_seconds)
+                };
+                sleep.as_mut().reset(deadline);
+                idle_timer = IdleTimer::Unarmed;
+                first = false;
+                tokio::select! {
+                    _ = &mut stop => break 'conn,
+                    _ = &mut retired => break 'conn,
+                    _ = &mut sleep => Err(()),
+                    request = head(&mut io, &codec, &mut input, header_limit) => Ok(request),
+                }
+            }
         };
         let request = match request {
             Ok(Ok(Some(request))) => request,
             Ok(Ok(None)) => break,
             Ok(Err(status)) => {
                 state.reject_request(status, "http1");
-                send(&mut writer, &codec, empty(status), true, &state, None).await?;
+                send_error(&mut io, &codec, &mut output, empty(status), &state, None).await?;
                 break;
             }
             Err(_) => {
                 state.reject_request(StatusCode::REQUEST_TIMEOUT, "http1");
-                send(
-                    &mut writer,
+                send_error(
+                    &mut io,
                     &codec,
+                    &mut output,
                     empty(StatusCode::REQUEST_TIMEOUT),
-                    true,
                     &state,
                     None,
                 )
@@ -81,11 +467,14 @@ where
         let request = convert(&request).and_then(|(method, uri, version, headers)| {
             // Reload retires this TLS identity and persistent connection. Never
             // reuse an old handshake to access a newly assigned site name.
-            if state.generation().id != generation.id {
+            if state.generation_id.0.load(Ordering::Acquire) != generation.id {
                 return Err(StatusCode::MISDIRECTED_REQUEST);
             }
             RequestContext::begin(
                 &state,
+                &generation,
+                &peer_slot,
+                worker_id,
                 (peer, sni.as_deref()),
                 method,
                 uri,
@@ -102,78 +491,24 @@ where
                 if let Some(policy) = &response_policy {
                     let _ = policy.apply(&mut response);
                 }
-                send(&mut writer, &codec, response, true, &state, None).await?;
+                send_error(&mut io, &codec, &mut output, response, &state, None).await?;
                 break;
             }
         };
-        let message_type = codec.borrow().message_type();
-        if context.is_proxy() && super::proxy::websocket::requested(&context.headers) {
-            let response = {
-                let work = super::proxy::upgrade(&context);
-                tokio::pin!(work);
-                tokio::select! {
-                    result = &mut work => result,
-                    result = read_ahead(&mut reader, &mut input, limits.header_bytes as usize) => {
-                        result?;
-                        work.await
-                    }
-                }
-            };
-            let mut representation = match response {
-                Ok(response) => response,
-                Err(status) => {
-                    let mut response = empty(status);
-                    if status == StatusCode::UPGRADE_REQUIRED {
-                        response.headers.insert(
-                            header::SEC_WEBSOCKET_VERSION,
-                            http::HeaderValue::from_static("13"),
-                        );
-                        response
-                            .headers
-                            .insert(header::UPGRADE, http::HeaderValue::from_static("websocket"));
-                    }
-                    if status == StatusCode::METHOD_NOT_ALLOWED {
-                        response
-                            .headers
-                            .insert(header::ALLOW, http::HeaderValue::from_static("GET"));
-                    }
-                    response
-                }
-            };
-            let _ = context.apply_response_headers(&mut representation);
-            context.lease.status = representation.status.as_u16();
-            let payload = std::mem::replace(
-                &mut representation.payload,
-                crate::streaming::Payload::Empty,
-            );
-            if let crate::streaming::Payload::Upgrade(upstream) = payload {
-                send(
-                    &mut writer,
-                    &codec,
-                    representation,
-                    false,
-                    &state,
-                    Some(&mut context),
-                )
-                .await?;
-                // Both halves came from this function's one split operation.
-                let frontend = reader.unsplit(writer);
-                let result = super::proxy::websocket::tunnel(
-                    frontend,
-                    upstream,
-                    input.split().freeze(),
-                    &mut context,
-                )
-                .await;
-                context.lease.complete = result.is_ok();
-                return result;
-            }
-            representation.payload = payload;
-            send(
-                &mut writer,
+        served_requests = served_requests.saturating_add(1);
+        let retire_connection = context
+            .http1_keepalive_requests
+            .is_some_and(|n| served_requests >= u64::from(n));
+        if context.needs_prepare_handler()
+            && let Some(mut denial) = Box::pin(context.prepare_handler()).await
+        {
+            let _ = context.apply_response_headers(&mut denial);
+            context.lease.status = denial.status.as_u16();
+            send_error(
+                &mut io,
                 &codec,
-                representation,
-                true,
+                &mut output,
+                denial,
                 &state,
                 Some(&mut context),
             )
@@ -181,13 +516,38 @@ where
             context.lease.complete = true;
             break;
         }
+        if let Some(deadline) = context.tarpit_deadline() {
+            return Box::pin(serve_tarpit(
+                &mut io,
+                &codec,
+                &mut output,
+                &state,
+                &generation,
+                &mut context,
+                deadline,
+            ))
+            .await;
+        }
+        let message_type = codec.borrow().message_type();
+        if context.is_proxy() && super::proxy::websocket::requested(&context.headers) {
+            return Box::pin(serve_websocket(
+                io,
+                &codec,
+                &mut input,
+                &mut output,
+                &state,
+                &mut context,
+                header_limit,
+            ))
+            .await;
+        }
         if message_type == MessageType::Stream {
             context.lease.status = 400;
-            send(
-                &mut writer,
+            send_error(
+                &mut io,
                 &codec,
+                &mut output,
                 empty(StatusCode::BAD_REQUEST),
-                true,
                 &state,
                 Some(&mut context),
             )
@@ -197,28 +557,32 @@ where
         }
         if context.headers.contains_key(header::EXPECT) {
             let response = actix_http::Response::with_body(actix_http::StatusCode::CONTINUE, ());
-            let mut output = BytesMut::new();
+            output.clear();
             codec
                 .borrow_mut()
                 .encode(Message::Item((response, BodySize::None)), &mut output)?;
-            write(&mut writer, &output, &state).await?;
+            write(WriteHalfRef::Full(&mut io), &output, &state).await?;
+            output.clear();
         }
         if context.is_streaming() {
-            let close = !codec.borrow().keep_alive()
+            let close = retire_connection
+                || !codec.borrow().keep_alive()
                 || state.stop.is_cancelled()
                 || generation.retired.is_cancelled();
-            if exchange(
+            let (mut reader, mut writer) = io.split_ref();
+            if Box::pin(exchange(
                 &mut reader,
                 &mut writer,
                 &codec,
                 &mut input,
+                &mut output,
                 &state,
                 &mut context,
                 ExchangeBehavior {
                     has_body: message_type == MessageType::Payload,
                     close,
                 },
-            )
+            ))
             .await?
             {
                 break;
@@ -226,22 +590,23 @@ where
             continue;
         }
         if message_type == MessageType::Payload
-            && let Err(status) = read_payload(
-                &mut reader,
+            && let Err(status) = Box::pin(read_payload(
+                ReadHalfRef::Full(&mut io),
                 &codec,
                 &mut input,
                 &state,
                 context.body_limit,
+                context.upload_policy,
                 None,
-            )
+            ))
             .await
         {
             context.lease.status = status.as_u16();
-            send(
-                &mut writer,
+            send_error(
+                &mut io,
                 &codec,
+                &mut output,
                 empty(status),
-                true,
                 &state,
                 Some(&mut context),
             )
@@ -249,14 +614,21 @@ where
             context.lease.complete = true;
             break;
         }
-        let representation = context.representation(None).await.unwrap_or_else(empty);
+        let representation = match context.try_representation_sync() {
+            Some(result) => result.unwrap_or_else(empty),
+            None => Box::pin(context.representation_static())
+                .await
+                .unwrap_or_else(empty),
+        };
         context.lease.status = representation.status.as_u16();
-        let close = !codec.borrow().keep_alive()
+        let close = retire_connection
+            || !codec.borrow().keep_alive()
             || state.stop.is_cancelled()
             || generation.retired.is_cancelled();
         send(
-            &mut writer,
+            WriteHalfRef::Full(&mut io),
             &codec,
+            &mut output,
             representation,
             close,
             &state,
@@ -271,46 +643,186 @@ where
     // TLS close_notify and transport shutdown are bounded too.
     let _ = tokio::time::timeout(
         seconds(state.limits.progress_timeout_seconds),
-        writer.shutdown(),
+        io.shutdown(),
     )
     .await;
     Ok(())
 }
 
-async fn head<T: AsyncRead + Unpin>(
-    io: &mut T,
+async fn serve_tarpit(
+    io: &mut FrontendIo,
+    codec: &Codec,
+    output: &mut BytesMut,
+    state: &State,
+    generation: &Generation,
+    context: &mut RequestContext,
+    deadline: tokio::time::Instant,
+) -> io::Result<()> {
+    let mut representation = context.representation(None).await.unwrap_or_else(empty);
+    if codec.borrow().message_type() != MessageType::None {
+        representation.payload = Payload::Empty;
+        representation
+            .headers
+            .insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("0"));
+    }
+    let (mut reader, mut writer) = io.split_ref();
+    let mut byte = [0];
+    let result = tokio::select! {
+        biased;
+        _ = state.stop.cancelled() => return Ok(()),
+        _ = generation.retired.cancelled() => return Ok(()),
+        result = tokio::time::timeout_at(deadline, send(WriteHalfRef::Split(&mut writer), codec, output, representation, true, state, Some(context))) => result,
+        // One byte or EOF cancels; never accumulate unconsumed input.
+        _ = reader.read(&mut byte) => return Ok(()),
+    };
+    context.lease.complete = matches!(result, Ok(Ok(())));
+    // Request data is deliberately not consumed; close prevents reuse.
+    match result {
+        Ok(result) => result,
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn serve_websocket(
+    mut io: FrontendIo,
+    codec: &Codec,
+    input: &mut BytesMut,
+    output: &mut BytesMut,
+    state: &State,
+    context: &mut RequestContext,
+    header_limit: usize,
+) -> io::Result<()> {
+    let response = {
+        let (mut reader, _writer) = io.split_ref();
+        let work = super::proxy::upgrade(context);
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => result,
+            result = read_ahead(&mut reader, input, header_limit) => {
+                result?;
+                work.await
+            }
+        }
+    };
+    let mut representation = match response {
+        Ok(response) => response,
+        Err(status) => {
+            let mut response = empty(status);
+            if status == StatusCode::UPGRADE_REQUIRED {
+                response.headers.insert(
+                    header::SEC_WEBSOCKET_VERSION,
+                    http::HeaderValue::from_static("13"),
+                );
+                response
+                    .headers
+                    .insert(header::UPGRADE, http::HeaderValue::from_static("websocket"));
+            }
+            if status == StatusCode::METHOD_NOT_ALLOWED {
+                response
+                    .headers
+                    .insert(header::ALLOW, http::HeaderValue::from_static("GET"));
+            }
+            response
+        }
+    };
+    let _ = context.apply_response_headers(&mut representation);
+    context.lease.status = representation.status.as_u16();
+    let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
+    if let Payload::Upgrade(upstream) = payload {
+        send(
+            WriteHalfRef::Full(&mut io),
+            codec,
+            output,
+            representation,
+            false,
+            state,
+            Some(context),
+        )
+        .await?;
+        let result =
+            super::proxy::websocket::tunnel(io, upstream, input.split().freeze(), context).await;
+        context.lease.complete = result.is_ok();
+        return result;
+    }
+    representation.payload = payload;
+    send(
+        WriteHalfRef::Full(&mut io),
+        codec,
+        output,
+        representation,
+        true,
+        state,
+        Some(context),
+    )
+    .await?;
+    context.lease.complete = true;
+    let _ = tokio::time::timeout(
+        seconds(state.limits.progress_timeout_seconds),
+        io.shutdown(),
+    )
+    .await;
+    Ok(())
+}
+
+async fn read_limited(
+    mut io: ReadHalfRef<'_, '_>,
+    input: &mut BytesMut,
+    limit: usize,
+) -> io::Result<usize> {
+    let allowed = limit.saturating_sub(input.len());
+    if allowed == 0 {
+        return Ok(0);
+    }
+    let chunk = allowed.min(2048);
+    if input.capacity().saturating_sub(input.len()) < chunk {
+        input.reserve(chunk);
+    }
+    (&mut io).take(allowed as u64).read_buf(input).await
+}
+
+#[inline]
+fn try_decode_head(
+    codec: &Codec,
+    input: &mut BytesMut,
+    limit: usize,
+) -> Result<Option<actix_http::Request>, StatusCode> {
+    let before = input.len();
+    let decoded = codec
+        .borrow_mut()
+        .decode(input)
+        .map_err(|error| match error {
+            actix_http::error::ParseError::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            _ => StatusCode::BAD_REQUEST,
+        })?;
+    match decoded {
+        Some(Message::Item(request)) => {
+            if before.saturating_sub(input.len()) > limit {
+                return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+            }
+            Ok(Some(request))
+        }
+        Some(Message::Chunk(_)) => Err(StatusCode::BAD_REQUEST),
+        None => {
+            if input.len() >= limit {
+                Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+async fn head(
+    io: &mut FrontendIo,
     codec: &Codec,
     input: &mut BytesMut,
     limit: usize,
 ) -> Result<Option<actix_http::Request>, StatusCode> {
     loop {
-        let before = input.len();
-        let decoded = codec
-            .borrow_mut()
-            .decode(input)
-            .map_err(|error| match error {
-                actix_http::error::ParseError::TooLarge => {
-                    StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
-                }
-                _ => StatusCode::BAD_REQUEST,
-            })?;
-        match decoded {
-            Some(Message::Item(request)) => {
-                if before.saturating_sub(input.len()) > limit {
-                    return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
-                }
-                return Ok(Some(request));
-            }
-            Some(Message::Chunk(_)) => return Err(StatusCode::BAD_REQUEST),
-            None => {}
+        if let Some(request) = try_decode_head(codec, input, limit)? {
+            return Ok(Some(request));
         }
-        if input.len() >= limit {
-            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
-        }
-        let mut buffer = [0; 8192];
-        let count = buffer.len().min(limit - input.len());
-        let n = io
-            .read(&mut buffer[..count])
+        let n = read_limited(ReadHalfRef::Full(io), input, limit)
             .await
             .map_err(|_| StatusCode::BAD_REQUEST)?;
         if n == 0 {
@@ -320,32 +832,73 @@ async fn head<T: AsyncRead + Unpin>(
                 Err(StatusCode::BAD_REQUEST)
             };
         }
-        input.extend_from_slice(&buffer[..n]);
+    }
+}
+
+#[inline]
+fn to_http_header_name(
+    name: &actix_http::header::HeaderName,
+) -> Result<http::HeaderName, StatusCode> {
+    match name.as_str() {
+        "host" => Ok(header::HOST),
+        "connection" => Ok(header::CONNECTION),
+        "user-agent" => Ok(header::USER_AGENT),
+        "accept" => Ok(header::ACCEPT),
+        "accept-encoding" => Ok(header::ACCEPT_ENCODING),
+        "accept-language" => Ok(header::ACCEPT_LANGUAGE),
+        "content-length" => Ok(header::CONTENT_LENGTH),
+        "content-type" => Ok(header::CONTENT_TYPE),
+        "cookie" => Ok(header::COOKIE),
+        "authorization" => Ok(header::AUTHORIZATION),
+        "cache-control" => Ok(header::CACHE_CONTROL),
+        "if-none-match" => Ok(header::IF_NONE_MATCH),
+        "if-modified-since" => Ok(header::IF_MODIFIED_SINCE),
+        "range" => Ok(header::RANGE),
+        other => {
+            http::HeaderName::from_bytes(other.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)
+        }
     }
 }
 
 type Head = (Method, Uri, Version, HeaderMap);
+#[inline]
 fn convert(request: &actix_http::Request) -> Result<Head, StatusCode> {
     let head = request.head();
-    let method =
-        Method::from_bytes(head.method.as_str().as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let uri = head
-        .uri
-        .to_string()
-        .parse()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let method = match head.method.as_str() {
+        "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "DELETE" => Method::DELETE,
+        "OPTIONS" => Method::OPTIONS,
+        "PATCH" => Method::PATCH,
+        other => Method::from_bytes(other.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?,
+    };
+    let uri = if head.uri.scheme().is_none() && head.uri.authority().is_none() {
+        match head.uri.path_and_query().map(|pq| pq.as_str()) {
+            None | Some("/") => Uri::from_static("/"),
+            Some(pq) => pq.parse().map_err(|_| StatusCode::BAD_REQUEST)?,
+        }
+    } else {
+        head.uri
+            .to_string()
+            .parse()
+            .map_err(|_| StatusCode::BAD_REQUEST)?
+    };
     let version = match head.version {
         actix_http::Version::HTTP_10 => Version::HTTP_10,
         actix_http::Version::HTTP_11 => Version::HTTP_11,
         _ => return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED),
     };
-    let mut headers = HeaderMap::new();
+    let mut headers = HeaderMap::with_capacity(head.headers.len());
     for (name, value) in head.headers.iter() {
-        headers.append(
-            http::HeaderName::from_bytes(name.as_str().as_bytes())
-                .map_err(|_| StatusCode::BAD_REQUEST)?,
-            http::HeaderValue::from_bytes(value.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?,
-        );
+        let name = to_http_header_name(name)?;
+        let value = match value.as_bytes() {
+            b"keep-alive" => http::HeaderValue::from_static("keep-alive"),
+            b"close" => http::HeaderValue::from_static("close"),
+            bytes => http::HeaderValue::from_bytes(bytes).map_err(|_| StatusCode::BAD_REQUEST)?,
+        };
+        headers.append(name, value);
     }
     Ok((method, uri, version, headers))
 }
@@ -368,43 +921,45 @@ enum InputFailure {
 // Observe fatal transport reads without discarding a pipelined request. A clean
 // read EOF is a valid write-half close, so the pending response still completes.
 // When bounded read-ahead fills, ordinary response/queue deadlines remain active.
-async fn read_ahead<R: AsyncRead + Unpin>(
-    reader: &mut R,
+async fn read_ahead(
+    reader: &mut SplitReader<'_>,
     input: &mut BytesMut,
     limit: usize,
 ) -> io::Result<()> {
-    let mut buffer = [0; 8192];
     while input.len() < limit {
-        let count = buffer.len().min(limit - input.len());
-        let count = reader.read(&mut buffer[..count]).await?;
+        let count = read_limited(ReadHalfRef::Split(reader), input, limit).await?;
         if count == 0 {
             break;
         }
-        input.extend_from_slice(&buffer[..count]);
     }
     Ok(())
 }
 
-async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
-    reader: &mut R,
-    writer: &mut W,
+#[allow(clippy::too_many_arguments)]
+async fn exchange(
+    reader: &mut SplitReader<'_>,
+    writer: &mut SplitWriter<'_>,
     codec: &Codec,
     input: &mut BytesMut,
+    output_buf: &mut BytesMut,
     state: &Arc<State>,
     context: &mut RequestContext,
     behavior: ExchangeBehavior,
 ) -> io::Result<bool> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let length = context
-        .headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .or(if behavior.has_body { None } else { Some(0) });
-    let (sender, upload) = super::proxy::Upload::channel(length);
-    let body_done = Arc::new(AtomicBool::new(false));
-    let committed = context.lease.committed.clone();
+    let (sender, upload) = if behavior.has_body {
+        let length = context
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+        let (sender, upload) = super::proxy::Upload::channel(length);
+        (Some(sender), upload)
+    } else {
+        (None, super::proxy::Upload::empty())
+    };
+    let body_done = Cell::new(!behavior.has_body);
     let body_limit = context.body_limit;
+    let upload_policy = context.upload_policy;
     let outcome = {
         let output = async {
             let representation = context
@@ -412,21 +967,36 @@ async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 .await
                 .unwrap_or_else(empty);
             context.lease.status = representation.status.as_u16();
-            let close =
-                behavior.close || representation.close || !body_done.load(Ordering::Acquire);
-            send(writer, codec, representation, close, state, Some(context)).await?;
+            let close = behavior.close || representation.close || !body_done.get();
+            send(
+                WriteHalfRef::Split(writer),
+                codec,
+                output_buf,
+                representation,
+                close,
+                state,
+                Some(context),
+            )
+            .await?;
             Ok(close)
         };
         let input = async {
-            let result = if behavior.has_body {
-                read_payload(reader, codec, input, state, body_limit, Some(sender)).await
+            let result = if let Some(sender) = sender {
+                read_payload(
+                    ReadHalfRef::Split(reader),
+                    codec,
+                    input,
+                    state,
+                    body_limit,
+                    upload_policy,
+                    Some(sender),
+                )
+                .await
             } else {
-                sender.finish();
-                drop(sender);
                 Ok(true)
             };
             if matches!(result, Ok(true)) {
-                body_done.store(true, Ordering::Release);
+                body_done.set(true);
                 read_ahead(reader, input, state.limits.header_bytes as usize)
                     .await
                     .map_err(InputFailure::Reset)?;
@@ -441,7 +1011,7 @@ async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 Err(InputFailure::Body(status)) => ExchangeOutcome::BadBody(status),
                 Err(InputFailure::Reset(error)) => ExchangeOutcome::Reset(error),
             },
-            result = &mut output => ExchangeOutcome::Sent(result, body_done.load(Ordering::Acquire)),
+            result = &mut output => ExchangeOutcome::Sent(result, body_done.get()),
         }
     };
     match outcome {
@@ -452,30 +1022,45 @@ async fn exchange<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             Ok(close || !input_complete)
         }
         ExchangeOutcome::BadBody(status) => {
-            if committed.load(Ordering::Acquire) {
+            if context.lease.is_committed() {
                 return Err(io::Error::other(
                     "request body failed after response commitment",
                 ));
             }
             context.lease.status = status.as_u16();
-            send(writer, codec, empty(status), true, state, Some(context)).await?;
+            send(
+                WriteHalfRef::Split(writer),
+                codec,
+                output_buf,
+                empty(status),
+                true,
+                state,
+                Some(context),
+            )
+            .await?;
             context.lease.complete = true;
             Ok(true)
         }
     }
 }
 
-async fn read_payload<T: AsyncRead + Unpin>(
-    io: &mut T,
+async fn read_payload(
+    mut io: ReadHalfRef<'_, '_>,
     codec: &Codec,
     input: &mut BytesMut,
     state: &State,
     body_limit: u64,
+    policy: crate::config::UploadPolicy,
     sender: Option<super::proxy::UploadSender>,
 ) -> Result<bool, StatusCode> {
     let mut total = 0u64;
-    let mut progress = tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
+    let mut guard = super::upload::BodyAdmissionGuard::new(
+        policy,
+        seconds(state.limits.progress_timeout_seconds),
+    );
+    let stream_limit = state.limits.stream_buffer_bytes as usize;
     loop {
+        let deadline = guard.deadline()?;
         let decoded = codec
             .borrow_mut()
             .decode(input)
@@ -489,15 +1074,18 @@ async fn read_payload<T: AsyncRead + Unpin>(
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 if !chunk.is_empty() {
-                    progress = tokio::time::Instant::now()
-                        + seconds(state.limits.progress_timeout_seconds);
-                    if let Some(sender) = &sender
-                        && tokio::time::timeout_at(progress, sender.send(Ok(chunk)))
-                            .await
-                            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
-                            .is_err()
-                    {
-                        return Ok(false);
+                    guard.record(chunk.len())?;
+                    if let Some(sender) = &sender {
+                        let blocked = tokio::time::Instant::now();
+                        let result = tokio::time::timeout_at(
+                            guard.backpressure_deadline(),
+                            sender.send(Ok(chunk)),
+                        )
+                        .await;
+                        guard.resume(blocked.elapsed());
+                        if result.map_err(|_| StatusCode::REQUEST_TIMEOUT)?.is_err() {
+                            return Ok(false);
+                        }
                     }
                 }
             }
@@ -509,27 +1097,62 @@ async fn read_payload<T: AsyncRead + Unpin>(
             }
             Some(Message::Item(_)) => return Err(StatusCode::BAD_REQUEST),
             None => {
-                if input.len() >= state.limits.stream_buffer_bytes as usize {
+                if input.len() >= stream_limit {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
-                let mut buffer = [0; 8192];
-                let count = buffer
-                    .len()
-                    .min(state.limits.stream_buffer_bytes as usize - input.len());
-                let n = tokio::time::timeout_at(progress, io.read(&mut buffer[..count]))
-                    .await
-                    .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
-                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                let n = match tokio::time::timeout_at(
+                    deadline,
+                    read_limited(
+                        match &mut io {
+                            ReadHalfRef::Full(io) => ReadHalfRef::Full(io),
+                            ReadHalfRef::Split(io) => ReadHalfRef::Split(io),
+                        },
+                        input,
+                        stream_limit,
+                    ),
+                )
+                .await
+                {
+                    Ok(result) => result.map_err(|_| StatusCode::BAD_REQUEST)?,
+                    Err(_) => {
+                        let _ = guard.deadline()?;
+                        continue;
+                    }
+                };
                 if n == 0 {
                     return Err(StatusCode::BAD_REQUEST);
                 }
-                input.extend_from_slice(&buffer[..n]);
             }
         }
     }
 }
 
-async fn write<T: AsyncWrite + Unpin>(io: &mut T, output: &[u8], state: &State) -> io::Result<()> {
+async fn write(mut io: WriteHalfRef<'_, '_>, mut output: &[u8], state: &State) -> io::Result<()> {
+    if output.is_empty() {
+        return Ok(());
+    }
+    // Non-blocking fast path for TCP: flush response immediately without
+    // registering a Tokio timer wheel entry when kernel socket buffer has room.
+    while !output.is_empty() {
+        match io.try_write_fast(output) {
+            Some(Ok(0)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "write zero byte into writer",
+                ));
+            }
+            Some(Ok(n)) => {
+                output = &output[n..];
+            }
+            Some(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Some(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Some(Err(e)) => return Err(e),
+            None => break,
+        }
+    }
+    if output.is_empty() {
+        return Ok(());
+    }
     // write_all with one deadline prevents tiny socket writes extending it.
     tokio::time::timeout(
         seconds(state.limits.progress_timeout_seconds),
@@ -539,24 +1162,212 @@ async fn write<T: AsyncWrite + Unpin>(io: &mut T, output: &[u8], state: &State) 
     Ok(())
 }
 
-async fn send<T: AsyncWrite + Unpin>(
-    io: &mut T,
+#[inline]
+fn to_actix_header_name(name: &http::HeaderName) -> io::Result<actix_http::header::HeaderName> {
+    use actix_http::header as ah;
+    match name.as_str() {
+        "content-length" => Ok(ah::CONTENT_LENGTH),
+        "content-type" => Ok(ah::CONTENT_TYPE),
+        "cache-control" => Ok(ah::CACHE_CONTROL),
+        "x-content-type-options" => Ok(ah::X_CONTENT_TYPE_OPTIONS),
+        "etag" => Ok(ah::ETAG),
+        "last-modified" => Ok(ah::LAST_MODIFIED),
+        "accept-ranges" => Ok(ah::ACCEPT_RANGES),
+        "location" => Ok(ah::LOCATION),
+        "vary" => Ok(ah::VARY),
+        "date" => Ok(ah::DATE),
+        "connection" => Ok(ah::CONNECTION),
+        other => ah::HeaderName::from_bytes(other.as_bytes()).map_err(io::Error::other),
+    }
+}
+
+#[inline]
+fn to_actix_header_value(value: &http::HeaderValue) -> io::Result<actix_http::header::HeaderValue> {
+    use actix_http::header::HeaderValue as Ahv;
+    match value.as_bytes() {
+        b"0" => Ok(Ahv::from_static("0")),
+        b"no-store" => Ok(Ahv::from_static("no-store")),
+        b"nosniff" => Ok(Ahv::from_static("nosniff")),
+        b"bytes" => Ok(Ahv::from_static("bytes")),
+        b"Accept" => Ok(Ahv::from_static("Accept")),
+        b"text/html; charset=utf-8" => Ok(Ahv::from_static("text/html; charset=utf-8")),
+        b"text/plain; charset=utf-8" => Ok(Ahv::from_static("text/plain; charset=utf-8")),
+        other => Ahv::from_bytes(other).map_err(io::Error::other),
+    }
+}
+
+#[inline]
+fn encode_response_head_locked(
+    codec: &mut ProtocolCodec,
+    representation: &Representation,
+    size: BodySize,
+    close: bool,
+    output: &mut BytesMut,
+) -> io::Result<()> {
+    let mut response = actix_http::Response::with_body(
+        actix_http::StatusCode::from_u16(representation.status.as_u16())
+            .map_err(io::Error::other)?,
+        (),
+    );
+    if close {
+        response
+            .head_mut()
+            .set_connection_type(ConnectionType::Close);
+    }
+    let headers = response.headers_mut();
+    for (name, value) in &representation.headers {
+        headers.append(to_actix_header_name(name)?, to_actix_header_value(value)?);
+    }
+    codec.encode(Message::Item((response, size)), output)?;
+    Ok(())
+}
+
+fn encode_response_head(
     codec: &Codec,
+    representation: &Representation,
+    size: BodySize,
+    close: bool,
+    output: &mut BytesMut,
+) -> io::Result<()> {
+    encode_response_head_locked(&mut codec.borrow_mut(), representation, size, close, output)
+}
+
+#[cold]
+#[inline(never)]
+async fn send_error(
+    io: &mut FrontendIo,
+    codec: &Codec,
+    output: &mut BytesMut,
     representation: Representation,
+    state: &State,
+    context: Option<&mut RequestContext>,
+) -> io::Result<()> {
+    send(
+        WriteHalfRef::Full(io),
+        codec,
+        output,
+        representation,
+        true,
+        state,
+        context,
+    )
+    .await
+}
+
+async fn send(
+    io: WriteHalfRef<'_, '_>,
+    codec: &Codec,
+    output: &mut BytesMut,
+    mut representation: Representation,
     close: bool,
     state: &State,
     mut context: Option<&mut RequestContext>,
 ) -> io::Result<()> {
-    let mut representation = representation;
     let close = close || representation.close;
-    let payload = std::mem::replace(
-        &mut representation.payload,
-        crate::streaming::Payload::Empty,
-    );
+    let discard_body = context
+        .as_deref_mut()
+        .is_some_and(|context| context.apply_response_headers(&mut representation));
+    if discard_body {
+        representation.payload = Payload::Empty;
+    }
+    let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
+
+    // Fast path for inline/empty payloads: skip UnsyncBoxBody boxing and
+    // coalesce response headers + body into a single write_all syscall.
+    let inline = match payload {
+        Payload::Empty => Some(None),
+        Payload::Bytes(data) => {
+            if data.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(data))
+            }
+        }
+        other => {
+            representation.payload = other;
+            None
+        }
+    };
+
+    if let Some(inline_data) = inline {
+        if let Some(context) = context.as_deref_mut() {
+            context.lease.status = representation.status.as_u16();
+        }
+        let length = representation
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        let size = if matches!(
+            representation.status,
+            StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+        ) {
+            BodySize::None
+        } else {
+            length.map_or_else(
+                || {
+                    if inline_data.is_none() {
+                        BodySize::None
+                    } else {
+                        BodySize::Stream
+                    }
+                },
+                BodySize::Sized,
+            )
+        };
+        output.clear();
+        let reserve = 512 + inline_data.as_ref().map_or(0, bytes::Bytes::len);
+        if output.capacity() < reserve {
+            output.reserve(reserve);
+        }
+        {
+            let mut locked = codec.borrow_mut();
+            encode_response_head_locked(&mut locked, &representation, size, close, output)?;
+            if let Some(context) = context.as_deref_mut() {
+                context.lease.mark_committed();
+            }
+            if let Some(data) = inline_data {
+                let count = data.len() as u64;
+                locked.encode(Message::Chunk(Some(data)), output)?;
+                if let Some(context) = context.as_deref_mut() {
+                    context.lease.add_bytes(count);
+                }
+            }
+            locked.encode(Message::Chunk(None), output)?;
+        }
+        write(io, output, state).await?;
+        output.clear();
+        return Ok(());
+    }
+
+    Box::pin(send_streaming(
+        io,
+        codec,
+        output,
+        representation,
+        close,
+        state,
+        context,
+    ))
+    .await
+}
+
+async fn send_streaming(
+    mut io: WriteHalfRef<'_, '_>,
+    codec: &Codec,
+    output: &mut BytesMut,
+    mut representation: Representation,
+    close: bool,
+    state: &State,
+    mut context: Option<&mut RequestContext>,
+) -> io::Result<()> {
+    let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
     let mut body = match payload
         .prepare(
             state.limits.stream_buffer_bytes as usize,
             seconds(state.limits.progress_timeout_seconds),
+            state.blocking.clone(),
+            state.buffers.clone(),
         )
         .await
     {
@@ -581,68 +1392,72 @@ async fn send<T: AsyncWrite + Unpin>(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    let size = length.map_or_else(
-        || {
-            if body.is_end_stream() {
-                BodySize::None
-            } else {
-                BodySize::Stream
-            }
-        },
-        BodySize::Sized,
-    );
-    let mut response = actix_http::Response::with_body(
-        actix_http::StatusCode::from_u16(representation.status.as_u16())
-            .map_err(io::Error::other)?,
-        (),
-    );
-    if close {
-        response
-            .head_mut()
-            .set_connection_type(ConnectionType::Close);
-    }
-    for (name, value) in &representation.headers {
-        response.headers_mut().append(
-            actix_http::header::HeaderName::from_bytes(name.as_str().as_bytes())
-                .map_err(io::Error::other)?,
-            actix_http::header::HeaderValue::from_bytes(value.as_bytes())
-                .map_err(io::Error::other)?,
-        );
-    }
-    let mut output = BytesMut::with_capacity(8192);
-    codec
-        .borrow_mut()
-        .encode(Message::Item((response, size)), &mut output)?;
-    if let Some(context) = context.as_deref_mut() {
-        context
-            .lease
-            .committed
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-    write(io, &output, state).await?;
+    // The codec preserves 304 Content-Length metadata, but its body encoder
+    // must receive None too. A sized encoder would demand nonexistent bytes
+    // at EOF and skip the connection's bounded TLS shutdown on that error.
+    let size = if matches!(
+        representation.status,
+        StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+    ) {
+        BodySize::None
+    } else {
+        length.map_or_else(
+            || {
+                if body.is_end_stream() {
+                    BodySize::None
+                } else {
+                    BodySize::Stream
+                }
+            },
+            BodySize::Sized,
+        )
+    };
     output.clear();
-    while let Some(frame) =
-        tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.frame()).await?
-    {
+    if output.capacity() < 2048 {
+        output.reserve(2048);
+    }
+    encode_response_head(codec, &representation, size, close, output)?;
+    if let Some(context) = context.as_deref_mut() {
+        context.lease.mark_committed();
+    }
+    write(
+        match &mut io {
+            WriteHalfRef::Full(io) => WriteHalfRef::Full(io),
+            WriteHalfRef::Split(io) => WriteHalfRef::Split(io),
+        },
+        output,
+        state,
+    )
+    .await?;
+    output.clear();
+    let frame_timeout = context.as_deref().map_or_else(
+        || seconds(state.limits.progress_timeout_seconds),
+        RequestContext::response_timeout,
+    );
+    while let Some(frame) = tokio::time::timeout(frame_timeout, body.frame()).await? {
         let frame = frame?;
         if let Ok(data) = frame.into_data() {
             let count = data.len() as u64;
             codec
                 .borrow_mut()
-                .encode(Message::Chunk(Some(data)), &mut output)?;
-            write(io, &output, state).await?;
+                .encode(Message::Chunk(Some(data)), output)?;
+            write(
+                match &mut io {
+                    WriteHalfRef::Full(io) => WriteHalfRef::Full(io),
+                    WriteHalfRef::Split(io) => WriteHalfRef::Split(io),
+                },
+                output,
+                state,
+            )
+            .await?;
             output.clear();
             if let Some(context) = context.as_deref_mut() {
-                let _ = context.lease.bytes.fetch_update(
-                    std::sync::atomic::Ordering::Relaxed,
-                    std::sync::atomic::Ordering::Relaxed,
-                    |bytes| Some(bytes.saturating_add(count)),
-                );
+                context.lease.add_bytes(count);
             }
         }
     }
-    codec
-        .borrow_mut()
-        .encode(Message::Chunk(None), &mut output)?;
-    write(io, &output, state).await
+    codec.borrow_mut().encode(Message::Chunk(None), output)?;
+    write(io, output, state).await?;
+    output.clear();
+    Ok(())
 }

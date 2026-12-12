@@ -1,7 +1,18 @@
 # Filesystem policy on a full-root Apache proxy
 
-Status: narrow per-site applicability implemented in checkpoint 42. Server-level
-representation policy and complete real-site conversion remain open.
+Status: narrow per-site directory, alias and index applicability implemented.
+Active representation policy needs separate conversion; complete real-site
+conversion remains open.
+
+The additional bounded DirectoryMatch and autoindex-decoration subset is in
+[ADR_PROXY_INACTIVE_CONTENT.md](ADR_PROXY_INACTIVE_CONTENT.md), with its own
+inactivity reason and independent source/runtime evidence. It does not weaken
+the unknown regex/context/child gates described below.
+
+Literal CGI mappings, local-only access in literal filesystem directories and
+explicitly disabled UserDir have a separate bounded
+[inactivity subset](ADR_PROXY_INACTIVE_CGI.md). URL access and response filters
+retain their independent checks.
 
 ## Decision
 
@@ -16,21 +27,41 @@ parent, include chain and fingerprint. This does not alter the captured source,
 declare a directive globally harmless or waive an unknown source behavior.
 Candidate emission still requires every other relevant rule and phase to qualify.
 
+The same whole-root coverage also supports separate, per-site
+[upstream TLS applicability analysis](ADR_PROXY_TLS_APPLICABILITY.md). Its
+inactive reason and source settings are distinct from filesystem walking.
+
 Qualification requires the existing literal site/listener checks, one fixed
 root ProxyPass with qualified endpoint/Host/reuse policy, no redirects and no
-file, PHP or redirect deployment contract. Partial mappings, exclusions,
+file or PHP deployment contract. A valid unused redirect contract is harmless
+when the source has no redirects. Partial mappings, exclusions,
 duplicate/conditional passes, URI replacement and unqualified worker policy do
 not establish full-root coverage. nginx and explicit Apache fallback retain
 their existing paths.
 
+Literal server/vhost `Alias` and `DirectoryIndex` have a separate, narrower
+proof: one unchanged fixed root HTTP proxy, with no file/PHP deployment,
+balancing, upgrades or additional proxy routes. Apache's proxy translation wins
+before filesystem aliases, and the request does not become a local directory
+eligible for an index lookup. An alias target's type, existence or symlink
+spelling is irrelevant to this result; the compiler neither probes it nor
+creates a static mount. A static site still needs complete alias/target/path
+qualification. Only two-argument literal absolute-path aliases and 1..16 plain
+index names (each at most 255 bytes) qualify. An index named `index.php` does not
+authorize executing PHP: it is inactive for this proxy selection. URI/regex/
+expression index entries, narrower URL contexts and unknown directives remain
+blocked. This adds no new handler or configuration opt-in.
+
 | Source declaration | Treatment for this proxy selection |
 |---|---|
 | Literal server/site DocumentRoot | Inactive; it does not provide the matched proxy resource. |
+| Literal server/site Alias or DirectoryIndex | Inactive only under the narrower unchanged fixed root HTTP proof above. |
 | Literal absolute Directory directly under server/site | Inactive context. |
 | Direct known static-subset or literal response-header child of that Directory | Inactive for that site; it has no generated native setting. |
 | Directory Options | Additionally qualify All or a list of known absolute options, or a consistently relative list. Mixed/unknown options remain blocking. |
 | Directory AllowOverride All | Inactive because that request does not walk the directory or read its access files. Static/PHP migration still requires its own override analysis. |
-| Unknown child, expression/variable, unresolved conditional, nested or wildcard/regex context | Keep its own blocking finding; recognizing a parent never discards descendants. |
+| Literal Directory AddDefaultCharset with a bounded label/On/Off | Inactive only for the proven bypassed directory walk; server/vhost charset remains active. |
+| Unknown child, expression/variable, unresolved conditional, nested or unrecognized wildcard/regex context | Keep its own blocking finding; recognizing a parent never discards descendants. |
 | Server-level TypesConfig, AddType, charset or other representation policy | Keep the existing mapping gate; filesystem inactivity does not prove response inactivity. |
 | URL access/header rules, Proxy sections and other active policy | Keep the independent mapping/blocking checks. |
 
@@ -40,12 +71,18 @@ subset forms such as Options None remain recognized. This is an inactive-context
 syntax boundary; it enables no directory indexes, CGI or symlink traversal in
 Zubio.
 
+Literal server/vhost default charset now has a separate explicit root-HTTP
+conversion in [ADR_PROXY_CHARSET.md](ADR_PROXY_CHARSET.md). It does not waive
+filename-based MIME fallback. Response-only reverse URL aliases likewise have
+their own [contract](ADR_PROXY_REVERSE_ALIASES.md); they create no network targets.
+
 ## Report and planning
 
 Each site has `inactive_rule_ids`. Each evaluation has `inactive_scopes` and
 `inactive_reason`, using the fixed reason
-`qualified_apache_root_proxy_bypasses_filesystem_walk`. Other evaluations have
-an empty list and null reason. These are additive report fields. The original
+`qualified_apache_root_proxy_bypasses_filesystem_walk`. The narrower alias/index
+result uses `qualified_apache_root_proxy_precedes_alias_and_index`. Other
+evaluations have an empty list and null reason. These are additive report fields. The original
 disposition and rule ownership remain visible because a shared global rule can
 still matter to another site.
 
@@ -89,6 +126,21 @@ children, mixed option syntax, variables, conditional/regex/wildcard sections,
 FilesMatch/Proxy contexts, server representation policy, reverse URL mapping,
 partial/excluded/duplicate root routes and missing or unqualified proxy policy.
 
+An additional 176-request source-only observation on fidelity compares full and
+partial proxy mappings, both alias/proxy module loading orders, and both
+DirectoryCheckHandler values. Full-root requests consistently reach the backend;
+partial-proxy controls still serve local alias files. Separate Apache/native
+regressions exercise global/vhost file, directory, missing and symlink aliases,
+existing PHP index names and denied local directories with invalid access files.
+They compare GET/HEAD response bodies and metadata across TCP/Unix upstreams and
+both module loading orders. Source bytes/fingerprints remain unchanged. These
+owned fixtures establish phase behavior, not real-application equivalence.
+
+Compiler regressions retain shared global rules for unselected file sites,
+preserve original source IDs and emit no settings for inactive rules. Other
+translation hooks, unknown contexts, authorization, filters, charset, partial/
+excluded/replaced/multiple/WS mappings and invalid literal forms remain gated.
+
 ## Reference ideas
 
 Review the supplied Apache 2.4.69 `server/request.c`
@@ -99,6 +151,17 @@ Review the supplied Apache 2.4.69 `server/request.c`
 `docs/manual/sections.html.en`. They establish phase/context distinctions to
 test. No upstream implementation, comments, examples or tests are copied.
 
-Next: represent active proxy-response MIME/charset semantics and reverse URL
-mapping, then repeat source conversion and application qualification. The
+The independently reviewed upstream hook order is also visible in Apache's
+[proxy registration](https://github.com/apache/httpd/blob/2.4.x/modules/proxy/mod_proxy.c),
+[alias registration](https://github.com/apache/httpd/blob/2.4.x/modules/mappers/mod_alias.c)
+and [directory fixups](https://github.com/apache/httpd/blob/2.4.x/modules/mappers/mod_dir.c).
+The runtime observations above check that reasoning against the target Apache;
+an upstream branch alone does not establish a particular installed build.
+
+Literal proxy MIME fallback now also has a separate explicit
+[shared-table contract](ADR_PROXY_MIME_FALLBACK.md). It does not make filters,
+forced types or other active source behavior irrelevant. Next: qualify remaining
+translation, conditional, representation and response policy, then repeat complete
+source conversion and application qualification. Literal charset and reverse
+aliases have the separate bounded contracts linked above. The
 existing handcrafted Next.js runtime comparison does not satisfy those gates.

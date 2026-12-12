@@ -1,0 +1,680 @@
+{
+  "schema_version": 2,
+  "binary_sha256": "ea4fff183a3d6636e9c04fbdbe03825821f07e79d32043ba2990c8d2ef6b9cd0",
+  "platform": "Linux",
+  "machine": "x86_64",
+  "logical_cpus": 32,
+  "body_bytes": 4096,
+  "protocol": "HTTP/1.1",
+  "tls": true,
+  "fresh_connections": true,
+  "access_logging": false,
+  "driver_processes": 4,
+  "legacy_runtime": false,
+  "limits": {
+    "buffered_bytes": 134217728,
+    "per_peer_connections": 256,
+    "per_peer_requests": 256,
+    "blocking_tasks": 128,
+    "handshakes": 128,
+    "pool_connections": 128,
+    "pool_waiters": 128,
+    "worker_queue_capacity": 256
+  },
+  "python": "3.13.15",
+  "runs": [
+    {
+      "frontend_workers": 1,
+      "scenarios": [
+        {
+          "handler": "static",
+          "concurrency": 1,
+          "requests": 16384,
+          "elapsed_seconds": 11.330584,
+          "requests_per_second": 1446.0,
+          "median_ms": 0.655,
+          "p95_ms": 0.766,
+          "p99_ms": 0.837,
+          "daemon_cpu_seconds": 4.07,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 3.56
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 3.57
+            },
+            "cpu_seconds": 4.08,
+            "rss_kib": 8300,
+            "lifetime_peak_rss_kib": 8300,
+            "threads": 6,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 8,
+          "requests": 16384,
+          "elapsed_seconds": 2.853621,
+          "requests_per_second": 5741.5,
+          "median_ms": 1.303,
+          "p95_ms": 1.883,
+          "p99_ms": 2.267,
+          "daemon_cpu_seconds": 3.38,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 2.78
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 6.35
+            },
+            "cpu_seconds": 7.46,
+            "rss_kib": 8828,
+            "lifetime_peak_rss_kib": 8828,
+            "threads": 7,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 32,
+          "requests": 16384,
+          "elapsed_seconds": 2.954456,
+          "requests_per_second": 5545.5,
+          "median_ms": 5.612,
+          "p95_ms": 6.95,
+          "p99_ms": 7.749,
+          "daemon_cpu_seconds": 3.67,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 2.92
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 9.27
+            },
+            "cpu_seconds": 11.13,
+            "rss_kib": 11380,
+            "lifetime_peak_rss_kib": 11380,
+            "threads": 24,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 128,
+          "requests": 16384,
+          "elapsed_seconds": 3.00917,
+          "requests_per_second": 5444.7,
+          "median_ms": 22.703,
+          "p95_ms": 26.264,
+          "p99_ms": 36.685,
+          "daemon_cpu_seconds": 3.7,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 2.93
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 12.2
+            },
+            "cpu_seconds": 14.83,
+            "rss_kib": 20376,
+            "lifetime_peak_rss_kib": 21496,
+            "threads": 88,
+            "fds": 12
+          }
+        }
+      ],
+      "status_after": {
+        "ready": true,
+        "frontend_workers": 1,
+        "workers": [
+          {
+            "id": 0,
+            "queued": 0,
+            "active": 0,
+            "accepted": 65600
+          }
+        ],
+        "worker_failed": false,
+        "handoff_rejected": 0,
+        "accept_errors": 0,
+        "accept_resource_errors": 0,
+        "control_accept_errors": 0,
+        "listeners_under_pressure": 0,
+        "generation": 1,
+        "connections": 0,
+        "active_requests": 0,
+        "upstream_connections": 0,
+        "buffer_reserved_bytes": 0,
+        "spool_reserved_bytes": 0,
+        "spool_uploads_active": 0,
+        "blocking_tasks_active": 0,
+        "handshakes_active": 0,
+        "accepted": 65600,
+        "rejected": 0,
+        "requests": 65600,
+        "completed": 65600,
+        "partial": 0,
+        "dropped_logs": 0,
+        "tls_expiry_unix": 1793733204,
+        "tls_expiring_within_30_days": true,
+        "pools_total": 2,
+        "pools": [
+          {
+            "site": 0,
+            "route": 1,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          },
+          {
+            "site": 0,
+            "route": 2,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "frontend_workers": 2,
+      "scenarios": [
+        {
+          "handler": "static",
+          "concurrency": 1,
+          "requests": 16384,
+          "elapsed_seconds": 11.426294,
+          "requests_per_second": 1433.9,
+          "median_ms": 0.659,
+          "p95_ms": 0.781,
+          "p99_ms": 0.845,
+          "daemon_cpu_seconds": 4.15,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.81,
+            "zubio-front-1": 1.81
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 1.81,
+              "zubio-front-1": 1.81
+            },
+            "cpu_seconds": 4.16,
+            "rss_kib": 8612,
+            "lifetime_peak_rss_kib": 8612,
+            "threads": 9,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 8,
+          "requests": 16384,
+          "elapsed_seconds": 2.181789,
+          "requests_per_second": 7509.4,
+          "median_ms": 1.005,
+          "p95_ms": 1.298,
+          "p99_ms": 1.501,
+          "daemon_cpu_seconds": 4.22,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.79,
+            "zubio-front-1": 1.73
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 3.6,
+              "zubio-front-1": 3.54
+            },
+            "cpu_seconds": 8.38,
+            "rss_kib": 9052,
+            "lifetime_peak_rss_kib": 9052,
+            "threads": 10,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 32,
+          "requests": 16384,
+          "elapsed_seconds": 1.696615,
+          "requests_per_second": 9656.9,
+          "median_ms": 3.025,
+          "p95_ms": 5.354,
+          "p99_ms": 6.197,
+          "daemon_cpu_seconds": 4.06,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.65,
+            "zubio-front-1": 1.66
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 5.25,
+              "zubio-front-1": 5.2
+            },
+            "cpu_seconds": 12.44,
+            "rss_kib": 11324,
+            "lifetime_peak_rss_kib": 11324,
+            "threads": 11,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 128,
+          "requests": 16384,
+          "elapsed_seconds": 1.684586,
+          "requests_per_second": 9725.8,
+          "median_ms": 12.854,
+          "p95_ms": 25.337,
+          "p99_ms": 28.449,
+          "daemon_cpu_seconds": 4.05,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.63,
+            "zubio-front-1": 1.63
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 6.88,
+              "zubio-front-1": 6.83
+            },
+            "cpu_seconds": 16.49,
+            "rss_kib": 27532,
+            "lifetime_peak_rss_kib": 27532,
+            "threads": 33,
+            "fds": 12
+          }
+        }
+      ],
+      "status_after": {
+        "ready": true,
+        "frontend_workers": 2,
+        "workers": [
+          {
+            "id": 0,
+            "queued": 0,
+            "active": 0,
+            "accepted": 32800
+          },
+          {
+            "id": 1,
+            "queued": 0,
+            "active": 0,
+            "accepted": 32800
+          }
+        ],
+        "worker_failed": false,
+        "handoff_rejected": 0,
+        "accept_errors": 0,
+        "accept_resource_errors": 0,
+        "control_accept_errors": 0,
+        "listeners_under_pressure": 0,
+        "generation": 1,
+        "connections": 0,
+        "active_requests": 0,
+        "upstream_connections": 0,
+        "buffer_reserved_bytes": 0,
+        "spool_reserved_bytes": 0,
+        "spool_uploads_active": 0,
+        "blocking_tasks_active": 0,
+        "handshakes_active": 0,
+        "accepted": 65600,
+        "rejected": 0,
+        "requests": 65600,
+        "completed": 65600,
+        "partial": 0,
+        "dropped_logs": 0,
+        "tls_expiry_unix": 1793733225,
+        "tls_expiring_within_30_days": true,
+        "pools_total": 2,
+        "pools": [
+          {
+            "site": 0,
+            "route": 1,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          },
+          {
+            "site": 0,
+            "route": 2,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "frontend_workers": 4,
+      "scenarios": [
+        {
+          "handler": "static",
+          "concurrency": 1,
+          "requests": 16384,
+          "elapsed_seconds": 12.269532,
+          "requests_per_second": 1335.3,
+          "median_ms": 0.692,
+          "p95_ms": 0.895,
+          "p99_ms": 1.054,
+          "daemon_cpu_seconds": 4.66,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 0.99,
+            "zubio-front-1": 0.98,
+            "zubio-front-2": 0.98,
+            "zubio-front-3": 0.99
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 0.99,
+              "zubio-front-1": 0.98,
+              "zubio-front-2": 0.98,
+              "zubio-front-3": 0.99
+            },
+            "cpu_seconds": 4.67,
+            "rss_kib": 8916,
+            "lifetime_peak_rss_kib": 8916,
+            "threads": 13,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 8,
+          "requests": 16384,
+          "elapsed_seconds": 2.047552,
+          "requests_per_second": 8001.8,
+          "median_ms": 0.943,
+          "p95_ms": 1.181,
+          "p99_ms": 1.309,
+          "daemon_cpu_seconds": 4.82,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.01,
+            "zubio-front-1": 1.01,
+            "zubio-front-2": 1.01,
+            "zubio-front-3": 1.0
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 2.0,
+              "zubio-front-1": 1.99,
+              "zubio-front-2": 1.99,
+              "zubio-front-3": 1.99
+            },
+            "cpu_seconds": 9.49,
+            "rss_kib": 9568,
+            "lifetime_peak_rss_kib": 9568,
+            "threads": 15,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 32,
+          "requests": 16384,
+          "elapsed_seconds": 1.299246,
+          "requests_per_second": 12610.4,
+          "median_ms": 2.29,
+          "p95_ms": 3.208,
+          "p99_ms": 3.655,
+          "daemon_cpu_seconds": 4.89,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.01,
+            "zubio-front-1": 1.0,
+            "zubio-front-2": 1.0,
+            "zubio-front-3": 1.01
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 3.01,
+              "zubio-front-1": 2.99,
+              "zubio-front-2": 2.99,
+              "zubio-front-3": 3.0
+            },
+            "cpu_seconds": 14.38,
+            "rss_kib": 11300,
+            "lifetime_peak_rss_kib": 11300,
+            "threads": 19,
+            "fds": 12
+          }
+        },
+        {
+          "handler": "static",
+          "concurrency": 128,
+          "requests": 16384,
+          "elapsed_seconds": 1.260989,
+          "requests_per_second": 12993.0,
+          "median_ms": 8.438,
+          "p95_ms": 12.974,
+          "p99_ms": 16.55,
+          "daemon_cpu_seconds": 5.02,
+          "frontend_cpu_seconds": {
+            "zubio-front-0": 1.03,
+            "zubio-front-1": 1.03,
+            "zubio-front-2": 1.03,
+            "zubio-front-3": 1.02
+          },
+          "resources_after": {
+            "frontend_cpu_seconds": {
+              "zubio-front-0": 4.04,
+              "zubio-front-1": 4.02,
+              "zubio-front-2": 4.02,
+              "zubio-front-3": 4.02
+            },
+            "cpu_seconds": 19.4,
+            "rss_kib": 18164,
+            "lifetime_peak_rss_kib": 18164,
+            "threads": 19,
+            "fds": 12
+          }
+        }
+      ],
+      "status_after": {
+        "ready": true,
+        "frontend_workers": 4,
+        "workers": [
+          {
+            "id": 0,
+            "queued": 0,
+            "active": 0,
+            "accepted": 16400
+          },
+          {
+            "id": 1,
+            "queued": 0,
+            "active": 0,
+            "accepted": 16400
+          },
+          {
+            "id": 2,
+            "queued": 0,
+            "active": 0,
+            "accepted": 16400
+          },
+          {
+            "id": 3,
+            "queued": 0,
+            "active": 0,
+            "accepted": 16400
+          }
+        ],
+        "worker_failed": false,
+        "handoff_rejected": 0,
+        "accept_errors": 0,
+        "accept_resource_errors": 0,
+        "control_accept_errors": 0,
+        "listeners_under_pressure": 0,
+        "generation": 1,
+        "connections": 0,
+        "active_requests": 0,
+        "upstream_connections": 0,
+        "buffer_reserved_bytes": 0,
+        "spool_reserved_bytes": 0,
+        "spool_uploads_active": 0,
+        "blocking_tasks_active": 0,
+        "handshakes_active": 0,
+        "accepted": 65600,
+        "rejected": 0,
+        "requests": 65600,
+        "completed": 65600,
+        "partial": 0,
+        "dropped_logs": 0,
+        "tls_expiry_unix": 1793733243,
+        "tls_expiring_within_30_days": true,
+        "pools_total": 2,
+        "pools": [
+          {
+            "site": 0,
+            "route": 1,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          },
+          {
+            "site": 0,
+            "route": 2,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

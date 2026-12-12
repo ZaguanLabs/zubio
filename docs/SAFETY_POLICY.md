@@ -6,6 +6,16 @@ project crates. No local helper, native implementation or fork may bypass this
 ownership boundary. Maintained upstream dependencies may encapsulate unsafe or
 native code behind safe APIs, subject to the dependency review.
 
+The owner-approved [isolated PHP companion experiment](EXPERIMENTAL_PHPD.md)
+adds an explicitly separate owned C SAPI executable under
+`crates/zubio-phpd/worker/`. It is a new native security boundary requiring its
+own review and sanitizer/application qualification; the Rust checks below do
+not cover it. No Rust unsafe exception is introduced, and no main-daemon or
+Rust-library target may compile/link/load this C code or PHP. This experiment
+is outside the production release qualification and cannot be used to bypass
+the daemon's ownership policy. Its supervisor is an optional workspace member;
+ordinary builds never compile or download PHP.
+
 `Cargo.toml` sets the workspace `unsafe_code` lint to `forbid`; each workspace
 package must inherit it. Every owned crate root also declares
 `#![forbid(unsafe_code)]`. Modules inherit the crate's prohibition.

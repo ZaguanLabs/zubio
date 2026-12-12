@@ -16,6 +16,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+pub(super) mod application;
+
 pub(super) struct Plan {
     pub path: String,
     pub script: PathBuf,
@@ -23,6 +25,9 @@ pub(super) struct Plan {
     pub endpoint: Endpoint,
     pub authorization: bool,
     pub request_buffering: bool,
+    pub response_buffering: Option<config::FastcgiResponseBuffering>,
+    pub authority_policy: config::ProxyAuthority,
+    pub server_name_policy: config::FastcgiServerName,
     pub rules: BTreeSet<usize>,
     pub access: Access,
     pub access_rules: BTreeSet<usize>,
@@ -234,7 +239,7 @@ fn present(source: &Report, ids: &[usize]) -> bool {
     ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
         let n = name(source, r);
         n == "proxypassmatch"
-            || n == "proxy"
+            || n == "proxy" && !super::balancers::supports(source, r)
             || n.starts_with("proxyfcgi")
             || n.starts_with("fastcgi_")
     })
@@ -253,7 +258,11 @@ pub(super) fn plan(
         return Ok(vec![]);
     }
     let deployment=deployment.ok_or_else(||fail(scope,"E_PHP_CONTRACT","PHP declarations require an explicit approved entry list and zubio_fastcgi_v1 parameter policy"))?;
-    if deployment.parameter_policy != "zubio_fastcgi_v1"
+    let request_identity = deployment.parameter_policy == "zubio_fastcgi_request_host_v1";
+    if (deployment.parameter_policy != "zubio_fastcgi_v1" && !request_identity)
+        || deployment.rewrite_policy.is_some()
+        || deployment.environment_policy.is_some()
+        || request_identity && source.source_kind != SourceKind::Apache
         || deployment.entries.is_empty()
         || deployment.entries.len() > 32
         || ids.len() > 4096
@@ -261,7 +270,7 @@ pub(super) fn plan(
         return Err(fail(
             scope,
             "E_PHP_CONTRACT",
-            "require zubio_fastcgi_v1, 1..32 approved PHP entries and at most 4096 associated source occurrences",
+            "require zubio_fastcgi_v1 or Apache zubio_fastcgi_request_host_v1, 1..32 approved PHP entries and at most 4096 associated source occurrences",
         ));
     }
     let files=files.ok_or_else(||fail(scope,"E_PHP_BASE","PHP entries require a qualified static root contract; no source default content handler is invented"))?;
@@ -627,6 +636,40 @@ pub(super) fn plan(
             "deployment PHP mappings must exactly cover resolved source entry points; no script is invented or ignored",
         ));
     }
+    if request_identity {
+        // ProxyPassMatch selects the proxy namespace; filesystem Directory
+        // canonical-name policy is not a CGI identity override on that path.
+        let levels = [None, Some(scope)];
+        if ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
+            name(source, r) == "usecanonicalname"
+                && !levels.contains(&r.parent)
+                && parent_name(source, r).as_deref() != Some("directory")
+        }) {
+            return Err(fail(
+                scope,
+                "E_PHP_IDENTITY",
+                "CGI canonical-name overrides in other contexts are not qualified",
+            ));
+        }
+        let canonical = scalar(source, scope, ids, "usecanonicalname", &levels)?;
+        let server_name_policy = match value(source, canonical) {
+            None => config::FastcgiServerName::ValidatedName,
+            Some(v) if v.eq_ignore_ascii_case("off") => config::FastcgiServerName::ValidatedName,
+            Some(v) if v.eq_ignore_ascii_case("on") => config::FastcgiServerName::Configured,
+            _ => {
+                return Err(fail(
+                    scope,
+                    "E_PHP_IDENTITY",
+                    "CGI identity requires literal On/Off canonical-name policy; DNS or unknown identity is unsupported",
+                ));
+            }
+        };
+        for entry in &mut result {
+            entry.authority_policy = config::ProxyAuthority::ValidatedRequest;
+            entry.server_name_policy = server_name_policy;
+            entry.rules.extend(canonical.map(|r| r.id));
+        }
+    }
     Ok(result)
 }
 
@@ -650,6 +693,9 @@ fn finish(
         endpoint,
         authorization: entry.authorization,
         request_buffering: source.source_kind == SourceKind::Nginx,
+        response_buffering: entry.response_buffering,
+        authority_policy: config::ProxyAuthority::Configured,
+        server_name_policy: config::FastcgiServerName::Configured,
         rules,
         access,
         access_rules,
@@ -659,20 +705,35 @@ fn finish(
 }
 
 pub(super) fn emit_handler(plan: &Plan, upstream: &str) -> io::Result<String> {
-    let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
-    Ok(format!(
-        "[sites.routes.handler]\nkind = \"fastcgi\"\nupstream = {}\nscript = {}\nscript_name = {}\ndocument_root = {}\npath_info = false\nauthorization = {}\nrequest_buffering = {}\n",
-        q(upstream)?,
-        q(plan
-            .script
-            .to_str()
-            .ok_or_else(|| io::Error::other("script must be UTF-8"))?)?,
-        q(&plan.path)?,
-        q(plan
-            .document_root
-            .to_str()
-            .ok_or_else(|| io::Error::other("root must be UTF-8"))?)?,
+    let mut text = format!(
+        "        fastcgi {} {{\n            script {}\n            script_name {}\n            document_root {}\n            path_info false\n            authorization {}\n            request_buffering {}\n",
+        config::quote(upstream),
+        config::quote(
+            plan.script
+                .to_str()
+                .ok_or_else(|| io::Error::other("script must be UTF-8"))?
+        ),
+        config::quote(&plan.path),
+        config::quote(
+            plan.document_root
+                .to_str()
+                .ok_or_else(|| io::Error::other("root must be UTF-8"))?
+        ),
         plan.authorization,
         plan.request_buffering
-    ))
+    );
+    if let Some(options) = plan.response_buffering {
+        text.push_str(&format!(
+            "            response_buffering {{\n                memory_bytes {}\n                max_bytes {}\n                timeout_seconds {}\n            }}\n",
+            options.memory_bytes, options.max_bytes, options.timeout_seconds
+        ));
+    }
+    if plan.authority_policy == config::ProxyAuthority::ValidatedRequest {
+        text.push_str("            authority_policy validated_request\n");
+    }
+    if plan.server_name_policy == config::FastcgiServerName::ValidatedName {
+        text.push_str("            server_name_policy validated_name\n");
+    }
+    text.push_str("        }\n");
+    Ok(text)
 }

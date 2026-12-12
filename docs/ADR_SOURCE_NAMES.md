@@ -1,7 +1,7 @@
 # Source hostname ownership and canonical hints
 
-Status: bounded ownership analysis implemented; native wildcard routing remains
-unqualified. This advances M5 without clearing site or deployment gates.
+Status: bounded ownership analysis and explicit ordered DNS-suffix routing are
+implemented. Other site and deployment gates remain mandatory.
 
 Separate source identity analysis from the names emitted into native routing.
 A known conflict blocks its participating scopes. Unresolved bindings/global
@@ -25,9 +25,9 @@ The star can span labels, requires a nonempty prefix, and does not match the
 suffix apex. Match case-insensitively at label boundaries. Check literal/literal,
 literal/suffix and suffix/suffix overlap in either input order, within each
 resolved source address/port cohort. Two overlapping unselected scopes do not
-poison a third provably disjoint scope. Within a cohort, name/alias/first-host
-precedence remains unqualified, so an overlapping selected scope cannot be
-exported.
+poison a third provably disjoint scope. Within a cohort, overlapping selected
+scopes require the explicit ordered-name contract below; ordinary selections
+retain the conservative conflict fence.
 
 ## Literal address cohorts
 
@@ -54,7 +54,9 @@ cohort. Global/ownerless identity remains global. Aggregate uncertain ownership
 once per affected scope, with a representative originating rule, rather than
 creating a rule-by-site cross product. Keep the separate wildcard-comparison
 budget. Selected sites still need qualified local names, a unique actual source
-listener and one shared source address/port/TLS cohort per export. Nothing
+listener and one shared source address/port/TLS cohort per target listener.
+Legacy deployment contracts still have one target; explicit named listener
+contracts can retain multiple separate cohorts in the same export. Nothing
 consolidates different source addresses into one emitted native namespace.
 
 The deployment contract chooses a staging listener independently. These are
@@ -63,14 +65,60 @@ DNS/endpoint association or permission to flatten distinct production addresses.
 Inventory, verification against the selected source endpoint and release gates
 remain mandatory.
 
-Selected wildcard-bearing sites still fail native **and** explicit fallback
-name emission. This is no wildcard router, fallback bypass or claim of full
-Apache wildcard semantics. Other wildcard/regex syntax, unresolved bindings,
+Without an ordered native-name contract, selected wildcard-bearing sites still
+fail native and explicit fallback name emission. Other wildcard/regex syntax, unresolved bindings,
 conditional identity declarations and unsupported name contexts remain blockers
 for the affected cohort, or globally when they cannot be bounded. nginx retains
 literal names only. Each site has at most 100 supplied
 names before deduplication; wildcard comparisons have a shared 100,000-operation
 limit. Exceeding it produces global `E_HOST_BUDGET`, with no candidate.
+
+## Explicit ordered native names
+
+Selected Apache native sites can specify
+`name_policy = "zubio_ordered_names_v1"`. It maps the restricted `*.DNS-suffix`
+form to native site names; suffixes need at least two labels. Every participant
+in an overlapping namespace must be selected with this policy. Omitting either
+a participant or its policy remains blocking, even if the partial selection
+would look harmless in one source order. Exact duplicate names or wildcard
+patterns across sites remain unrepresentable and block. Unknown names, global
+identity, address/listener fences, comparison budgets and all other policies
+are unaffected. nginx and Apache fallback cannot opt into this native contract.
+
+All selections opting into ordered names must also survive complete handler
+planning together. If any fails, every opted-in plan is withheld with
+`E_NAME_COHORT`. This prevents a partial export from transferring an earlier
+wildcard owner's namespace to a later literal owner. Unrelated selections retain
+their independent gates; a partial candidate is never full-site equivalence.
+
+The emitter keeps source occurrence order, independently of deployment selection
+order. Native literal and suffix lookup chooses the earliest matching configured
+site on the accepting listener. The star requires a nonempty prefix, can span
+DNS labels, and cannot match its suffix apex or an unrelated label boundary.
+It does not give literal names or more-specific suffixes priority over an earlier
+site. Native names opt in through literal `*.suffix` configuration entries;
+valid existing literal-only configurations retain their behavior. At most 128
+wildcard names are accepted across the configuration. Runtime lookup uses bounded
+DNS-label suffix lookups rather than scanning every configured pattern.
+
+TLS uses the same ordered ownership lookup, restricted to that listener's cohort.
+Unknown SNI fails without a default certificate. The leaf certificate must carry
+the exact wildcard DNS SAN, and native name validation also checks a concrete
+representative against rustls. A representative-only certificate cannot qualify.
+Keys are shared by Arc between listener resolvers; ownership and certificate
+changes publish transactionally. Host/H2 authority must resolve to the same site
+as SNI. Standard TLS wildcard certificates cover one label; a multiple-label
+router match does not establish certificate validity for that SNI. Certificate
+issuance and actual client trust remain separate qualification requirements.
+
+Regression coverage includes source-order preservation, complete overlap
+selection, missing/unknown policy, duplicate/unknown patterns, native budgets,
+label/apex/case boundaries, HTTP reload ordering, verified TLS, H2 authority,
+listener SNI isolation and rejection of a representative-only certificate.
+
+Source semantics are documented in Apache's
+[ServerAlias rules](https://httpd.apache.org/docs/2.4/mod/core.html#serveralias)
+and [virtual host matching](https://httpd.apache.org/docs/2.4/vhosts/details.html).
 
 A top-level Apache section with a legacy trailing annotation can supply a
 literal identity for separation analysis. Its independent review disposition

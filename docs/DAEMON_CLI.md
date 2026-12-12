@@ -7,8 +7,8 @@ routing, file handling, startup validation and reload behavior are unchanged.
 Supported invocations retain their exit-code contract:
 
 ```console
-zubio run --config /absolute/path/zubio.toml
-zubio run --config=/absolute/path/zubio.toml
+zubio run --config /absolute/path/zubio.conf
+zubio run --config=/absolute/path/zubio.conf
 zubio --help
 zubio -h
 zubio help run

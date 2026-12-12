@@ -3,11 +3,13 @@
 use std::{
     collections::BTreeMap,
     io,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use bytes::Bytes;
 use headers::{ETag, HeaderMapExt, IfMatch, IfNoneMatch, IfRange, LastModified};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use tokio::sync::Semaphore;
@@ -18,25 +20,51 @@ use crate::{
     streaming::Payload,
 };
 
+const INLINE_READ_LIMIT: u64 = 65_536;
+
 pub(crate) struct StaticFiles {
     root: Arc<ReadRoot>,
-    index: Vec<String>,
-    mime_types: BTreeMap<String, String>,
+    index: Arc<[String]>,
+    mime_headers: BTreeMap<String, HeaderValue>,
+    default_type: HeaderValue,
     cache_control: HeaderValue,
     utf8_text: bool,
     representation: crate::config::StaticRepresentation,
+    mount: Option<String>,
 }
 
 pub(crate) struct StaticRequest<'a> {
+    pub access: ResourceAccess<'a>,
     pub method: &'a Method,
     pub uri: &'a Uri,
     pub target: &'a Target,
     pub headers: &'a HeaderMap,
     pub public_origin: &'a str,
     pub well_known: &'a [String],
+    pub site: &'a crate::config::Site,
+    pub host: &'a str,
+    pub route: usize,
+    pub redirect_limit: usize,
+    pub buffers: Arc<Semaphore>,
+}
+
+#[derive(Clone, Copy)]
+/// Frontend-local identity and privacy state; storage jobs receive owned I/O inputs only.
+pub(crate) struct ResourceAccess<'a> {
+    pub client_ip: IpAddr,
+    pub peer: SocketAddr,
+    pub local: SocketAddr,
+    pub private_response: &'a std::cell::Cell<bool>,
+}
+
+impl StaticRequest<'_> {
+    pub(crate) fn permits_resolved(&self, path: &str) -> bool {
+        owns_resource(path, (self.site, self.host), self.route, self.access)
+    }
 }
 
 pub(crate) struct Representation {
+    pub local_error: bool,
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub payload: Payload,
@@ -44,6 +72,10 @@ pub(crate) struct Representation {
 }
 
 impl StaticFiles {
+    pub(crate) fn read_root(&self) -> Arc<ReadRoot> {
+        self.root.clone()
+    }
+
     pub(crate) fn new(
         root: &Path,
         index: &[String],
@@ -51,14 +83,26 @@ impl StaticFiles {
         cache: &str,
         utf8_text: bool,
         representation: &crate::config::StaticRepresentation,
+        mount: Option<&str>,
     ) -> io::Result<Self> {
+        let mut mime_headers = BTreeMap::new();
+        for (ext, mime) in mime_types {
+            mime_headers.insert(
+                ext.clone(),
+                HeaderValue::from_str(mime).map_err(io::Error::other)?,
+            );
+        }
+        let default_type =
+            HeaderValue::from_str(&representation.default_type).map_err(io::Error::other)?;
         Ok(Self {
             root: Arc::new(ReadRoot::new(root)?),
-            index: index.to_vec(),
-            mime_types: mime_types.clone(),
+            index: Arc::from(index),
+            mime_headers,
+            default_type,
             cache_control: HeaderValue::from_str(cache).map_err(io::Error::other)?,
             utf8_text,
             representation: representation.clone(),
+            mount: mount.map(str::to_owned),
         })
     }
 
@@ -67,84 +111,389 @@ impl StaticFiles {
         request: StaticRequest<'_>,
         blocking: Arc<Semaphore>,
     ) -> Result<Representation, StatusCode> {
+        self.select(request, blocking, None)
+            .await?
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    /// None dispatches only a missing path or the exact approved controller.
+    pub(crate) async fn prepare_controller(
+        &self,
+        request: StaticRequest<'_>,
+        blocking: Arc<Semaphore>,
+        script_name: &str,
+    ) -> Result<Option<Representation>, StatusCode> {
+        self.select(request, blocking, Some(script_name)).await
+    }
+
+    /// Select only administrator-approved script names. Ordinary content and
+    /// missing resources continue through the existing static/controller path.
+    pub(crate) async fn prepare_approved_script(
+        &self,
+        request: StaticRequest<'_>,
+        blocking: Arc<Semaphore>,
+        approved: Arc<std::collections::BTreeSet<String>>,
+        path_info: bool,
+    ) -> Result<Option<String>, StatusCode> {
+        let path = self.relative_path(request.target)?;
+        // Preserve PATH_INFO spelling, including repeated slashes. Do not use
+        // filesystem separator collapsing to discover an executable prefix.
+        let public = if path_info {
+            request.target.file_path().to_owned()
+        } else {
+            format!("/{}", path.to_string_lossy())
+        };
+        let root = self.root.clone();
+        let indexes = self.index.clone();
+        let directory_url = request.target.route_path.ends_with('/');
+        let lease = blocking
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let selected = tokio::task::spawn_blocking(move || -> io::Result<Option<PathBuf>> {
+            let _lease = lease;
+            if let Some(name) = routing::approved_script_name(&public, &approved, path_info) {
+                let script = PathBuf::from(name.trim_start_matches('/'));
+                let file = root.open(&script)?;
+                if !file.metadata()?.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "approved script must be regular",
+                    ));
+                }
+                return Ok(Some(script));
+            }
+            if !directory_url {
+                return Ok(None);
+            }
+            let file = match root.open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if !file.metadata()?.is_dir() {
+                return Ok(None);
+            }
+            for index in indexes.iter() {
+                let selected = path.join(index);
+                let file = match root.open(&selected) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                let public = format!("/{}", selected.to_string_lossy());
+                if approved.contains(&public) {
+                    if !file.metadata()?.is_file() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "approved index must be regular",
+                        ));
+                    }
+                    return Ok(Some(selected));
+                }
+                // Preserve the first existing configured index, including a
+                // denied script or directory; never skip to a later PHP index.
+                return Ok(None);
+            }
+            Ok(None)
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(file_error)?;
+        if let Some(path) = selected {
+            let public = self.public_path(&path);
+            if routing::protected(&public, request.well_known) || !request.permits_resolved(&public)
+            {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            return Ok(Some(public));
+        }
+        Ok(None)
+    }
+
+    async fn select(
+        &self,
+        request: StaticRequest<'_>,
+        blocking: Arc<Semaphore>,
+        controller: Option<&str>,
+    ) -> Result<Option<Representation>, StatusCode> {
         let StaticRequest {
+            access,
             method,
             uri,
             target,
             headers,
             public_origin,
             well_known,
+            site,
+            host,
+            route,
+            redirect_limit,
+            buffers,
         } = request;
-        if !matches!(*method, Method::GET | Method::HEAD) {
+        if controller.is_none() && !matches!(*method, Method::GET | Method::HEAD) {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
+        let markdown = if self.representation.markdown_variants {
+            let accept = crate::negotiation::Accept::parse(headers)?;
+            if accept.requests_markdown() {
+                self.markdown(
+                    target,
+                    (site, host),
+                    route,
+                    well_known,
+                    (&accept, blocking.clone()),
+                    access,
+                )
+                .await?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let root = self.root.clone();
-        let path = PathBuf::from(target.file_path.trim_start_matches('/'));
+        let path = self.relative_path(target)?;
         let indexes = self.index.clone();
-        let lease = blocking
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let opened = tokio::task::spawn_blocking(move || {
-            let _lease = lease;
-            let file = root.open(&path)?;
-            let metadata = file.metadata()?;
-            if metadata.is_dir() {
-                for index in indexes {
-                    let indexed = path.join(index);
-                    match root.open(&indexed) {
-                        Ok(file) => {
-                            let metadata = file.metadata()?;
-                            return Ok((file, metadata, indexed, true));
+        let directory_url = target.route_path.ends_with('/');
+        let has_md_html = self.representation.markdown_html.is_some();
+        let try_inline = *method == Method::GET
+            && !headers.contains_key(header::RANGE)
+            && !headers.contains_key(header::IF_NONE_MATCH)
+            && !headers.contains_key(header::IF_MODIFIED_SINCE)
+            && !headers.contains_key(header::IF_MATCH)
+            && !headers.contains_key(header::IF_UNMODIFIED_SINCE);
+        let (opened, inline_body) = if let Some(opened) = markdown {
+            (opened, None)
+        } else {
+            let inline_buffers = try_inline.then(|| buffers.clone());
+            let lease = blocking
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            let opened = tokio::task::spawn_blocking(move || {
+                let _lease = lease;
+                let file = root.open(&path)?;
+                let metadata = file.metadata()?;
+                let (file, metadata, selected, directory) = if metadata.is_dir() {
+                    let mut found = None;
+                    for index in indexes.iter() {
+                        let indexed = path.join(index);
+                        match root.open(&indexed) {
+                            Ok(file) => {
+                                let metadata = file.metadata()?;
+                                found = Some((file, metadata, indexed, true));
+                                break;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e),
                         }
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e),
+                    }
+                    found.unwrap_or((file, metadata, path, true))
+                } else {
+                    (file, metadata, path, false)
+                };
+                let mut inline_body = None;
+                if let Some(buffers) = inline_buffers
+                    && (!directory || directory_url)
+                    && metadata.is_file()
+                    && (!has_md_html
+                        || !selected
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("md")))
+                {
+                    let len = metadata.len();
+                    if len > 0
+                        && len <= INLINE_READ_LIMIT
+                        && let Ok(count) = u32::try_from(len)
+                        && let Ok(reservation) = buffers.try_acquire_many_owned(count)
+                    {
+                        use std::os::unix::fs::FileExt;
+                        let target_len = count as usize;
+                        let mut bytes = vec![0u8; target_len];
+                        let mut filled = 0usize;
+                        let mut ok = true;
+                        while filled < target_len {
+                            match file.read_at(&mut bytes[filled..], filled as u64) {
+                                Ok(0) => {
+                                    ok = false;
+                                    break;
+                                }
+                                Ok(n) => filled += n,
+                                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                                Err(_) => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if ok {
+                            inline_body =
+                                Some(crate::streaming::reserved_bytes(bytes, reservation));
+                        }
                     }
                 }
-                return Ok((file, metadata, path, true));
+                Ok(((file, metadata, selected, directory, false), inline_body))
+            })
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            match opened {
+                Ok(opened) => opened,
+                Err(error) if controller.is_some() && error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(file_error(error)),
             }
-            Ok((file, metadata, path, false))
-        })
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(file_error)?;
-        let (file, metadata, selected, directory) = opened;
-        if directory && !target.route_path.ends_with('/') {
-            let query = uri.query().map_or_else(String::new, |q| format!("?{q}"));
-            let location = format!(
-                "{}{}/{query}",
-                public_origin.trim_end_matches('/'),
-                target.route_path
-            );
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                header::LOCATION,
-                HeaderValue::from_str(&location).map_err(|_| StatusCode::BAD_REQUEST)?,
-            );
-            headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
-            return Ok(Representation {
-                status: StatusCode::from_u16(self.representation.directory_redirect_status)
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-                headers,
-                payload: Payload::Empty,
-                close: false,
-            });
+        };
+        let (file, metadata, selected, directory, negotiated) = opened;
+        if directory && !directory_url {
+            return self.directory_redirect(public_origin, host, target, uri, redirect_limit);
         }
-        if !metadata.is_file()
-            || routing::script_source(&selected.to_string_lossy())
-            || routing::protected(&format!("/{}", selected.to_string_lossy()), well_known)
+        if !metadata.is_file() || is_protected_path(&selected, well_known) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        // An implicit index is another URL-addressable resource. Keep controller
+        // selection below separate from ownership of its public URL.
+        if directory && !owns_resource(&self.public_path(&selected), (site, host), route, access) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        if self.representation.deny_cgi_sources
+            && selected.file_name().is_some_and(|name| {
+                name.as_encoded_bytes()
+                    .split(|b| *b == b'.')
+                    .skip(1)
+                    .any(|extension| extension.eq_ignore_ascii_case(b"cgi"))
+            })
         {
             return Err(StatusCode::FORBIDDEN);
         }
-        use std::os::unix::fs::MetadataExt;
-        let etag: ETag = format!(
-            "W/\"{:x}-{:x}-{:x}-{:x}\"",
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.ino()
+        if routing::script_source(&selected.to_string_lossy()) {
+            return if controller.is_some_and(|name| path_matches_controller(&selected, name)) {
+                Ok(None)
+            } else {
+                Err(StatusCode::FORBIDDEN)
+            };
+        }
+        if !matches!(*method, Method::GET | Method::HEAD) {
+            return Err(StatusCode::METHOD_NOT_ALLOWED);
+        }
+        let raw_markdown = has_md_html
+            && selected
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+        if raw_markdown && let Some(options) = &self.representation.markdown_html {
+            let raw = negotiated
+                || uri
+                    .query()
+                    .is_some_and(|query| query.eq_ignore_ascii_case("raw"))
+                || crate::negotiation::Accept::parse(headers)?
+                    .prefers_markdown(crate::markdown_html::CONTENT_TYPE);
+            if !raw {
+                let condition = crate::markdown_html::conditions(headers)?;
+                if condition != StatusCode::OK {
+                    let mut output = HeaderMap::with_capacity(3);
+                    output.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    output.insert(header::VARY, HeaderValue::from_static("Accept"));
+                    if condition != StatusCode::NOT_MODIFIED {
+                        output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+                    }
+                    return Ok(Some(Representation {
+                        local_error: false,
+                        status: condition,
+                        headers: output,
+                        payload: Payload::Empty,
+                        close: false,
+                    }));
+                }
+                return crate::markdown_html::prepare(
+                    file,
+                    self.root.clone(),
+                    options.clone(),
+                    method,
+                    blocking,
+                    buffers,
+                )
+                .await
+                .map(Some);
+            }
+        }
+        self.build_representation(
+            file,
+            metadata,
+            &selected,
+            method,
+            headers,
+            negotiated,
+            raw_markdown,
+            inline_body,
         )
-        .parse()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
+    #[inline(never)]
+    fn directory_redirect(
+        &self,
+        public_origin: &str,
+        host: &str,
+        target: &Target,
+        uri: &Uri,
+        redirect_limit: usize,
+    ) -> Result<Option<Representation>, StatusCode> {
+        let location = crate::redirect::directory_location(
+            public_origin,
+            self.representation.directory_redirect_authority,
+            host,
+            target,
+            uri,
+            redirect_limit,
+        )?;
+        let mut headers = HeaderMap::with_capacity(3);
+        if self.representation.markdown_variants || self.representation.markdown_html.is_some() {
+            headers.insert(header::VARY, HeaderValue::from_static("Accept"));
+        }
+        headers.insert(header::LOCATION, location);
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        Ok(Some(Representation {
+            local_error: false,
+            status: StatusCode::from_u16(self.representation.directory_redirect_status)
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+            headers,
+            payload: Payload::Empty,
+            close: false,
+        }))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn build_representation(
+        &self,
+        file: std::fs::File,
+        metadata: std::fs::Metadata,
+        selected: &Path,
+        method: &Method,
+        headers: &HeaderMap,
+        negotiated: bool,
+        raw_markdown: bool,
+        inline_body: Option<Bytes>,
+    ) -> Result<Option<Representation>, StatusCode> {
+        use std::os::unix::fs::MetadataExt;
+        let etag: Option<ETag> = if self.representation.etag {
+            let value: ETag = format!(
+                "W/\"{}{:x}-{:x}-{:x}-{:x}\"",
+                if negotiated || raw_markdown {
+                    "md-"
+                } else {
+                    ""
+                },
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+                metadata.ino()
+            )
+            .parse()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            Some(value)
+        } else {
+            None
+        };
         let now = SystemTime::now();
         let modified = metadata
             .modified()
@@ -157,8 +506,10 @@ impl StaticFiles {
             .checked_add(Duration::from_secs(seconds))
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
         let last_modified = LastModified::from(modified);
-        let mut output = HeaderMap::new();
-        let etag = self.representation.etag.then_some(etag);
+        let mut output = HeaderMap::with_capacity(8);
+        if self.representation.markdown_variants || raw_markdown {
+            output.insert(header::VARY, HeaderValue::from_static("Accept"));
+        }
         if let Some(etag) = &etag {
             output.typed_insert(etag.clone());
         }
@@ -171,25 +522,27 @@ impl StaticFiles {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
-        let content_type = self.mime(&selected);
-        output.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_str(&content_type).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-        );
+        let content_type = if negotiated || raw_markdown {
+            HeaderValue::from_static("text/markdown; charset=utf-8")
+        } else {
+            self.mime_header(selected)?
+        };
+        output.insert(header::CONTENT_TYPE, content_type);
         let condition = conditions(headers, etag.as_ref(), modified, now)?;
         if condition != StatusCode::OK {
             if condition != StatusCode::NOT_MODIFIED {
                 output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
             }
-            return Ok(Representation {
+            return Ok(Some(Representation {
+                local_error: false,
                 status: condition,
                 headers: output,
                 payload: Payload::Empty,
                 close: false,
-            });
+            }));
         }
         let length = metadata.len();
-        let requested = if method == Method::GET && range_allowed(headers, etag.as_ref()) {
+        let requested = if *method == Method::GET && range_allowed(headers, etag.as_ref()) {
             let mut values = headers.get_all(header::RANGE).iter();
             match (values.next(), values.next()) {
                 (Some(value), None) => value
@@ -210,12 +563,13 @@ impl StaticFiles {
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
                 );
                 output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
-                return Ok(Representation {
+                return Ok(Some(Representation {
+                    local_error: false,
                     status: StatusCode::RANGE_NOT_SATISFIABLE,
                     headers: output,
                     payload: Payload::Empty,
                     close: false,
-                });
+                }));
             }
             ByteRange::Slice { start, end } => {
                 output.insert(
@@ -233,58 +587,325 @@ impl StaticFiles {
             }
         };
         output.insert(header::CONTENT_LENGTH, HeaderValue::from(count));
-        Ok(Representation {
+        let payload = if *method == Method::HEAD || count == 0 {
+            Payload::Empty
+        } else if let Some(bytes) = inline_body
+            && offset == 0
+            && count == bytes.len() as u64
+        {
+            Payload::Bytes(bytes)
+        } else {
+            Payload::File {
+                file,
+                offset,
+                length: count,
+            }
+        };
+        Ok(Some(Representation {
+            local_error: false,
             status,
             headers: output,
             close: false,
-            payload: if method == Method::HEAD {
-                Payload::Empty
-            } else {
-                Payload::File {
-                    file,
-                    offset,
-                    length: count,
-                }
-            },
-        })
+            payload,
+        }))
     }
 
-    fn mime(&self, path: &Path) -> String {
+    async fn markdown(
+        &self,
+        target: &Target,
+        owner: (&crate::config::Site, &str),
+        route: usize,
+        well_known: &[String],
+        selection: (&crate::negotiation::Accept, Arc<Semaphore>),
+        access: ResourceAccess<'_>,
+    ) -> Result<Option<Opened>, StatusCode> {
+        let (accept, blocking) = selection;
+        let path = self.relative_path(target)?;
+        let slash = target.route_path.ends_with('/');
+        let file_variant = (!slash)
+            .then(|| markdown_path(&path))
+            .flatten()
+            .filter(|p| self.permitted_variant(p, owner, route, well_known, access))
+            .map(|p| (p, accept.prefers_markdown(&self.mime(&path))));
+        if !slash && file_variant.is_none() {
+            return Ok(None);
+        }
+        let indexes: Vec<_> = if slash {
+            self.index
+                .iter()
+                .map(|name| {
+                    let original = path.join(name);
+                    let allowed =
+                        self.permitted_variant(&original, owner, route, well_known, access);
+                    let variant = markdown_path(Path::new(name))
+                        .filter(|p| {
+                            allowed
+                                && self.permitted_variant(
+                                    &path.join(p),
+                                    owner,
+                                    route,
+                                    well_known,
+                                    access,
+                                )
+                        })
+                        .map(|p| (p, accept.prefers_markdown(&self.mime(Path::new(name)))));
+                    (name.clone(), variant)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let root = self.root.clone();
+        let lease = blocking
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            let original = optional_open(&root, &path)?;
+            if let Some((_, metadata)) = &original {
+                if metadata.is_dir() {
+                    if !slash {
+                        return Ok(None);
+                    }
+                    for (name, variant) in indexes {
+                        let indexed = path.join(name);
+                        let original = optional_open(&root, &indexed)?;
+                        if original.as_ref().is_some_and(|(_, m)| !m.is_file()) {
+                            return Ok(original
+                                .map(|(file, metadata)| (file, metadata, indexed, true, false)));
+                        }
+                        if let Some((variant, _)) =
+                            variant.filter(|(_, preferred)| *preferred || original.is_none())
+                        {
+                            let selected = path.join(variant);
+                            if let Some((file, metadata)) = optional_open(&root, &selected)? {
+                                if !metadata.is_file() {
+                                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                                }
+                                return Ok(Some((file, metadata, selected, true, true)));
+                            }
+                        }
+                        // Preserve configured index precedence, including a denied index.
+                        if let Some((file, metadata)) = original {
+                            return Ok(Some((file, metadata, indexed, true, false)));
+                        }
+                    }
+                    return Ok(None);
+                }
+                if !metadata.is_file() {
+                    return Ok(
+                        original.map(|(file, metadata)| (file, metadata, path, false, false))
+                    );
+                }
+            }
+            if let Some((selected, _)) =
+                file_variant.filter(|(_, preferred)| *preferred || original.is_none())
+                && let Some((file, metadata)) = optional_open(&root, &selected)?
+            {
+                if !metadata.is_file() {
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                return Ok(Some((file, metadata, selected, false, true)));
+            }
+            Ok(original.map(|(file, metadata)| (file, metadata, path, false, false)))
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(file_error)
+    }
+
+    /// Strip only a previously selected, validated URL component prefix. The
+    /// filesystem still opens relative to its pinned descriptor with no symlinks.
+    fn relative_path(&self, target: &Target) -> Result<PathBuf, StatusCode> {
+        let path = routing::collapse_slashes(target.file_path());
+        let path = match &self.mount {
+            Some(prefix) if routing::path_prefix(&path, prefix) => path
+                .strip_prefix(prefix.as_str())
+                .ok_or(StatusCode::FORBIDDEN)?,
+            Some(_) => return Err(StatusCode::FORBIDDEN),
+            None => &path,
+        };
+        Ok(PathBuf::from(path.trim_start_matches('/')))
+    }
+
+    fn permitted_variant(
+        &self,
+        path: &Path,
+        owner: (&crate::config::Site, &str),
+        route: usize,
+        well_known: &[String],
+        access: ResourceAccess<'_>,
+    ) -> bool {
+        permitted_variant(&self.public_path(path), owner, route, well_known, access)
+    }
+
+    fn public_path(&self, path: &Path) -> String {
+        match &self.mount {
+            Some(prefix) => format!(
+                "{}/{}",
+                prefix.trim_end_matches('/'),
+                path.to_string_lossy()
+            ),
+            None => format!("/{}", path.to_string_lossy()),
+        }
+    }
+
+    fn lookup_mime_override(&self, ext: &str) -> Option<&HeaderValue> {
+        if self.mime_headers.is_empty() {
+            return None;
+        }
+        if ext.bytes().all(|b| !b.is_ascii_uppercase()) {
+            self.mime_headers.get(ext)
+        } else {
+            self.mime_headers.get(&ext.to_ascii_lowercase())
+        }
+    }
+
+    fn mime_header(&self, path: &Path) -> Result<HeaderValue, StatusCode> {
         if self.representation.mime_mode == crate::config::MimeMode::ApacheExtensions {
             if let Some(mime) = path.file_name().and_then(|s| s.to_str()).and_then(|s| {
                 let (_, extensions) = s.split_once('.')?;
                 extensions
                     .rsplit('.')
-                    .find_map(|extension| self.mime_types.get(&extension.to_ascii_lowercase()))
+                    .find_map(|extension| self.lookup_mime_override(extension))
             }) {
-                return mime.clone();
+                return Ok(mime.clone());
             }
-            return self.representation.default_type.clone();
+            return Ok(self.default_type.clone());
         }
         if let Some(override_type) = path
             .extension()
             .and_then(|e| e.to_str())
-            .and_then(|e| self.mime_types.get(&e.to_ascii_lowercase()))
+            .and_then(|e| self.lookup_mime_override(e))
         {
-            return override_type.clone();
+            return Ok(override_type.clone());
         }
         if self.representation.mime_mode == crate::config::MimeMode::LastExtension {
-            return self.representation.default_type.clone();
+            return Ok(self.default_type.clone());
         }
-        let Some(mime) = mime_guess::from_path(path).first() else {
-            return self.representation.default_type.clone();
+        let Some(raw) = mime_guess::from_path(path).first_raw() else {
+            return Ok(self.default_type.clone());
         };
-        if self.utf8_text
-            && (mime.type_() == mime_guess::mime::TEXT || mime.as_ref() == "application/javascript")
-        {
-            format!("{mime}; charset=utf-8")
+        if self.utf8_text && (raw.starts_with("text/") || raw == "application/javascript") {
+            let static_utf8 = match raw {
+                "text/html" => Some("text/html; charset=utf-8"),
+                "text/plain" => Some("text/plain; charset=utf-8"),
+                "text/css" => Some("text/css; charset=utf-8"),
+                "text/javascript" => Some("text/javascript; charset=utf-8"),
+                "application/javascript" => Some("application/javascript; charset=utf-8"),
+                "text/markdown" => Some("text/markdown; charset=utf-8"),
+                "text/xml" => Some("text/xml; charset=utf-8"),
+                "text/csv" => Some("text/csv; charset=utf-8"),
+                _ => None,
+            };
+            if let Some(value) = static_utf8 {
+                return Ok(HeaderValue::from_static(value));
+            }
+            HeaderValue::from_str(&format!("{raw}; charset=utf-8"))
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
         } else {
-            mime.to_string()
+            Ok(HeaderValue::from_static(raw))
         }
+    }
+
+    fn mime(&self, path: &Path) -> String {
+        self.mime_header(path)
+            .ok()
+            .and_then(|v| v.to_str().ok().map(str::to_owned))
+            .unwrap_or_else(|| self.representation.default_type.clone())
     }
 }
 
+fn is_protected_path(selected: &Path, well_known: &[String]) -> bool {
+    let raw = selected.to_string_lossy();
+    if well_known.is_empty() {
+        // Without well-known exemptions, `routing::protected` trims leading '/'
+        // anyway, so we can pass `raw` directly without allocating "/{raw}".
+        return routing::protected(&raw, well_known);
+    }
+    if raw.starts_with(".well-known") {
+        let mut prefixed = String::with_capacity(raw.len() + 1);
+        prefixed.push('/');
+        prefixed.push_str(&raw);
+        return routing::protected(&prefixed, well_known);
+    }
+    routing::protected(&raw, well_known)
+}
+
+fn path_matches_controller(selected: &Path, controller: &str) -> bool {
+    controller
+        .strip_prefix('/')
+        .is_some_and(|rest| selected.to_string_lossy() == rest)
+}
+
+type Opened = (std::fs::File, std::fs::Metadata, PathBuf, bool, bool);
+fn optional_open(
+    root: &ReadRoot,
+    path: &Path,
+) -> io::Result<Option<(std::fs::File, std::fs::Metadata)>> {
+    match root.open(path) {
+        Ok(file) => {
+            let metadata = file.metadata()?;
+            Ok(Some((file, metadata)))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+fn markdown_path(path: &Path) -> Option<PathBuf> {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| s.eq_ignore_ascii_case("html") || s.eq_ignore_ascii_case("htm"))
+        .map(|_| path.with_extension("md"))
+}
+fn permitted_variant(
+    path: &str,
+    owner: (&crate::config::Site, &str),
+    route: usize,
+    well_known: &[String],
+    access: ResourceAccess<'_>,
+) -> bool {
+    if routing::protected(path, well_known) || routing::script_source(path) {
+        return false;
+    }
+    owns_resource(path, owner, route, access)
+}
+
+fn owns_resource(
+    path: &str,
+    owner: (&crate::config::Site, &str),
+    route: usize,
+    access: ResourceAccess<'_>,
+) -> bool {
+    let (site, host) = owner;
+    let raw = Target::from_file_path(path.to_owned());
+    let uri = routing::canonical_proxy_path(&raw);
+    routing::target(&uri).ok().is_some_and(|target| {
+        if routing::guarded_url(&site.url_access, &target) {
+            access.private_response.set(true);
+        }
+        routing::check_url_access(
+            &site.url_access,
+            &target,
+            access.client_ip,
+            access.peer,
+            access.local,
+        )
+        .is_ok()
+            && routing::select_target(site, &target, host)
+                .ok()
+                .flatten()
+                .map(|(index, _)| index)
+                == Some(route)
+    })
+}
+
 fn file_error(error: io::Error) -> StatusCode {
+    if error.raw_os_error() == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error()) {
+        // The HTTP target may be within its configured budget while its path
+        // is unrepresentable by the kernel. This must never dispatch to PHP.
+        return StatusCode::NOT_FOUND;
+    }
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => StatusCode::NOT_FOUND,
         _ => StatusCode::FORBIDDEN,

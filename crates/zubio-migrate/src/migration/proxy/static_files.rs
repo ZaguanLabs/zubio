@@ -1,14 +1,32 @@
 use super::{Issue, args, issue, name, parent_name, rule, scalar, value};
 use crate::{
-    config::{MimeMode, StaticRepresentation},
+    config::{BasicAuth, MimeMode, RedirectAuthority, StaticRepresentation},
     discovery::{Report, Rule, SourceKind},
-    migration::StaticDeployment,
+    migration::{BasicAuthDeployment, StaticDeployment},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Component, Path, PathBuf},
 };
+
+mod access_files;
+mod aliases;
+mod content;
+mod directories;
+mod disabled_cgi;
+mod protected_directories;
+mod retired_php;
+mod transport;
+pub(super) use content::{
+    authorization as inactive_authorization_rules, binary_fallback as binary_fallback_rules,
+    inactive as inactive_content_rules,
+};
+pub(super) use directories::rewrite_enabled;
+pub(super) use disabled_cgi::rules as cgi_rules;
+pub(super) use protected_directories::rules as protected_directory_rules;
+pub(super) use retired_php::rules as retired_php_rules;
+pub(super) use transport::inactive_tls as inactive_upstream_tls_rules;
 
 pub(super) struct Plan {
     pub policy_levels: Vec<Option<usize>>,
@@ -17,9 +35,26 @@ pub(super) struct Plan {
     pub index: Vec<String>,
     pub mime_types: BTreeMap<String, String>,
     pub representation: StaticRepresentation,
+    pub basic_auth: Option<BasicAuth>,
+    pub auth_rules: BTreeSet<usize>,
+    pub cgi_rules: BTreeSet<usize>,
+    pub protected_directory_rules: BTreeSet<usize>,
+    pub binary_fallback_rules: BTreeSet<usize>,
+    pub disabled_ssi_rules: BTreeSet<usize>,
+    pub separator_rules: BTreeSet<usize>,
+    pub access_files: Option<Box<access_files::Plan>>,
+    pub aliases: Vec<Mount>,
 }
 
-fn path(text: &str) -> bool {
+pub(super) struct Mount {
+    pub path: String,
+    pub files: Box<Plan>,
+    pub rules: BTreeSet<usize>,
+    pub response_headers: Vec<crate::config::ResponseHeader>,
+    pub header_rules: BTreeSet<usize>,
+}
+
+pub(super) fn path(text: &str) -> bool {
     let p = Path::new(text);
     p.is_absolute()
         && !text
@@ -37,25 +72,80 @@ fn extension(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 fn media(text: &str, apache: bool) -> bool {
-    text.len() <= 1024
-        && !text.bytes().any(|b| b.is_ascii_control())
-        && text.parse::<mime_guess::mime::Mime>().is_ok()
-        && text.parse::<http::HeaderValue>().is_ok()
-        && (!apache || !text.to_ascii_lowercase().starts_with("application/x-httpd"))
+    if text.len() > 1024
+        || text.bytes().any(|b| b.is_ascii_control())
+        || text.parse::<http::HeaderValue>().is_err()
+    {
+        return false;
+    }
+    let Ok(media) = text.parse::<mime_guess::mime::Mime>() else {
+        return false;
+    };
+    let essence = media.essence_str().to_ascii_lowercase();
+    !apache
+        || !(essence.starts_with("application/x-httpd")
+            || [
+                "application/x-type-map",
+                "text/x-server-parsed-html",
+                "text/x-server-parsed-html3",
+                "httpd/send-as-is",
+                "httpd/unix-directory",
+            ]
+            .contains(&essence.as_str()))
 }
-fn directory(source: &Report, r: &Rule) -> bool {
+pub(super) fn directory(source: &Report, r: &Rule) -> bool {
     r.block
         && name(source, r) == "directory"
         && args(source, r.id).len() == 1
         && path(&args(source, r.id)[0])
         && (r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
 }
+fn basic_context(source: &Report, directory: usize) -> bool {
+    let mut fields = BTreeSet::new();
+    for child in source
+        .rules
+        .iter()
+        .filter(|rule| rule.parent == Some(directory))
+    {
+        let key = name(source, child);
+        if !matches!(
+            key.as_str(),
+            "authtype" | "authname" | "authuserfile" | "authbasicprovider"
+        ) {
+            continue;
+        }
+        let values = args(source, child.id);
+        if child.block || !fields.insert(key.clone()) || values.len() != 1 {
+            return false;
+        }
+        let valid = match key.as_str() {
+            "authtype" => values[0].eq_ignore_ascii_case("basic"),
+            "authname" => !values[0].is_empty() && values[0].len() <= 128,
+            "authuserfile" => path(&values[0]),
+            "authbasicprovider" => values[0] == "file",
+            _ => false,
+        };
+        if !valid {
+            return false;
+        }
+    }
+    ["authtype", "authname", "authuserfile"]
+        .iter()
+        .all(|key| fields.contains(*key))
+}
+
 pub(super) fn supports(source: &Report, r: &Rule) -> bool {
+    if super::markdown::supports(source, r) {
+        return true;
+    }
     let a = args(source, r.id);
     let n = name(source, r);
     let parent = parent_name(source, r);
     match source.source_kind {
         SourceKind::Apache => {
+            if aliases::supports(source, r) {
+                return true;
+            }
             if directory(source, r) {
                 return true;
             }
@@ -70,13 +160,30 @@ pub(super) fn supports(source: &Report, r: &Rule) -> bool {
                     "typesconfig" => {
                         r.parent.is_none() && a.len() == 1 && source.mime_data.contains_key(&r.id)
                     }
-                    "options" | "allowoverride" | "allowoverridelist" => {
-                        dir && a.len() == 1 && a[0].eq_ignore_ascii_case("none")
+                    "options" => dir && a.len() == 1 && a[0].eq_ignore_ascii_case("none"),
+                    "allowoverride" => {
+                        dir && matches!(a,[v] if ["none","all","authconfig"].iter().any(|known|v.eq_ignore_ascii_case(known)))
                     }
+                    "allowoverridelist" => {
+                        dir && (matches!(a,[v] if v.eq_ignore_ascii_case("none"))
+                            || !a.is_empty()
+                                && a.iter().all(|v| {
+                                    ["require", "authmerging"]
+                                        .iter()
+                                        .any(|known| v.eq_ignore_ascii_case(known))
+                                }))
+                    }
+                    "accessfilename" => server && a.len() == 1 && access_files::filename(&a[0]),
                     "authmerging" => dir && a.len() == 1 && a[0].eq_ignore_ascii_case("off"),
                     "require" => {
-                        dir && matches!(a, [all, decision] if all == "all" && matches!(decision.as_str(), "granted" | "denied"))
+                        dir && (matches!(a, [all, decision] if all == "all" && matches!(decision.as_str(), "granted" | "denied"))
+                            || a == ["valid-user"]
+                                && r.parent.is_some_and(|parent| basic_context(source, parent)))
                     }
+                    "authtype" => dir && a.len() == 1 && a[0].eq_ignore_ascii_case("basic"),
+                    "authname" => dir && a.len() == 1 && !a[0].is_empty() && a[0].len() <= 128,
+                    "authuserfile" => dir && a.len() == 1 && path(&a[0]),
+                    "authbasicprovider" => dir && a == ["file"],
                     "directoryindex" => (server || dir) && !a.is_empty() && a.len() <= 16,
                     "directoryslash" => {
                         (server || dir) && a.len() == 1 && a[0].eq_ignore_ascii_case("on")
@@ -103,7 +210,9 @@ pub(super) fn supports(source: &Report, r: &Rule) -> bool {
                             && (a[0].eq_ignore_ascii_case("none") || media(&a[0], true))
                     }
                     "usecanonicalname" => {
-                        (server || dir) && a.len() == 1 && a[0].eq_ignore_ascii_case("on")
+                        (server || dir)
+                            && a.len() == 1
+                            && matches!(a[0].to_ascii_lowercase().as_str(), "on" | "off")
                     }
                     "usecanonicalphysicalport" => {
                         (server || dir) && a.len() == 1 && a[0].eq_ignore_ascii_case("off")
@@ -137,10 +246,126 @@ pub(super) fn supports(source: &Report, r: &Rule) -> bool {
     }
 }
 
+fn authentication(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    directory: usize,
+    contract: Option<BasicAuthDeployment>,
+) -> Result<(Option<BasicAuth>, BTreeSet<usize>), Issue> {
+    let fail = || {
+        issue(
+            scope,
+            Some(directory),
+            "E_AUTH_CONTRACT",
+            "require explicit document-root Basic/file/valid-user authentication and an approved source/target bcrypt user-file mapping",
+        )
+    };
+    let required = scalar(source, scope, ids, "require", &[Some(directory)])?;
+    let valid_user = required.is_some_and(|rule| args(source, rule.id) == ["valid-user"]);
+    let declarations: Vec<_> = ids
+        .iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|rule| {
+            matches!(
+                name(source, rule).as_str(),
+                "authtype" | "authname" | "authuserfile" | "authbasicprovider"
+            )
+        })
+        .collect();
+    if !valid_user {
+        if contract.is_some() || !declarations.is_empty() {
+            return Err(fail());
+        }
+        return Ok((None, BTreeSet::new()));
+    }
+    let contract = contract.ok_or_else(fail)?;
+    if contract.parameter_policy != "zubio_basic_auth_bcrypt_v1"
+        || !contract.source_user_file.to_str().is_some_and(path)
+        || !contract.user_file.to_str().is_some_and(path)
+        || declarations
+            .iter()
+            .any(|rule| rule.parent != Some(directory))
+    {
+        return Err(fail());
+    }
+    let mut mapped = BTreeSet::new();
+    if let Some(required) = required {
+        mapped.insert(required.id);
+    }
+    let mut policy = BTreeMap::new();
+    for key in ["authtype", "authname", "authuserfile", "authbasicprovider"] {
+        if let Some(rule) = scalar(source, scope, ids, key, &[Some(directory)])? {
+            let [value] = args(source, rule.id) else {
+                return Err(fail());
+            };
+            mapped.insert(rule.id);
+            policy.insert(key, value.as_str());
+        }
+    }
+    if !policy
+        .get("authtype")
+        .is_some_and(|value| value.eq_ignore_ascii_case("basic"))
+        || policy.get("authuserfile").map(Path::new) != Some(contract.source_user_file.as_path())
+        || policy
+            .get("authbasicprovider")
+            .is_some_and(|provider| *provider != "file")
+    {
+        return Err(fail());
+    }
+    let realm = policy.get("authname").ok_or_else(fail)?.to_string();
+    Ok((
+        Some(BasicAuth {
+            realm,
+            user_file: contract.user_file,
+        }),
+        mapped,
+    ))
+}
+
 pub(super) fn present(source: &Report, ids: &[usize]) -> bool {
     ids.iter()
         .filter_map(|id| rule(source, *id))
         .any(|r| supports(source, r))
+}
+
+/// A proven root proxy wins translation before literal filesystem aliases and
+/// never supplies a local directory for mod_dir's index lookup. Target type and
+/// contents are immaterial here; do not probe them or infer a static mount.
+pub(super) fn inactive_proxy_translation(source: &Report, ids: &[usize]) -> BTreeSet<usize> {
+    ids.iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|r| {
+            if source.source_kind != SourceKind::Apache
+                || r.block
+                || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+                || !(r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+            {
+                return false;
+            }
+            let values = args(source, r.id);
+            match name(source, r).as_str() {
+                "alias" => matches!(values, [url, target]
+                    if crate::config::valid_redirect_prefix(url)
+                        && target.len() <= 8192 && path(target)),
+                "directoryindex" => {
+                    !values.is_empty()
+                        && values.len() <= 16
+                        && values.iter().all(|v| {
+                            !v.is_empty()
+                                && v.len() <= 255
+                                && !v.starts_with('.')
+                                && !v.bytes().any(|b| {
+                                    b.is_ascii_control()
+                                        || matches!(b, b'/' | b'\\' | b'%' | b'?' | b'#')
+                                })
+                        })
+                }
+                _ => false,
+            }
+        })
+        .map(|r| r.id)
+        .collect()
 }
 
 /// Only known declarations in a literal filesystem context qualify. Other
@@ -154,6 +379,11 @@ pub(super) fn inactive_for_root_proxy(source: &Report, ids: &[usize]) -> BTreeSe
                 return true;
             }
             if !r.block && name(source, r) == "documentroot" && supports(source, r) {
+                return true;
+            }
+            if super::markdown::supports(source, r)
+                && (r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+            {
                 return true;
             }
             if r.block
@@ -170,6 +400,13 @@ pub(super) fn inactive_for_root_proxy(source: &Report, ids: &[usize]) -> BTreeSe
             if supports(source, r) || super::response_headers::supports(source, r) {
                 return true;
             }
+            if name(source, r) == "adddefaultcharset"
+                && matches!(args(source,r.id),[label] if crate::config::valid_charset(label))
+            {
+                // A qualified full-root proxy bypasses this literal directory
+                // walk. Server/vhost charset still affects proxied responses.
+                return true;
+            }
             let values = args(source, r.id);
             match name(source, r).as_str() {
                 "allowoverride" => values.len() == 1 && values[0].eq_ignore_ascii_case("all"),
@@ -179,6 +416,26 @@ pub(super) fn inactive_for_root_proxy(source: &Report, ids: &[usize]) -> BTreeSe
         })
         .map(|r| r.id)
         .collect()
+}
+
+/// An early literal Redirect also precedes MIME/index processing, unlike a
+/// proxied response whose source server MIME/charset semantics need mapping.
+pub(super) fn inactive_for_root_redirect(source: &Report, ids: &[usize]) -> BTreeSet<usize> {
+    let mut inactive = inactive_for_root_proxy(source, ids);
+    for r in ids.iter().filter_map(|id| rule(source, *id)) {
+        if r.block
+            || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+            || !(r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+        {
+            continue;
+        }
+        let charset = name(source, r) == "adddefaultcharset"
+            && matches!(args(source,r.id),[value] if ["on","utf-8","utf8"].iter().any(|known|value.eq_ignore_ascii_case(known)));
+        if supports(source, r) || charset {
+            inactive.insert(r.id);
+        }
+    }
+    inactive
 }
 
 fn inactive_options(values: &[String]) -> bool {
@@ -215,11 +472,132 @@ pub(super) fn plan(
     levels: &[Option<usize>],
     deployment: StaticDeployment,
 ) -> Result<(Plan, BTreeSet<usize>), Issue> {
+    if deployment.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2")
+        && (deployment.alias_policy.is_some() || !deployment.aliases.is_empty())
+    {
+        return Err(issue(
+            scope,
+            Some(scope),
+            "E_DIRECTORY_CONTRACT",
+            "the no-follow directory tree subset requires one static document root without aliases",
+        ));
+    }
+    let protected_directory_rules = protected_directories::rules(source, scope, ids, &deployment)?;
+    let protected_content: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !protected_directory_rules.contains(id))
+        .collect();
+    let ids = protected_content.as_slice();
+    let php_rules = retired_php::rules(source, scope, ids, &deployment)?;
+    let php_content: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !php_rules.contains(id))
+        .collect();
+    let ids = php_content.as_slice();
+    let cgi_rules = disabled_cgi::rules(source, scope, ids, &deployment)?;
+    let content: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !cgi_rules.contains(id))
+        .collect();
+    let result = plan_without_cgi(source, scope, &content, levels, deployment)?;
+    let (mut plan, mut mapped) = result;
+    if !cgi_rules.is_empty() {
+        plan.representation.deny_cgi_sources = true;
+    }
+    mapped.extend(&cgi_rules);
+    mapped.extend(&php_rules);
+    mapped.extend(&protected_directory_rules);
+    plan.protected_directory_rules = protected_directory_rules;
+    plan.cgi_rules = cgi_rules;
+    Ok((plan, mapped))
+}
+
+fn plan_without_cgi(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    levels: &[Option<usize>],
+    deployment: StaticDeployment,
+) -> Result<(Plan, BTreeSet<usize>), Issue> {
+    if deployment.alias_policy.is_some() || !deployment.aliases.is_empty() {
+        aliases::plan(source, scope, ids, levels, deployment)
+    } else {
+        if ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .any(|r| name(source, r) == "alias")
+        {
+            return Err(issue(
+                scope,
+                Some(scope),
+                "E_ALIAS_CONTRACT",
+                "source Alias declarations require the complete explicit directory-alias contract",
+            ));
+        }
+        plan_root(source, scope, ids, levels, deployment, None)
+    }
+}
+
+fn plan_root(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    levels: &[Option<usize>],
+    deployment: StaticDeployment,
+    source_override: Option<&Path>,
+) -> Result<(Plan, BTreeSet<usize>), Issue> {
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
-    if deployment.representation_policy != "zubio_static_v1" || !deployment.root.is_absolute() {
+    let binary_fallback_rules = content::binary_fallback(source, scope, ids, &deployment)?;
+    let disabled_ssi_rules = content::ssi(source, scope, ids, &deployment)?;
+    let separator_rules = transport::separators(source, scope, ids, &deployment)?;
+    if deployment.upstream_tls_policy.is_some()
+        && (deployment.upstream_tls_policy.as_deref()
+            != Some("zubio_unused_static_upstream_tls_v1")
+            || !content::single_root(source, &deployment))
+    {
+        return Err(fail(
+            "E_STATIC_UPSTREAM_TLS_CONTRACT",
+            "require Apache-only zubio_unused_static_upstream_tls_v1 on one completely qualified unchanged no-follow static root; no upstream transport or verification is enabled",
+        ));
+    }
+    if deployment.authorization_policy.is_some()
+        && (source.source_kind != SourceKind::Apache
+            || deployment.authorization_policy.as_deref()
+                != Some("zubio_static_authorization_capture_v1")
+            || deployment.inactive_content_policy.as_deref()
+                != Some("zubio_disabled_static_content_v1")
+            || deployment.directory_policy.as_deref() != Some("zubio_directory_tree_nofollow_v2")
+            || deployment.alias_policy.is_some()
+            || !deployment.aliases.is_empty())
+    {
+        return Err(fail(
+            "E_STATIC_AUTHORIZATION_CONTRACT",
+            "require Apache-only zubio_static_authorization_capture_v1 on one complete unchanged no-follow static tree with zubio_disabled_static_content_v1; unknown contracts and mixed handlers cannot qualify",
+        ));
+    }
+    let request_host = deployment.representation_policy == "zubio_static_request_host_v1";
+    if deployment.mime_extension_policy.is_some()
+        && (source.source_kind != SourceKind::Apache
+            || deployment.mime_extension_policy.as_deref()
+                != Some("zubio_literal_mime_extensions_v1"))
+    {
+        return Err(fail(
+            "E_STATIC_MIME_TOKEN_CONTRACT",
+            "captured literal MIME extensions require Apache-only zubio_literal_mime_extensions_v1; unknown policies and source kinds are not inferred",
+        ));
+    }
+    if !matches!(
+        deployment.representation_policy.as_str(),
+        "zubio_static_v1" | "zubio_static_request_host_v1"
+    ) || !deployment.root.is_absolute()
+        || request_host && source.source_kind != SourceKind::Apache
+    {
         return Err(fail(
             "E_STATIC_CONTRACT",
-            "static files require an explicit absolute target root and zubio_static_v1 representation policy",
+            "static files require an explicit absolute target root and zubio_static_v1 or Apache-only zubio_static_request_host_v1 representation policy",
         ));
     }
     if deployment
@@ -232,29 +610,105 @@ pub(super) fn plan(
             "mapped target roots must not contain symlinked components under the no-follow source policy",
         ));
     }
-    let source_root = value(
-        source,
-        scalar(
+    let source_root = source_override
+        .and_then(Path::to_str)
+        .or(value(
+            source,
+            scalar(
+                source,
+                scope,
+                ids,
+                if source.source_kind == SourceKind::Apache {
+                    "documentroot"
+                } else {
+                    "root"
+                },
+                levels,
+            )?,
+        ))
+        .filter(|p| path(p))
+        .ok_or_else(|| {
+            fail(
+                "E_STATIC_ROOT",
+                "require one effective literal source document root",
+            )
+        })?;
+    if deployment.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2")
+        && Path::new(source_root) != deployment.root
+    {
+        return Err(fail(
+            "E_DIRECTORY_ROOT",
+            "the no-follow tree contract requires identical source and target document roots; relocation needs independent proof",
+        ));
+    }
+    let mut policy_levels = levels.to_vec();
+    let mut basic_auth = None;
+    let mut auth_rules = BTreeSet::new();
+    let mut access_files = None;
+    if deployment.access_policy.is_some()
+        && (source.source_kind != SourceKind::Apache
+            || !matches!(
+                deployment.access_policy.as_deref(),
+                Some("zubio_access_restrictive_v1" | "zubio_php_root_metadata_v1")
+            )
+            || deployment.access_policy.as_deref() == Some("zubio_php_root_metadata_v1")
+                && deployment.approved_php_indexes.is_empty()
+            || deployment.basic_auth.is_some())
+    {
+        return Err(fail(
+            "E_ACCESS_FILE_CONTRACT",
+            "access files require the Apache-only restrictive authorization contract without Basic authentication",
+        ));
+    }
+    if source.source_kind != SourceKind::Apache && deployment.basic_auth.is_some() {
+        return Err(fail(
+            "E_AUTH_CONTRACT",
+            "this authentication contract requires an Apache document-root directory",
+        ));
+    }
+    if deployment.directory_policy.is_some()
+        && (source.source_kind != SourceKind::Apache
+            || !matches!(
+                deployment.directory_policy.as_deref(),
+                Some("zubio_directory_tree_v1" | "zubio_directory_tree_nofollow_v2")
+            ))
+    {
+        return Err(fail(
+            "E_DIRECTORY_CONTRACT",
+            "directory inheritance requires the explicit Apache-only literal tree policy",
+        ));
+    }
+    if source.source_kind == SourceKind::Apache && deployment.directory_policy.is_some() {
+        let tree = directories::plan(
             source,
             scope,
             ids,
-            if source.source_kind == SourceKind::Apache {
-                "documentroot"
-            } else {
-                "root"
-            },
-            levels,
-        )?,
-    )
-    .filter(|p| path(p))
-    .ok_or_else(|| {
-        fail(
-            "E_STATIC_ROOT",
-            "require one effective literal source document root",
-        )
-    })?;
-    let mut policy_levels = levels.to_vec();
-    if source.source_kind == SourceKind::Apache {
+            Path::new(source_root),
+            deployment.access_policy.is_some(),
+            deployment.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2"),
+            deployment.markdown_policy.as_deref() == Some("zubio_commonmark_v1"),
+        )?;
+        (basic_auth, auth_rules) = authentication(
+            source,
+            scope,
+            ids,
+            tree.authorization,
+            deployment.basic_auth,
+        )?;
+        policy_levels.extend(tree.levels.iter().copied());
+        if deployment.access_policy.is_some() {
+            access_files = Some(Box::new(access_files::plan(
+                source,
+                scope,
+                ids,
+                Path::new(source_root),
+                &tree.levels,
+                deployment.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2"),
+                (deployment.access_policy.as_deref() == Some("zubio_php_root_metadata_v1"))
+                    .then_some(&deployment.approved_php_indexes),
+            )?));
+        }
+    } else if source.source_kind == SourceKind::Apache {
         let directories: Vec<_> = ids
             .iter()
             .filter_map(|id| rule(source, *id))
@@ -286,6 +740,9 @@ pub(super) fn plan(
                 ("allowoverridelist", "none"),
                 ("options", "none"),
             ] {
+                if r.id == local[0].id && deployment.access_policy.is_some() && key != "options" {
+                    continue;
+                }
                 if value(source, scalar(source, scope, ids, key, &[Some(r.id)])?)
                     .is_none_or(|v| !v.eq_ignore_ascii_case(expected))
                 {
@@ -296,7 +753,10 @@ pub(super) fn plan(
                 }
             }
             let required = scalar(source, scope, ids, "require", &[Some(r.id)])?;
-            if required.is_none_or(|r| args(source, r.id) != ["all", decision]) {
+            if required.is_none_or(|r| {
+                args(source, r.id) != ["all", decision]
+                    && !(r.parent == Some(local[0].id) && args(source, r.id) == ["valid-user"])
+            }) {
                 return Err(fail(
                     "E_STATIC_AUTH",
                     "global Directory / must deny all; the document-root Directory must grant all with AuthMerging Off",
@@ -314,7 +774,21 @@ pub(super) fn plan(
                 "document-root Directory requires explicit AuthMerging Off",
             ));
         }
+        (basic_auth, auth_rules) =
+            authentication(source, scope, ids, local[0].id, deployment.basic_auth)?;
         policy_levels.extend([Some(global[0].id), Some(local[0].id)]);
+        if deployment.access_policy.is_some() {
+            access_files = Some(Box::new(access_files::plan(
+                source,
+                scope,
+                ids,
+                Path::new(source_root),
+                &[Some(local[0].id)],
+                false,
+                (deployment.access_policy.as_deref() == Some("zubio_php_root_metadata_v1"))
+                    .then_some(&deployment.approved_php_indexes),
+            )?));
+        }
     } else if value(
         source,
         scalar(source, scope, ids, "disable_symlinks", levels)?,
@@ -325,7 +799,43 @@ pub(super) fn plan(
             "require effective disable_symlinks on without skipped components",
         ));
     }
-    let canonical: &[(&str, &str)] = if source.source_kind == SourceKind::Apache {
+    let mut redirect_authority = RedirectAuthority::Configured;
+    if request_host {
+        let canonical = value(
+            source,
+            scalar(source, scope, ids, "usecanonicalname", &policy_levels)?,
+        );
+        redirect_authority = match canonical.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("off") => RedirectAuthority::ValidatedName,
+            Some("on") => RedirectAuthority::Configured,
+            _ => {
+                return Err(fail(
+                    "E_STATIC_REDIRECT",
+                    "canonical DNS/unknown redirect policy is unsupported",
+                ));
+            }
+        };
+        if value(
+            source,
+            scalar(
+                source,
+                scope,
+                ids,
+                "usecanonicalphysicalport",
+                &policy_levels,
+            )?,
+        )
+        .is_some_and(|v| !v.eq_ignore_ascii_case("off"))
+        {
+            return Err(fail(
+                "E_STATIC_REDIRECT",
+                "physical-port directory redirects are unsupported",
+            ));
+        }
+    }
+    let canonical: &[(&str, &str)] = if request_host {
+        &[]
+    } else if source.source_kind == SourceKind::Apache {
         &[
             ("usecanonicalname", "on"),
             ("usecanonicalphysicalport", "off"),
@@ -348,11 +858,11 @@ pub(super) fn plan(
         }
     }
     let mut mapped = BTreeSet::new();
-    for r in ids
-        .iter()
-        .filter_map(|id| rule(source, *id))
-        .filter(|r| supports(source, r))
-    {
+    for r in ids.iter().filter_map(|id| rule(source, *id)).filter(|r| {
+        supports(source, r)
+            || deployment.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2")
+                && directories::supports_options(source, r)
+    }) {
         mapped.insert(r.id);
     }
     if mapped.len() > 4096 {
@@ -394,16 +904,29 @@ pub(super) fn plan(
             }
         }
     }
+    if let Some(captured_index) = access_files.as_ref().and_then(|p| p.index.as_ref()) {
+        index = captured_index.clone();
+    }
+    let retire_php = matches!(
+        deployment.php_policy.as_deref(),
+        Some("zubio_retired_static_php_v1" | "zubio_retired_static_php_v2")
+    );
+    let retire_phtml = deployment.php_policy.as_deref() == Some("zubio_retired_static_php_v2");
     if index.iter().any(|i| {
         i.starts_with('.')
             || i.contains(['/', '\\', '%', '?', '#'])
             || i.is_empty()
             || crate::routing::script_source(i)
+                && !(retire_php && retired_php::index(i, retire_phtml))
+                && !deployment.approved_php_indexes.contains(i)
     }) {
         return Err(fail(
             "E_STATIC_INDEX",
             "indexes must be literal unprotected plain filenames; no script/front-controller or internal redirect is inferred",
         ));
+    }
+    if retire_php {
+        index.retain(|i| !retired_php::index(i, retire_phtml));
     }
     let mut mime_types = BTreeMap::new();
     let mut representation = StaticRepresentation {
@@ -413,9 +936,18 @@ pub(super) fn plan(
             MimeMode::LastExtension
         },
         directory_redirect_status: 301,
+        directory_redirect_authority: redirect_authority,
         cache_control: false,
         ..StaticRepresentation::default()
     };
+    representation.markdown_html = super::markdown::plan(
+        source,
+        scope,
+        ids,
+        &policy_levels,
+        Path::new(source_root),
+        deployment.markdown_policy.as_deref(),
+    )?;
     if source.source_kind == SourceKind::Apache {
         let types = scalar(source, scope, ids, "typesconfig", &[None])?
             .and_then(|r| source.mime_data.get(&r.id))
@@ -457,7 +989,11 @@ pub(super) fn plan(
                 ));
             }
             for ext in words {
-                if !extension(ext) {
+                if !(extension(ext)
+                    || deployment.mime_extension_policy.as_deref()
+                        == Some("zubio_literal_mime_extensions_v1")
+                        && crate::config::valid_proxy_mime_extension(&ext.to_ascii_lowercase()))
+                {
                     return Err(fail(
                         "E_MIME_DATA",
                         "MIME extensions must be bounded plain tokens",
@@ -552,6 +1088,22 @@ pub(super) fn plan(
     if mime_types.len() > 4096 {
         return Err(fail("E_MIME_BUDGET", "MIME table exceeds 4096 extensions"));
     }
+    if deployment.inactive_content_policy.is_some()
+        && (source.source_kind != SourceKind::Apache
+            || deployment.inactive_content_policy.as_deref()
+                != Some("zubio_disabled_static_content_v1")
+            || deployment.directory_policy.as_deref() != Some("zubio_directory_tree_nofollow_v2")
+            || deployment.alias_policy.is_some()
+            || !deployment.aliases.is_empty())
+    {
+        return Err(fail(
+            "E_STATIC_INACTIVE_CONTENT_CONTRACT",
+            "unknown or unsupported static content inactivity policy; require explicit Apache-only zubio_disabled_static_content_v1 on one no-follow static root without aliases",
+        ));
+    }
+    mapped.extend(&binary_fallback_rules);
+    mapped.extend(&disabled_ssi_rules);
+    mapped.extend(&separator_rules);
     Ok((
         Plan {
             policy_levels,
@@ -560,34 +1112,245 @@ pub(super) fn plan(
             index,
             mime_types,
             representation,
+            basic_auth,
+            auth_rules,
+            cgi_rules: BTreeSet::new(),
+            protected_directory_rules: BTreeSet::new(),
+            binary_fallback_rules,
+            disabled_ssi_rules,
+            separator_rules,
+            access_files,
+            aliases: vec![],
         },
         mapped,
     ))
 }
 
-pub(super) fn emit(plan: &Plan) -> io::Result<String> {
-    let q = |s: &str| serde_json::to_string(s).map_err(io::Error::other);
-    let mut text = format!(
-        "[sites.routes.handler]\nkind = \"static\"\nroot = {}\nindex = [{}]\ncache_control = \"no-cache\"\nutf8_text = false\nrepresentation = {{ mime_mode = \"{}\", default_type = {}, directory_redirect_status = 301, etag = {}, cache_control = false }}\n[sites.routes.handler.mime_types]\n",
-        q(plan
-            .root
-            .to_str()
-            .ok_or_else(|| io::Error::other("root must be UTF-8"))?)?,
-        plan.index
+pub(super) fn inactive_for_tree(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &super::super::Selection,
+) -> BTreeSet<usize> {
+    if selection.php.is_some() {
+        return BTreeSet::new();
+    }
+    let Some(files) = selection.files.as_ref() else {
+        return BTreeSet::new();
+    };
+    inactive_for_root(source, scope, ids, files)
+}
+
+pub(super) fn inactive_for_root(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    files: &StaticDeployment,
+) -> BTreeSet<usize> {
+    if files.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2") {
+        let root = scalar(source, scope, ids, "documentroot", &[None, Some(scope)])
+            .ok()
+            .flatten();
+        if files.alias_policy.is_some()
+            || !files.aliases.is_empty()
+            || value(source, root).is_none_or(|p| !path(p) || Path::new(p) != files.root)
+        {
+            return BTreeSet::new();
+        }
+    }
+    if !matches!(
+        files.directory_policy.as_deref(),
+        Some("zubio_directory_tree_v1" | "zubio_directory_tree_nofollow_v2")
+    ) {
+        return BTreeSet::new();
+    }
+    let Ok(php) = retired_php::rules(source, scope, ids, files) else {
+        return BTreeSet::new();
+    };
+    let content: Vec<_> = ids.iter().copied().filter(|id| !php.contains(id)).collect();
+    if files.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2") {
+        directories::inactive_nofollow(
+            source,
+            scope,
+            &content,
+            files.markdown_policy.as_deref() == Some("zubio_commonmark_v1"),
+        )
+    } else {
+        directories::inactive(
+            source,
+            scope,
+            &content,
+            files.markdown_policy.as_deref() == Some("zubio_commonmark_v1"),
+        )
+    }
+}
+
+pub(super) fn url_local_namespace(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    files: &StaticDeployment,
+) -> bool {
+    if source.source_kind != SourceKind::Apache
+        || files.directory_policy.as_deref() != Some("zubio_directory_tree_nofollow_v2")
+        || files.alias_policy.is_some()
+        || !files.aliases.is_empty()
+    {
+        return false;
+    }
+    let Ok(root) = scalar(source, scope, ids, "documentroot", &[None, Some(scope)]) else {
+        return false;
+    };
+    if value(source, root).is_none_or(|p| !path(p) || Path::new(p) != files.root) {
+        return false;
+    }
+    let Ok(php) = retired_php::rules(source, scope, ids, files) else {
+        return false;
+    };
+    let content: Vec<_> = ids.iter().copied().filter(|id| !php.contains(id)).collect();
+    directories::namespace(
+        source,
+        &content,
+        files.markdown_policy.as_deref() == Some("zubio_commonmark_v1"),
+    )
+}
+
+pub(super) fn mapped_nofollow_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    files: &StaticDeployment,
+) -> BTreeSet<usize> {
+    if source.source_kind != SourceKind::Apache
+        || files.directory_policy.as_deref() != Some("zubio_directory_tree_nofollow_v2")
+        || files.alias_policy.is_some()
+        || !files.aliases.is_empty()
+    {
+        return BTreeSet::new();
+    }
+    let Ok(root) = scalar(source, scope, ids, "documentroot", &[None, Some(scope)]) else {
+        return BTreeSet::new();
+    };
+    let Some(root) = value(source, root).filter(|p| path(p) && Path::new(p) == files.root) else {
+        return BTreeSet::new();
+    };
+    let Ok(mut removed) = retired_php::rules(source, scope, ids, files) else {
+        return BTreeSet::new();
+    };
+    let Ok(protected) = protected_directories::rules(source, scope, ids, files) else {
+        return BTreeSet::new();
+    };
+    removed.extend(protected);
+    let content: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !removed.contains(id))
+        .collect();
+    if directories::plan(
+        source,
+        scope,
+        &content,
+        Path::new(root),
+        files.access_policy.is_some(),
+        true,
+        files.markdown_policy.as_deref() == Some("zubio_commonmark_v1"),
+    )
+    .is_err()
+    {
+        return BTreeSet::new();
+    }
+    content
+        .into_iter()
+        .filter(|id| rule(source, *id).is_some_and(|r| directories::supports_options(source, r)))
+        .collect()
+}
+
+fn emit_body(text: &mut String, plan: &Plan, indent: usize) -> io::Result<()> {
+    let pad = " ".repeat(indent);
+    let inner = " ".repeat(indent + 4);
+    let deep = " ".repeat(indent + 8);
+    if plan.index.is_empty() {
+        text.push_str(&format!("{pad}index\n"));
+    } else {
+        let index = plan
+            .index
             .iter()
-            .map(|i| q(i))
-            .collect::<io::Result<Vec<_>>>()?
-            .join(", "),
+            .map(|i| crate::config::quote(i))
+            .collect::<Vec<_>>()
+            .join(" ");
+        text.push_str(&format!("{pad}index {index}\n"));
+    }
+    text.push_str(&format!("{pad}cache_control \"no-cache\"\n"));
+    text.push_str(&format!("{pad}utf8_text false\n"));
+    text.push_str(&format!("{pad}representation {{\n"));
+    text.push_str(&format!(
+        "{inner}mime_mode {}\n",
         if plan.representation.mime_mode == MimeMode::ApacheExtensions {
             "apache_extensions"
         } else {
             "last_extension"
-        },
-        q(&plan.representation.default_type)?,
-        plan.representation.etag
-    );
-    for (ext, kind) in &plan.mime_types {
-        text.push_str(&format!("{} = {}\n", q(ext)?, q(kind)?));
+        }
+    ));
+    text.push_str(&format!(
+        "{inner}default_type {}\n",
+        crate::config::quote(&plan.representation.default_type)
+    ));
+    text.push_str(&format!("{inner}directory_redirect_status 301\n"));
+    if plan.representation.directory_redirect_authority == RedirectAuthority::ValidatedName {
+        text.push_str(&format!(
+            "{inner}directory_redirect_authority validated_name\n"
+        ));
     }
+    text.push_str(&format!("{inner}etag {}\n", plan.representation.etag));
+    text.push_str(&format!("{inner}cache_control false\n"));
+    if !plan.cgi_rules.is_empty() {
+        text.push_str(&format!("{inner}deny_cgi_sources true\n"));
+    }
+    if let Some(options) = &plan.representation.markdown_html {
+        text.push_str(&format!("{inner}markdown_html {{\n"));
+        text.push_str(&format!("{deep}raw_html true\n"));
+        for (key, path) in [("header", &options.header), ("footer", &options.footer)] {
+            if let Some(path) = path {
+                let value = path
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("template must be UTF-8"))?;
+                text.push_str(&format!("{deep}{key} {}\n", crate::config::quote(value)));
+            }
+        }
+        text.push_str(&format!("{inner}}}\n"));
+    }
+    text.push_str(&format!("{pad}}}\n"));
+    if !plan.mime_types.is_empty() {
+        text.push_str(&format!("{pad}mime_types {{\n"));
+        for (ext, kind) in &plan.mime_types {
+            text.push_str(&format!(
+                "{inner}{} {}\n",
+                crate::config::quote(ext),
+                crate::config::quote(kind)
+            ));
+        }
+        text.push_str(&format!("{pad}}}\n"));
+    }
+    Ok(())
+}
+
+pub(super) fn emit(plan: &Plan, strip_prefix: bool) -> io::Result<String> {
+    let root = plan
+        .root
+        .to_str()
+        .ok_or_else(|| io::Error::other("root must be UTF-8"))?;
+    let mut text = format!("        static {} {{\n", crate::config::quote(root));
+    if strip_prefix {
+        text.push_str("            strip_prefix true\n");
+    }
+    emit_body(&mut text, plan, 12)?;
+    text.push_str("        }\n");
+    Ok(text)
+}
+
+pub(super) fn emit_fallback(plan: &Plan) -> io::Result<String> {
+    let mut text = String::from("            static_fallback {\n");
+    emit_body(&mut text, plan, 16)?;
+    text.push_str("            }\n");
     Ok(text)
 }

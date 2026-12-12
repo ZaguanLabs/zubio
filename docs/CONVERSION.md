@@ -29,14 +29,119 @@ parents. Rebind the deployment using that report and pass the same evidence to
 dry-run. Unknown module/condition behavior is not waived; the inspector never
 executes the observed server or DSO.
 
+An all-native Apache deployment can separately choose top-level
+`module_policy='zubio_compiled_modules_v1'` for reviewed standard-path loading
+declarations. Active directives and implicit application dependencies retain
+their own qualification. Custom modules and unexpected contexts/paths remain
+blocking; see the [compiled-module contract](ADR_COMPILED_MODULE_POLICY.md).
+
+The separate Apache/all-native `sni_policy='zubio_strict_sni_v1'` replaces one
+literal global SSLVHostSNIPolicy with mandatory native same-site SNI/authority
+ownership. This deliberately rejects cross-site reuse allowed by permissive
+source modes and rejects missing/unknown SNI without a default-site fallback;
+same-site aliases remain allowed. Other TLS and client-authentication rules keep
+their own gates. Review [strict SNI conversion](ADR_STRICT_SNI_CONVERSION.md)
+before choosing this compatibility change.
+
+The Apache/all-native `tls_lifecycle_policy='zubio_tls_lifecycle_v1'` separately
+replaces known global key-dialog/builtin-device declarations with noninteractive
+native unencrypted-key loading and the fixed provider. A recognized global shmcb
+cache/timeout pair caps `limits.tls_sessions` without raising native budgets. It
+executes no helper/provider and preserves other TLS/authentication/application
+gates. See [TLS lifecycle conversion](ADR_TLS_LIFECYCLE.md).
+
+The Apache/all-native `http_protocol_policy='zubio_http_protocols_v1'` preserves
+literal global/vhost HTTP/1.1 or server-preferred h2/HTTP/1.1 lists. Vhost lists
+replace global lists; absent lists retain Apache's HTTP/1.1 default. HTTP/2 needs
+enabled source TLS and source-bound HTTP/2/event-MPM observations. Client ordering,
+reversed/unknown lists, duplicates, h2c and unresolved scopes remain blocked.
+See [HTTP protocol conversion](ADR_TLS_HTTP_PROTOCOLS.md).
+
+The separate Apache-only `logging_policy='zubio_journal_v1'` explicitly adopts
+native bounded JSON stderr metadata for reviewed file log declarations, formats,
+environment-only conditions and levels. It enables access logging; Apache log
+files, columns, conditional suppression and debug output are not reproduced.
+Programs/providers and unknown formats/contexts remain blocking. Qualify actual
+journal delivery, retention and dependent monitoring before activation; see the
+[logging replacement contract](ADR_JOURNAL_LOGGING_CONVERSION.md).
+
+A qualified whole-root HTTP/WS proxy can also record narrowly recognized
+`SSLProxy*` settings as inactive for that site: those backend connections do not
+use TLS. No disabled-verification setting is carried into native transport, and
+HTTPS/WSS targets, frontend TLS, unknown contexts and other policy remain gated.
+See [upstream TLS applicability](ADR_PROXY_TLS_APPLICABILITY.md).
+
+The Apache/all-native `protected_files_policy='zubio_protected_files_v1'`
+separately maps complete reviewed filename deny-only sections to mandatory
+native admission. Unknown patterns, grants, children, conditions and active
+override policy stay gated. Native guards can deny more than the source;
+see [protected-file conversion](ADR_PROTECTED_FILES_CONVERSION.md).
+
+Direct Apache HTTP/WebSocket proxy selections can explicitly approve exact
+private TCP destinations through per-site `proxy_tunnels` entries, each requiring
+`kind='wireguard'`, a numeric `address='10.0.0.2:3006'` and literal
+`interface='wg0'`. Each approval must match an actual destination; duplicates,
+unused/foreign/local/public addresses, incomplete remote coverage and balanced
+group ambiguity are rejected. Native kernel/interface/socket-binding preflight
+still decides whether a candidate can be emitted. This is Linux-only, adds no
+capabilities and never broadens the default private-TCP transport policy. See
+[the transport contract](ADR_WIREGUARD_TRANSPORT.md).
+
 Create a private deployment contract, using
-[migration.example.toml](../config/migration.example.toml) only as a schema example:
+[migration.example.toml](../config/migration.example.toml) only as a schema example.
+
+Native fixed-root Apache HTTP proxies can select
+`proxy_mime_policy='zubio_proxy_mime_v1'` for an explicit captured TypesConfig
+table and literal server/vhost AddType fallback. Effective tables are shared and
+bounded; backend types take precedence. Filters, forced types and other
+representation policy retain their gates. See [MIME fallback](ADR_PROXY_MIME_FALLBACK.md).
+
+Native fixed-root Apache HTTP proxies can select
+`proxy_charset_policy='zubio_proxy_charset_v1'` for explicit literal
+AddDefaultCharset inheritance. Native response metadata preserves existing
+charset declarations and body bytes; filename MIME fallback remains an
+independent blocker. See [proxy charset conversion](ADR_PROXY_CHARSET.md).
+
+Native fixed-root Apache HTTP proxies can select
+`proxy_reverse_policy='zubio_proxy_reverse_aliases_v1'` alongside the path
+policy for source-ordered response URL aliases differing from the connection
+target. These are bounded header references, never additional endpoints or
+network approvals. See [reverse alias conversion](ADR_PROXY_REVERSE_ALIASES.md).
+
+Native fixed-root Apache HTTP proxies can select
+`proxy_environment_policy='zubio_proxy_environment_v1'` for presence-based
+transport flags and an explicit bounded HTTP/1.1 streaming/pool replacement.
+Zero values still enable flags. Required HTTP/1.0 or full unknown-length
+spooling remains blocked. See [proxy environment conversion](ADR_PROXY_ENVIRONMENT_CONVERSION.md).
+
+Native fixed-root Apache HTTP proxies can select
+`request_header_policy='zubio_proxy_identity_v1'` for complete literal
+X-Forwarded-Proto/Port sets matching the qualified public transport/origin.
+Expressions, other edits and mixed handler/URL phases remain blocked. See
+[forwarding identity conversion](ADR_PROXY_IDENTITY_CONVERSION.md).
+
+The separate `request_header_policy='zubio_proxy_fixed_host_v1'` qualifies a
+complete literal Host/X-Forwarded-Host pair with ProxyPreserveHost On and one
+unchanged root HTTP mapping. Existing native upstream authority carries the fixed
+Host without changing the endpoint, while configured public forwarding metadata
+is reconstructed after client sanitization. Apache's appended backend-host list
+and hop-nomination effects are documented policy differences that need actual
+application qualification. See [fixed Host conversion](ADR_PROXY_FIXED_HOST.md).
+
+Native Apache selections can separately opt into
+`body_policy='zubio_body_limit_v1'` for positive literal server/vhost request-body
+limits. Source inheritance/replacement remains explicit; unlimited/default,
+directory/file/URL and redirect phases are not inferred. The selected bound must
+fit the native global budget without automatic clamping or raising. See
+[finite body admission](ADR_BODY_LIMIT_CONVERSION.md).
 
 ```toml
 schema_version = 1
 source_sha256 = "REPLACE_WITH_THIS_INSPECTION_FINGERPRINT"
 frontend_policy = "zubio_strict_v1"
 runtime_directory = "/run/zubio-staging"
+# Optional dedicated disk storage, provisioned privately for the service:
+# spool_directory = "/var/lib/zubio/spool"
 listener = "127.0.0.1:19090"
 
 [[sites]]
@@ -48,6 +153,12 @@ public_origin = "http://public.example.test"
 Every value above is illustrative. Choose actual discovered scope IDs, an
 approved public origin and an explicit staging listener. The private runtime
 directory must already exist with the same ownership/mode required by `check`.
+Optional top-level `frontend_workers = 4` explicitly selects 1..64 native frontend
+workers; omission retains the native default of one. The compiler emits this
+choice in `[runtime]` before calculating the candidate hash. The deployment hash
+also binds the choice. It does not infer CPU counts, multiply global admission
+limits or waive source MPM/process/thread policy. Choose and qualify the worker
+count on the deployment target; changing it later requires restart.
 The fingerprint must match exactly. The contract is strict UTF-8 TOML, at most
 1 MiB, with 1–1024 distinct discovered selections. Unknown keys/profiles/modes
 and repeated selections fail; there is no unresolved-rule override.
@@ -80,6 +191,63 @@ returns 1 because inspection alone does not resolve a candidate. Dry-run reads
 files and preflights locally; it never binds/dials sockets, executes source
 directives/modules, changes services or writes into the source boundary.
 
+An Apache native selection may opt into `url_local_policy='zubio_url_local_v1'`
+for 1..32 disjoint literal global/vhost Location sections containing only
+`Require local` and optional `AuthMerging Off`, over one unchanged whole-root
+HTTP proxy. It emits native site `url_access` guards. Redirect/rewrite/mixed
+phases, overlapping/nested/regex contexts, unknown children and other unresolved
+authorization remain blocked. Per-rule `mapped_scopes` records active translations
+for exact site IDs; it never denotes inactivity or waives a shared rule for other
+sites. Omission preserves previous reports. See
+[the URL-local contract](ADR_URL_LOCAL_CONVERSION.md).
+
+Authenticated static roots can additionally opt into the explicit
+[Basic/file contract](ADR_BASIC_AUTH_CONVERSION.md). It preserves a qualified
+Basic/file/valid-user gate with fresh bounded bcrypt checks; alternative providers
+and authenticated CGI identity are not inferred.
+
+## Explicit listener cohorts
+
+The legacy top-level `listener = "IP:PORT"` contract retains one source
+address/port/TLS cohort per export. To export several resolved cohorts together,
+replace that field with 1..32 named `[[listeners]]` entries and require a
+`listener` reference on every `[[sites]]` selection. These forms are exclusive.
+
+```toml
+[[listeners]]
+name = "plain"
+address = "127.0.0.1:19080"
+
+[[listeners]]
+name = "secure"
+address = "127.0.0.1:19443"
+https = true
+
+[[sites]]
+scope = 4 # Actual inspected HTTP occurrence ID.
+mode = "native"
+public_origin = "http://public.example.test"
+listener = "plain"
+redirect_policy = "zubio_redirect_v1"
+
+[[sites]]
+scope = 9 # Actual inspected HTTPS occurrence ID.
+mode = "native"
+public_origin = "https://public.example.test"
+listener = "secure"
+```
+
+Keep the existing schema/fingerprint/frontend/runtime fields before these tables
+and supply each required handler contract. This example does not manufacture a
+redirect or backend absent from the captured source. Each target listener must
+retain one resolved source cohort and match its TLS policy. Mapping different
+source cohorts to one listener is rejected. Unknown/missing bindings, duplicate
+names, overlapping target binds and TLS mismatches fail closed. Generated sites
+bind their host and TLS ownership to that target. This permits a qualified HTTP
+redirect and HTTPS application to share a DNS name without selecting each
+other's routes or TLS identity. Unknown aliases, conditions, authentication and
+application rules retain their existing conversion gates.
+
 ## Current supported source shape
 
 Static conversion has its own explicit target-root/representation contract and
@@ -88,6 +256,13 @@ file-policy requirements, documented in
 route with MIME/index inheritance, 301 canonical directory redirects and known
 override/symlink restrictions. The HTTP proxy requirements below apply to proxy
 handlers. Static declarations cannot be dropped by choosing a proxy-only contract.
+
+Apache-only `files.representation_policy='zubio_static_request_host_v1'` retains
+those file gates while mapping effective UseCanonicalName Off/default to native
+directory redirects with the matched normalized site name; On retains the primary
+origin. Physical-port policy must be Off/default. Configured public ports replace
+client-selected ports, an explicit difference requiring qualification. Unknown
+contexts, DNS and live access-file behavior stay blocked.
 
 Literal redirect conversion additionally requires `redirect_policy =
 "zubio_redirect_v1"` on each affected native selection. The supported prefix/
@@ -100,20 +275,50 @@ before route selection to preserve the source's qualified On/default behavior.
 
 Approved PHP entries extend the explicit files contract with a
 `[sites.php]` parameter policy and `[[sites.php.entries]]` source/target script
-mappings. The initial Apache anchored-literal and nginx exact-location forms,
+mappings.
+Each entry may explicitly select native `response_buffering = { memory_bytes =
+65536, max_bytes = 16777216, timeout_seconds = 60 }`; omission keeps streaming.
+This target policy does not prove equivalence to source flush/event behavior or
+waive unsupported source handlers. Provision optional top-level
+`spool_directory` and shared storage budgets before native preflight. See
+[response buffering](ADR_FASTCGI_RESPONSE_BUFFERING.md).
+
+The initial Apache anchored-literal and nginx exact-location forms,
 backend/parameter inheritance, counted upload policy and native CGI differences
 are documented in [ADR_PHP_CONVERSION.md](ADR_PHP_CONVERSION.md). No extension or
 front-controller discovery is inferred, and every source entry needs approval.
+Apache may separately select `zubio_fastcgi_request_host_v1` to preserve a
+validated request Host and derive CGI SERVER_NAME from effective canonical-name
+policy; see [the identity contract](ADR_FASTCGI_REQUEST_IDENTITY.md). This does
+not waive static directory-redirect, handler, authentication or script gates.
 
-Both formats require literal nonoverlapping ASCII DNS names, one resolved source
-address/port/TLS cohort for emitted sites and an explicitly selected target
-listener. A source site with an indeterminate name can overlap another site;
+Both formats require literal nonoverlapping ASCII DNS names within each source
+cohort and an explicitly selected target listener. Legacy exports retain one
+source address/port/TLS cohort; explicit listener exports retain one per target.
+A source site with an indeterminate name can overlap another site;
 even an unselected site's unresolved names therefore block native output.
 Duplicate name ownership/default declarations and unresolved source validity
 are blockers. Multiple address cohorts are not silently flattened.
 
 Apache requires:
 
+- Native `RemoteIPHeader` with `RemoteIPTrustedProxy` or
+  `RemoteIPTrustedProxyList` requires `client_ip_policy = "zubio_remoteip_v1"`
+  on that selected deployment site. Only the three native header names and
+  numeric canonical addresses/networks qualify. Lists are read through the
+  source namespace, bounded by shared discovery budgets and fingerprinted;
+  editing a list invalidates the deployment binding. Vhost trust arrays replace
+  global arrays when declared, matching Apache's merge behavior. Hostname
+  resolution, trust-all, internal proxies, PROXY protocol and custom contexts
+  remain blockers. This explicit policy adopts native strict header/chain
+  bounds, strips raw identity aliases and keeps physical-peer admission. It
+  does not silently apply a native policy to an Apache-delegated export.
+- Effective TLS certificate/key references remain absolute paths, with optional
+  `SSLCertificateChainFile` preserved as native `tls.chain_certificate` for both
+  native and explicitly delegated exports. Duplicate scalar declarations,
+  relative paths, chain material on a TLS-disabled site and invalid local PEM
+  material block export. Certificate files are referenced, never copied into
+  reports. Qualify the resulting chain with a client trusting the intended root.
 - One literal address in each selected top-level VirtualHost, resolving to
   exactly one unconditional literal global `Listen`. Multiple Listen declarations
   on distinct resolved endpoints/ports are supported; a port-only Listen can
@@ -140,6 +345,15 @@ Apache requires:
   with the same optional flag. Absent/off enables bounded native reuse; on
   disables it. No other worker parameters qualify. Transport and HTTP authority
   are separate.
+  Multiple/prefix HTTP/WS routes and reverse response references instead require
+  the explicit [proxy path contract](ADR_PROXY_PATH_CONVERSION.md); unsupported
+  ordering, exclusions and worker options remain blockers. Bounded site-local
+  groups additionally require the [balancer contract](ADR_BALANCER_CONVERSION.md).
+  A distinct upgrade destination requires the explicit bounded
+  [WebSocket rewrite contract](ADR_WEBSOCKET_REWRITE_CONVERSION.md).
+  An exact HTTPS-off/SERVER_NAME root redirect instead needs the separate
+  [HTTPS rewrite contract](ADR_HTTPS_REDIRECT_REWRITE.md); broader rewrites remain
+  blocked.
 - Optional effective SSLEngine On/Off and complete absolute literal
   SSLCertificateFile/SSLCertificateKeyFile references. Material is validated
   using native preflight; key bytes are never exported. Global ServerRoot/include
@@ -150,7 +364,7 @@ all ports at once. The same literal DNS name on distinct explicit ports can be
 selected independently, including HTTP/HTTPS pairs. This uses source listener
 identity, never the public-origin port or the new staging listener. Decimal port
 spellings are normalized: leading zeros cannot conceal a duplicate Listen or
-name conflict. Each export still requires one source address/port/TLS cohort;
+name conflict. Each target listener retains one source address/port/TLS cohort;
 separate source ports are not silently merged into one native listener.
 An unselected Apache VirtualHost with a literal different port is disjoint even
 when no Listen activates it; declaring a VirtualHost does not bind a socket.
@@ -219,6 +433,58 @@ Server-level MIME/charset rules can affect proxy responses and remain gated.
 Shared rules keep their meaning for other sites. See
 [ADR_PROXY_FILESYSTEM_APPLICABILITY.md](ADR_PROXY_FILESYSTEM_APPLICABILITY.md)
 for the coverage checks, precise boundary and real Apache/TCP/Unix evidence.
+
+The same narrow unchanged fixed root HTTP proof can record three recognized
+DirectoryMatch forms with direct all-grant/deny children and bounded literal
+autoindex decoration as inactive. Every original occurrence retains per-site
+provenance. Unknown regexes/children, URL authorization, filters/MIME/handlers and
+unqualified phases remain gated. No directories, icons or header/readme files
+are read or served by this analysis. See
+[inactive content policy](ADR_PROXY_INACTIVE_CONTENT.md).
+
+That same unchanged root HTTP proof also supports bounded literal ScriptAlias,
+`AddHandler cgi-script`, literal-directory `Require local` and `UserDir disabled`
+inactivity, with original per-site provenance. No CGI or user-directory executor
+is added. URL authorization, other handlers, enabled UserDir, filters and MIME
+keep their independent gates. See [inactive CGI declarations](ADR_PROXY_INACTIVE_CGI.md).
+
+An unchanged whole-root HTTP proxy can also qualify complete physical Directory
+sections containing only one bounded `Require method` and optional known
+AllowOverride/Options declarations. Literal absolute paths or one whole-component
+`*` are recognized without opening/expanding them. Unknown/nested/extra children,
+other authorization and unqualified handler phases remain blocked. These are
+per-site inactivity facts; they do not add a native proxy method allowlist or
+weaken URL-local guards. See [physical directory method policy](ADR_PROXY_METHOD_DIRECTORIES.md).
+
+Per-selection `proxy_authorization_policy='zubio_proxy_authorization_v1'` can
+qualify bounded literal SetEnvIfNoCase Authorization captures as unused local
+environment for an unchanged root HTTP proxy. It requires no active consumer,
+disabled SSI execution and independently qualified source phases; SSI metadata
+keeps its own gate. Normal Authorization is forwarded without manufacturing an
+environment-named HTTP field. Native rejects duplicate Authorization occurrences
+with 400, deliberately stricter than Apache's joining behavior. See
+[Authorization environment and admission](ADR_PROXY_AUTHORIZATION_ENVIRONMENT.md).
+
+For that same narrow unchanged root HTTP proxy, a recognized literal global/vhost
+`MIMEMagicFile` is inactive because no local resource reaches the magic hook.
+The compiler does not read the unused database or sniff upstream bytes. Other
+sites/scopes retain their findings. SSI/output filters remain blocked: even an
+INCLUDES filter with Includes disabled can remove ETag while preserving the body.
+See [representation facts](ADR_PROXY_REPRESENTATION_FACTS.md).
+
+The same unchanged root HTTP proof can mark a complete recognized PHP
+`FilesMatch`/Unix-FastCGI `SetHandler` section inactive per site because the file
+walk is bypassed. No regex, script or socket is opened by conversion. Extra
+children, unknown patterns/handlers/contexts and other sites retain their gates.
+Authorization environment capture, URL access policy and SSI remain independent.
+See [PHP file-handler applicability](ADR_PROXY_PHP_FILE_HANDLERS.md).
+
+For one unchanged fixed root HTTP proxy, literal server/vhost Alias and plain
+DirectoryIndex declarations can additionally be recorded as inactive per site.
+The alias target is never opened or converted to a static mount; PHP index names
+do not create script handlers. Partial/multiple/replaced/balanced/upgrade/rewrite
+phases and unknown hooks/contexts remain gated. The report preserves original
+source IDs with reason `qualified_apache_root_proxy_precedes_alias_and_index`.
 
 Apache canonical path mode quotes the once-decoded path using RFC 3986 path
 characters, uppercase escapes and merged adjacent slashes, after normal safety
@@ -363,7 +629,8 @@ budgets. Directory/match/module/define semantics are never inferred from names.
 Source module/build/environment facts still require inventory and qualification.
 
 Report version 1 contains the original redacted discovery report, per-rule
-evaluations with affected scopes/generated site pointers and retained scopes,
+evaluations with affected scopes/generated site pointers, retained scopes and
+optional site-specific `mapped_scopes` for qualified active URL-local translations,
 per-site mode/retained-rule/rule/issue IDs, structured blockers, native diagnostics, policy differences and hashes of
 deployment/candidate inputs. Nested discovery dispositions remain inspection
 results; the outer evaluations describe conversion. No argument values or raw
@@ -374,7 +641,7 @@ The explicit output directory must be new and outside the physical source
 boundary. Directory/file creation uses retained no-follow descriptors: mode 0700
 for the directory, 0600 create-new files, no overwrite. Output consists of:
 
-- `zubio.toml`, only when at least one fully resolved site passes native schema
+- `zubio.conf`, only when at least one fully resolved site passes native schema
   validation and local preflight. Blocked proposals never enter this file.
 - `provenance.json`, mapping source occurrence IDs to output site pointers.
 - `report.json`, written last with hashes and all remaining findings.

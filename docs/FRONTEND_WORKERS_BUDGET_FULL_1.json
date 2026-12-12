@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "binary_sha256": "ea4fff183a3d6636e9c04fbdbe03825821f07e79d32043ba2990c8d2ef6b9cd0",
+  "frontend_workers": 1,
+  "qualification": {
+    "elapsed_seconds": 0.704,
+    "daemon": {
+      "frontend_cpu_seconds": {
+        "zubio-front-0": 0.33
+      },
+      "cpu_seconds": 0.66,
+      "rss_kib": 22580,
+      "lifetime_peak_rss_kib": 22580,
+      "threads": 7,
+      "fds": 365
+    },
+    "status": {
+      "ready": true,
+      "frontend_workers": 1,
+      "workers": [
+        {
+          "id": 0,
+          "queued": 0,
+          "active": 319,
+          "accepted": 319
+        }
+      ],
+      "worker_failed": false,
+      "handoff_rejected": 13,
+      "accept_errors": 0,
+      "accept_resource_errors": 0,
+      "control_accept_errors": 0,
+      "listeners_under_pressure": 0,
+      "generation": 1,
+      "connections": 319,
+      "active_requests": 32,
+      "upstream_connections": 1,
+      "buffer_reserved_bytes": 67108864,
+      "spool_reserved_bytes": 536870912,
+      "spool_uploads_active": 32,
+      "blocking_tasks_active": 0,
+      "handshakes_active": 0,
+      "accepted": 319,
+      "rejected": 13,
+      "requests": 32,
+      "completed": 0,
+      "partial": 0,
+      "dropped_logs": 0,
+      "tls_expiry_unix": null,
+      "tls_expiring_within_30_days": false,
+      "pools_total": 1,
+      "pools": [
+        {
+          "site": 0,
+          "route": 0,
+          "connections": 1,
+          "idle": 0,
+          "waiting": 31,
+          "connects": 1,
+          "connect_attempts": 1,
+          "connect_failures": {
+            "not_found": 0,
+            "permission_denied": 0,
+            "refused": 0,
+            "backlog": 0,
+            "resource": 0,
+            "timeout": 0,
+            "invalid_path": 0,
+            "other": 0
+          },
+          "reuses": 0,
+          "responses_complete": 0,
+          "queue": {
+            "waits": 31,
+            "completed": 0,
+            "timed_out": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "total_wait_ns": 0,
+            "max_wait_ns": 0
+          }
+        }
+      ]
+    },
+    "cgroup_memory_current_bytes": 578519040,
+    "cgroup_memory_peak_bytes": 578519040,
+    "cgroup_memory_high_bytes": 805306368,
+    "cgroup_memory_max_bytes": 1073741824,
+    "memory_event_deltas": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    }
+  }
+}

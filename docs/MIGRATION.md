@@ -149,7 +149,10 @@ can resolve IfModule. Schema 2 additionally accepts explicit filename-alias
 identity facts tied to that symbol and its first eligible literal load path;
 the bounded isolated probe and exact fields are in
 [ADR_APACHE_MODULES.md](ADR_APACHE_MODULES.md#explicit-filename-aliases-schema-2).
-Unknown/absent/static-only/late/local identities and unobserved aliases/other
+Schema 3 additionally accepts explicit source-bound absence observations, with
+inventory-matched isolated syntax probes; see
+[the exact absence contract](ADR_APACHE_MODULES.md#explicit-observed-absence-schema-3).
+Unknown absence, static-only/late/local positive identities and unobserved aliases/other
 conditions are not guessed. Negating proved presence can establish a false
 branch; enclosing file hashes bind skipped bytes.
 Active declarations retain original source parents/include chains.
@@ -157,8 +160,8 @@ Active declarations retain original source parents/include chains.
 Use the **new** fingerprint/current scope IDs for a deployment contract, and pass
 the same `--apache-modules` file to `--dry-run`. IDs can change when branches are
 omitted or includes expand. Old bindings are rejected. This Apache-only option
-accepts at most 64 KiB/256 symbols (and up to 256 schema-2 alias records within
-that same byte budget) and uses two separately bounded passes.
+accepts at most 64 KiB/256 symbols (plus up to 256 aliases and 256 schema-3 absence
+records within that same byte budget) and uses two separately bounded passes.
 Native/fallback policy gates remain mandatory; there is no unresolved-rule override.
 
 ## Source syntax is version-sensitive

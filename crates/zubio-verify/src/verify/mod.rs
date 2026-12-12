@@ -65,10 +65,13 @@ pub struct Observation {
 }
 
 pub(super) fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    use std::fmt::Write;
+    let hash = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in hash {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 /// Validate the entire manifest/trust material before opening either endpoint.
@@ -127,8 +130,10 @@ pub fn run(options: Options) -> io::Result<Report> {
     runtime.block_on(async {
         let work = async {
             for case in &manifest.cases {
-                let left = client::fetch(&baseline, case, &manifest, tls.as_ref()).await;
-                let right = client::fetch(&candidate, case, &manifest, tls.as_ref()).await;
+                let (left, right) = tokio::join!(
+                    client::fetch(&baseline, case, &manifest, tls.as_ref()),
+                    client::fetch(&candidate, case, &manifest, tls.as_ref()),
+                );
                 report.cases.push(compare(case, left, right));
             }
         };

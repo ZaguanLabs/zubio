@@ -12,7 +12,7 @@ fn cli() -> Command {
 fn cli_distinguishes_success_invalid_input_invocation_and_io()
 -> Result<(), Box<dyn std::error::Error>> {
     let scratch = common::Scratch::new()?;
-    let config = scratch.write("zubio.toml", include_str!("../config/zubio.example.toml"))?;
+    let config = scratch.write("zubio.conf", include_str!("../config/zubio.example.conf"))?;
     assert_eq!(
         cli()
             .args(["check", "--schema-only", "--config"])
@@ -21,7 +21,7 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
             .code(),
         Some(0)
     );
-    let missing = scratch.path().join("missing.toml");
+    let missing = scratch.path().join("missing.conf");
     let missing_doctor = cli()
         .args(["doctor", "--json", "--config"])
         .arg(&missing)
@@ -39,7 +39,7 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
             .code(),
         Some(3)
     );
-    scratch.write("zubio.toml", "schema_version = 999\n")?;
+    scratch.write("zubio.conf", "schema 999\n")?;
     let output = cli()
         .args(["check", "--json", "--config"])
         .arg(&config)
@@ -96,38 +96,33 @@ fn doctor_is_local_read_only_redacted_and_reports_the_effective_fd_budget()
     )?;
     let index = scratch.write("public/index.html", "unchanged fixture data")?;
     let text = format!(
-        r#"schema_version = 1
-[runtime]
-directory = {:?}
-[[listeners]]
-name = "private_listener_name"
-address = {:?}
-[[upstreams]]
-name = "private_tcp_name"
-protocol = "http"
-authority = "private-backend.example.test"
-endpoint = {{ transport = "tcp", address = {:?} }}
-[[upstreams]]
-name = "private_unix_name"
-protocol = "http"
-authority = "private-backend.example.test"
-endpoint = {{ transport = "unix", path = {:?} }}
-[[sites]]
-names = ["private-site.example.test"]
-public_origin = "http://private-site.example.test"
-[[sites.routes]]
-prefix = "/"
-[sites.routes.handler]
-kind = "static"
-root = {:?}
+        r#"schema 1
+runtime {{
+    directory {:?}
+}}
+listener private_listener_name {}
+upstream private_tcp_name http {{
+    authority "private-backend.example.test"
+    tcp {}
+}}
+upstream private_unix_name http {{
+    authority "private-backend.example.test"
+    unix {:?}
+}}
+site private-site.example.test {{
+    origin "http://private-site.example.test"
+    route / {{
+        static {:?}
+    }}
+}}
 "#,
         scratch.path().join("runtime"),
-        frontend.local_addr()?.to_string(),
-        tcp.local_addr()?.to_string(),
+        frontend.local_addr()?,
+        tcp.local_addr()?,
         socket,
         index.parent().ok_or("missing root")?
     );
-    let config = scratch.write("doctor.toml", &text)?;
+    let config = scratch.write("doctor.conf", &text)?;
     let output = cli()
         .args(["doctor", "--json", "--config"])
         .arg(&config)
@@ -150,6 +145,11 @@ root = {:?}
     assert_eq!(json["upstreams"][1]["socket_metadata_present"], true);
     assert_eq!(json["upstreams"][1]["effective_write_access"], true);
     assert!(json["resources"]["runtime_available_bytes"].is_u64());
+    assert_eq!(json["resources"]["frontend_workers"], 1);
+    assert_eq!(json["resources"]["worker_queue_capacity"], 32);
+    assert_eq!(json["resources"]["thread_planning_estimate"], 22);
+    assert_eq!(json["resources"]["static_roots"], 1);
+    assert_eq!(json["resources"]["static_fallback_routes"], 0);
     for secret in [
         "private_listener_name",
         "private_tcp_name",
@@ -424,9 +424,9 @@ fn runtime_cli_preserves_os_paths_and_reaches_native_validation()
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
     let scratch = common::Scratch::new()?;
-    let filename = OsString::from_vec(b"-config-\xff.toml".to_vec());
+    let filename = OsString::from_vec(b"-config-\xff.conf".to_vec());
     let config = scratch.path().join(&filename);
-    std::fs::write(&config, "schema_version = 999\n")?;
+    std::fs::write(&config, "schema 999\n")?;
     let mut equals = OsString::from("--config=").into_vec();
     equals.extend(config.clone().into_os_string().into_vec());
     let mut relative = OsString::from("--config=").into_vec();

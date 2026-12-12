@@ -1,0 +1,67 @@
+[Unit]
+Description=Isolated experimental Zubio PHP companion for %i
+After=local-fs.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=exec
+# Provision a distinct, non-login account per app. This group grants socket
+# traversal, never membership in the daemon's TLS/control-resource group.
+User=zubio-phpd-%i
+Group=zubio-php-sockets
+UMask=0077
+Environment=ZUBIO_DOCUMENT_ROOT=/app/public ZUBIO_SCRIPT=index.php ZUBIO_SCRIPT_NAME=/index.php
+EnvironmentFile=/etc/zubio/phpd/%i.conf
+RuntimeDirectory=zubio-phpd-%i
+RuntimeDirectoryMode=0710
+RootDirectory=/var/lib/zubio-phpd-jails/%i
+MountAPIVFS=yes
+BindReadOnlyPaths=/usr /lib /lib64
+BindReadOnlyPaths=/srv/zubio-phpd/%i:/app
+BindPaths=/run/zubio-phpd-%i:/socket
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=64M,mode=1777
+WorkingDirectory=/
+ExecStart=/usr/local/sbin/zubio-phpd --socket /socket/php.sock --state-directory /tmp/zubio-state --create-state-directory --frontend-uid ${ZUBIO_FRONTEND_UID} --worker /usr/local/libexec/zubio-php-worker85 --document-root ${ZUBIO_DOCUMENT_ROOT} --script ${ZUBIO_SCRIPT} --script-name ${ZUBIO_SCRIPT_NAME} --workers 2 --clients 8
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=15
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+# RestrictSUIDSGID and DynamicUser block required openat2 on qualified hosts.
+# Keep a stable dedicated UID, NoNewPrivileges, empty caps and nosuid tmpfs.
+RestrictSUIDSGID=no
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @privileged
+ReadWritePaths=/socket /tmp
+LimitNOFILE=256
+LimitCORE=0
+TasksAccounting=yes
+TasksMax=32
+MemoryAccounting=yes
+MemoryHigh=256M
+MemoryMax=384M
+MemorySwapMax=0
+CPUAccounting=yes
+CPUQuota=100%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -380,79 +380,73 @@ AcceptPathInfo On
         self.apache = Process(command, root, environment(root), output / "apache.stdout")
         self.stack.callback(self.apache.close)
         self.apache.ready(("127.0.0.1", self.baseline_port))
-        native = f'''schema_version = 1
-[runtime]
-directory = {json.dumps(str(root / 'native'))}
-[limits]
-body_bytes = 8388608
-progress_timeout_seconds = 30
-shutdown_timeout_seconds = 3
-spool_file_bytes = 8388608
-spool_bytes = 16777216
-spool_uploads = 2
-[[listeners]]
-name = 'fixture'
-address = '127.0.0.1:{self.candidate_port}'
-https = true
-[[upstreams]]
-name = 'apache'
-protocol = 'http'
-authority = 'public.test'
-[upstreams.endpoint]
-transport = 'tcp'
-address = '127.0.0.1:{self.backend_port}'
-[upstreams.pool]
-connections = 2
-idle_connections = 2
-waiting_requests = 2
-[[upstreams]]
-name = 'php'
-protocol = 'fastcgi'
-[upstreams.endpoint]
-transport = 'unix'
-path = {json.dumps(str(self.native_fpm_socket))}
-[upstreams.pool]
-connections = 1
-idle_connections = 0
-reuse = false
-waiting_requests = 1
-[[sites]]
-names = ['public.test', 'alias.test']
-public_origin = 'https://public.test'
-[sites.tls]
-certificate = {json.dumps(str(cert))}
-key = {json.dumps(str(key))}
-[[sites.routes]]
-prefix = '/'
-[sites.routes.handler]
-kind = 'apache_fallback'
-upstream = 'apache'
-[[sites]]
-names = ['php.test']
-public_origin = 'https://php.test'
-[sites.tls]
-certificate = {json.dumps(str(cert))}
-key = {json.dumps(str(key))}
-[[sites.routes]]
-prefix = '/index.php'
-[sites.routes.handler]
-kind = 'fastcgi'
-upstream = 'php'
-script = {json.dumps(str(root / 'probe/index.php'))}
-script_name = '/index.php'
-document_root = {json.dumps(str(root / 'probe'))}
-path_info = true
-authorization = true
-request_buffering = true
+        native = f'''schema 1
+runtime {{
+    directory {json.dumps(str(root / 'native'))}
+}}
+limits {{
+    body_bytes 8388608
+    progress_timeout_seconds 30
+    shutdown_timeout_seconds 3
+    spool_file_bytes 8388608
+    spool_bytes 16777216
+    spool_uploads 2
+}}
+listener fixture 127.0.0.1:{self.candidate_port} https
+upstream apache http {{
+    authority "public.test"
+    tcp 127.0.0.1:{self.backend_port}
+    pool {{
+        connections 2
+        idle_connections 2
+        waiting_requests 2
+    }}
+}}
+upstream php fastcgi {{
+    unix {json.dumps(str(self.native_fpm_socket))}
+    pool {{
+        connections 1
+        idle_connections 0
+        reuse false
+        waiting_requests 1
+    }}
+}}
+site public.test alias.test {{
+    origin "https://public.test"
+    tls {{
+        certificate {json.dumps(str(cert))}
+        key {json.dumps(str(key))}
+    }}
+    route / {{
+        apache_fallback apache
+    }}
+}}
+site php.test {{
+    origin "https://php.test"
+    tls {{
+        certificate {json.dumps(str(cert))}
+        key {json.dumps(str(key))}
+    }}
+    route /index.php {{
+        fastcgi php {{
+            script {json.dumps(str(root / 'probe/index.php'))}
+            script_name "/index.php"
+            document_root {json.dumps(str(root / 'probe'))}
+            path_info true
+            authorization true
+            request_buffering true
+        }}
+    }}
+}}
 '''
-        write(root / "zubio.toml", native)
+        write(root / "zubio.conf", native)
         write(output / "zubio-config.txt", native)
         with private_file(output / "zubio-check.log") as diagnostics:
-            subprocess.run([str(self.zubioctl), "check", "--config", str(root / "zubio.toml")],
+            subprocess.run([str(self.zubioctl), "check", "--config", str(root / "zubio.conf")],
                            cwd=root, env=environment(root), stdout=diagnostics, stderr=diagnostics,
                            timeout=10, check=True)
         reservations[2].close()
-        self.native = Process([str(self.zubio), "run", "--config", str(root / "zubio.toml")],
+        self.native = Process([str(self.zubio), "run", "--config", str(root / "zubio.conf")],
                               root, environment(root), output / "zubio.stdout")
         self.stack.callback(self.native.close)
         self.native.ready(("127.0.0.1", self.candidate_port))

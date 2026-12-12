@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "binary_sha256": "938c71d70220ab0b527f6af7f45e5208cb23b4054724656d5c8de1077cd78d8f",
+  "frontend_workers": 4,
+  "tarpit_stress": true,
+  "agent_serving": true,
+  "qualification": {
+    "elapsed_seconds": 1.843,
+    "daemon": {
+      "frontend_cpu_seconds": {
+        "zubio-front-0": 0.16,
+        "zubio-front-1": 0.17,
+        "zubio-front-2": 0.16,
+        "zubio-front-3": 0.16
+      },
+      "cpu_seconds": 1.2,
+      "rss_kib": 27196,
+      "lifetime_peak_rss_kib": 27196,
+      "threads": 14,
+      "fds": 366
+    },
+    "status": {
+      "ready": true,
+      "frontend_workers": 4,
+      "tarpit": {
+        "active": 64,
+        "capacity": 64,
+        "buffer_reserved_bytes": 16515072,
+        "buffer_capacity_bytes": 16777216,
+        "per_stream_buffer_bytes": 258048,
+        "admitted": 8256,
+        "rejected": 0,
+        "canary_hits": 8192,
+        "reputation_hits": 0,
+        "reputation_entries": 8192,
+        "reputation_generation": 1
+      },
+      "workers": [
+        {
+          "id": 0,
+          "queued": 0,
+          "active": 80,
+          "accepted": 2129
+        },
+        {
+          "id": 1,
+          "queued": 0,
+          "active": 79,
+          "accepted": 2128
+        },
+        {
+          "id": 2,
+          "queued": 0,
+          "active": 80,
+          "accepted": 2128
+        },
+        {
+          "id": 3,
+          "queued": 0,
+          "active": 80,
+          "accepted": 2128
+        }
+      ],
+      "worker_failed": false,
+      "handoff_rejected": 0,
+      "accept_errors": 0,
+      "accept_resource_errors": 0,
+      "control_accept_errors": 0,
+      "listeners_under_pressure": 0,
+      "generation": 1,
+      "connections": 319,
+      "active_requests": 32,
+      "upstream_connections": 1,
+      "buffer_reserved_bytes": 67108864,
+      "spool_reserved_bytes": 536870912,
+      "spool_uploads_active": 32,
+      "blocking_tasks_active": 0,
+      "handshakes_active": 0,
+      "accepted": 8513,
+      "rejected": 65,
+      "requests": 8290,
+      "completed": 8194,
+      "partial": 0,
+      "dropped_logs": 0,
+      "tls_expiry_unix": null,
+      "tls_expiring_within_30_days": false,
+      "pools_total": 1,
+      "pools": [
+        {
+          "site": 0,
+          "route": 0,
+          "connections": 1,
+          "idle": 0,
+          "waiting": 31,
+          "connects": 1,
+          "connect_attempts": 1,
+          "connect_failures": {
+            "not_found": 0,
+            "permission_denied": 0,
+            "refused": 0,
+            "backlog": 0,
+            "resource": 0,
+            "timeout": 0,
+            "invalid_path": 0,
+            "other": 0
+          },
+          "reuses": 0,
+          "responses_complete": 0,
+          "queue": {
+            "waits": 31,
+            "completed": 0,
+            "timed_out": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "total_wait_ns": 0,
+            "max_wait_ns": 0
+          }
+        }
+      ]
+    },
+    "tarpit_prefill": {
+      "ready": true,
+      "frontend_workers": 4,
+      "tarpit": {
+        "active": 64,
+        "capacity": 64,
+        "buffer_reserved_bytes": 16515072,
+        "buffer_capacity_bytes": 16777216,
+        "per_stream_buffer_bytes": 258048,
+        "admitted": 8256,
+        "rejected": 0,
+        "canary_hits": 8192,
+        "reputation_hits": 0,
+        "reputation_entries": 8192,
+        "reputation_generation": 1
+      },
+      "workers": [
+        {
+          "id": 0,
+          "queued": 0,
+          "active": 16,
+          "accepted": 2065
+        },
+        {
+          "id": 1,
+          "queued": 0,
+          "active": 16,
+          "accepted": 2065
+        },
+        {
+          "id": 2,
+          "queued": 0,
+          "active": 16,
+          "accepted": 2064
+        },
+        {
+          "id": 3,
+          "queued": 0,
+          "active": 16,
+          "accepted": 2064
+        }
+      ],
+      "worker_failed": false,
+      "handoff_rejected": 0,
+      "accept_errors": 0,
+      "accept_resource_errors": 0,
+      "control_accept_errors": 0,
+      "listeners_under_pressure": 0,
+      "generation": 1,
+      "connections": 64,
+      "active_requests": 0,
+      "upstream_connections": 0,
+      "buffer_reserved_bytes": 12582912,
+      "spool_reserved_bytes": 0,
+      "spool_uploads_active": 0,
+      "blocking_tasks_active": 0,
+      "handshakes_active": 0,
+      "accepted": 8258,
+      "rejected": 0,
+      "requests": 8258,
+      "completed": 8194,
+      "partial": 0,
+      "dropped_logs": 0,
+      "tls_expiry_unix": null,
+      "tls_expiring_within_30_days": false,
+      "pools_total": 1,
+      "pools": [
+        {
+          "site": 0,
+          "route": 0,
+          "connections": 0,
+          "idle": 0,
+          "waiting": 0,
+          "connects": 0,
+          "connect_attempts": 0,
+          "connect_failures": {
+            "not_found": 0,
+            "permission_denied": 0,
+            "refused": 0,
+            "backlog": 0,
+            "resource": 0,
+            "timeout": 0,
+            "invalid_path": 0,
+            "other": 0
+          },
+          "reuses": 0,
+          "responses_complete": 0,
+          "queue": {
+            "waits": 0,
+            "completed": 0,
+            "timed_out": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "total_wait_ns": 0,
+            "max_wait_ns": 0
+          }
+        }
+      ]
+    },
+    "agent_prefill": {
+      "body_bytes": {
+        "/llms.txt": 13714,
+        "/docs/page.html": 24
+      },
+      "status": {
+        "ready": true,
+        "frontend_workers": 4,
+        "tarpit": {
+          "active": 0,
+          "capacity": 64,
+          "buffer_reserved_bytes": 0,
+          "buffer_capacity_bytes": 16777216,
+          "per_stream_buffer_bytes": 258048,
+          "admitted": 0,
+          "rejected": 0,
+          "canary_hits": 0,
+          "reputation_hits": 0,
+          "reputation_entries": 0,
+          "reputation_generation": 1
+        },
+        "workers": [
+          {
+            "id": 0,
+            "queued": 0,
+            "active": 0,
+            "accepted": 1
+          },
+          {
+            "id": 1,
+            "queued": 0,
+            "active": 0,
+            "accepted": 1
+          },
+          {
+            "id": 2,
+            "queued": 0,
+            "active": 0,
+            "accepted": 0
+          },
+          {
+            "id": 3,
+            "queued": 0,
+            "active": 0,
+            "accepted": 0
+          }
+        ],
+        "worker_failed": false,
+        "handoff_rejected": 0,
+        "accept_errors": 0,
+        "accept_resource_errors": 0,
+        "control_accept_errors": 0,
+        "listeners_under_pressure": 0,
+        "generation": 1,
+        "connections": 0,
+        "active_requests": 0,
+        "upstream_connections": 0,
+        "buffer_reserved_bytes": 0,
+        "spool_reserved_bytes": 0,
+        "spool_uploads_active": 0,
+        "blocking_tasks_active": 0,
+        "handshakes_active": 0,
+        "accepted": 2,
+        "rejected": 0,
+        "requests": 2,
+        "completed": 2,
+        "partial": 0,
+        "dropped_logs": 0,
+        "tls_expiry_unix": null,
+        "tls_expiring_within_30_days": false,
+        "pools_total": 1,
+        "pools": [
+          {
+            "site": 0,
+            "route": 0,
+            "connections": 0,
+            "idle": 0,
+            "waiting": 0,
+            "connects": 0,
+            "connect_attempts": 0,
+            "connect_failures": {
+              "not_found": 0,
+              "permission_denied": 0,
+              "refused": 0,
+              "backlog": 0,
+              "resource": 0,
+              "timeout": 0,
+              "invalid_path": 0,
+              "other": 0
+            },
+            "reuses": 0,
+            "responses_complete": 0,
+            "queue": {
+              "waits": 0,
+              "completed": 0,
+              "timed_out": 0,
+              "cancelled": 0,
+              "rejected": 0,
+              "total_wait_ns": 0,
+              "max_wait_ns": 0
+            }
+          }
+        ]
+      }
+    },
+    "cgroup_memory_current_bytes": 585392128,
+    "cgroup_memory_peak_bytes": 585723904,
+    "cgroup_memory_high_bytes": 805306368,
+    "cgroup_memory_max_bytes": 1073741824,
+    "memory_event_deltas": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    }
+  }
+}

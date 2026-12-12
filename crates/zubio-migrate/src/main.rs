@@ -27,6 +27,15 @@ struct Cli {
     /// Source-bound observed module symbols; never infer absence or execute a server.
     #[arg(long)]
     apache_modules: Option<PathBuf>,
+    /// Source-bound snapshots and coverage for Apache access files; never walk live document roots.
+    #[arg(long)]
+    apache_access_files: Option<PathBuf>,
+    /// Source-bound alias target types; imported last, without opening live targets.
+    #[arg(long)]
+    apache_alias_targets: Option<PathBuf>,
+    /// Capture literal directory aliases under an explicit live --root; write new private evidence.
+    #[arg(long, requires="inspect", conflicts_with_all=["snapshot_root","apache_alias_targets"])]
+    capture_alias_targets: Option<PathBuf>,
     #[arg(long, required_unless_present = "dry_run", conflicts_with = "dry_run")]
     inspect: bool,
     /// Write resolved staging candidates, provenance and reports to a new directory.
@@ -71,6 +80,9 @@ fn execute(cli: Cli) -> io::Result<u8> {
         snapshot_root,
         server_root,
         apache_modules,
+        apache_access_files,
+        apache_alias_targets,
+        capture_alias_targets,
         inspect: _,
         dry_run,
         output,
@@ -79,10 +91,23 @@ fn execute(cli: Cli) -> io::Result<u8> {
         json,
     } = cli;
 
-    if matches!(server, Server::Nginx) && (server_root.is_some() || apache_modules.is_some()) {
+    if matches!(server, Server::Nginx)
+        && (server_root.is_some()
+            || apache_modules.is_some()
+            || apache_access_files.is_some()
+            || apache_alias_targets.is_some()
+            || capture_alias_targets.is_some())
+    {
         writeln!(
             io::stderr().lock(),
-            "E_ARGUMENT: --server-root/--apache-modules are only valid for Apache"
+            "E_ARGUMENT: --server-root/--apache-modules/--apache-access-files/--apache-alias-targets/--capture-alias-targets are only valid for Apache"
+        )?;
+        return Ok(2);
+    }
+    if capture_alias_targets.is_some() && root.is_none() {
+        writeln!(
+            io::stderr().lock(),
+            "E_ARGUMENT: --capture-alias-targets requires an explicit live --root"
         )?;
         return Ok(2);
     }
@@ -97,11 +122,25 @@ fn execute(cli: Cli) -> io::Result<u8> {
         server_root,
         budgets: Budgets::default(),
     };
+    let budgets = options.budgets.clone();
     let report_data = if let Some(path) = apache_modules {
         discovery::inspect_with_module_file(options, &path)?
     } else {
         discovery::inspect(options)?
     };
+    let report_data = if let Some(path) = apache_access_files {
+        discovery::inspect_with_access_file(report_data, &path, budgets.clone())?
+    } else {
+        report_data
+    };
+    let report_data = if let Some(path) = apache_alias_targets {
+        discovery::inspect_with_alias_target_file(report_data, &path, budgets.clone())?
+    } else {
+        report_data
+    };
+    if let Some(path) = capture_alias_targets {
+        discovery::capture_alias_directories_file(&report_data, &path, budgets)?;
+    }
     if dry_run {
         let (Some(deployment), Some(output)) = (deployment, output) else {
             return Ok(2);
@@ -167,6 +206,23 @@ fn execute(cli: Cli) -> io::Result<u8> {
         }
         for diagnostic in &report_data.diagnostics {
             writeln!(stdout, "{diagnostic}")?;
+        }
+        if let Some(inventory) = &report_data.access_inventory {
+            writeln!(
+                stdout,
+                "access snapshots: {} roots ({} incomplete), {} files, {} local rules; effective policy remains unqualified",
+                inventory.roots.len(),
+                inventory.roots.iter().filter(|root| !root.complete).count(),
+                inventory.files.len(),
+                inventory
+                    .files
+                    .iter()
+                    .map(|file| file.rules.len())
+                    .sum::<usize>()
+            )?;
+            for diagnostic in inventory.files.iter().flat_map(|file| &file.diagnostics) {
+                writeln!(stdout, "{diagnostic}")?;
+            }
         }
         for limitation in &report_data.limitations {
             writeln!(stdout, "note: {limitation}")?;

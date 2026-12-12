@@ -104,6 +104,9 @@ impl Backoff {
     }
 
     pub(super) fn recovered(&mut self) -> u64 {
+        if self.failures == 0 && !self.pressured {
+            return 0;
+        }
         if self.pressured {
             self.pressured = false;
             self.pressure.fetch_sub(1, Ordering::Relaxed);

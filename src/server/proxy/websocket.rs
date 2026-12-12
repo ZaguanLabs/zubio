@@ -5,10 +5,11 @@ use std::{
     io,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll},
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -21,7 +22,7 @@ use tokio::{
 };
 
 use crate::{
-    server::{RequestContext, seconds},
+    server::{RequestContext, h1::FrontendIo, seconds},
     streaming::TunnelIo,
 };
 
@@ -213,19 +214,46 @@ fn upgrade_headers(headers: &HeaderMap) -> bool {
     upgrade
 }
 
-pub(in crate::server) async fn tunnel<T: AsyncRead + AsyncWrite + Unpin>(
-    frontend: T,
+struct AtomicClock {
+    epoch: Instant,
+    last_ns: AtomicU64,
+}
+
+impl AtomicClock {
+    fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            last_ns: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn touch(&self) {
+        let elapsed = self.epoch.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.last_ns.store(elapsed, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn last_instant(&self) -> Instant {
+        self.epoch + Duration::from_nanos(self.last_ns.load(Ordering::Relaxed))
+    }
+}
+
+pub(in crate::server) async fn tunnel(
+    frontend: FrontendIo,
     upstream: Box<dyn TunnelIo>,
     prefetched: Bytes,
     context: &mut RequestContext,
 ) -> io::Result<()> {
-    let activity = Arc::new(Mutex::new(Instant::now()));
+    let activity = Arc::new(AtomicClock::new());
+    let written = Arc::new(AtomicU64::new(0));
     let progress = seconds(context.lease.state.limits.progress_timeout_seconds);
     let mut frontend = Activity {
         inner: frontend,
         activity: activity.clone(),
-        written: Some(context.lease.bytes.clone()),
+        written: Some(written.clone()),
         write_deadline: None,
+        write_stalled: false,
         timeout: progress,
     };
     let mut upstream = Activity {
@@ -233,6 +261,7 @@ pub(in crate::server) async fn tunnel<T: AsyncRead + AsyncWrite + Unpin>(
         activity: activity.clone(),
         written: None,
         write_deadline: None,
+        write_stalled: false,
         timeout: progress,
     };
     if !prefetched.is_empty() {
@@ -242,23 +271,28 @@ pub(in crate::server) async fn tunnel<T: AsyncRead + AsyncWrite + Unpin>(
     let copying =
         tokio::io::copy_bidirectional_with_sizes(&mut frontend, &mut upstream, capacity, capacity);
     tokio::pin!(copying);
-    loop {
-        let last = *activity.lock().unwrap_or_else(|p| p.into_inner());
+    let result = loop {
+        let last = activity.last_instant();
         tokio::select! {
-            result = &mut copying => return result.map(|_| ()),
+            result = &mut copying => break result.map(|_| ()),
             _ = tokio::time::sleep_until(last + progress) => {
-                if *activity.lock().unwrap_or_else(|p| p.into_inner()) == last { return Err(io::Error::new(io::ErrorKind::TimedOut, "WebSocket made no progress")); }
+                if activity.last_instant() == last {
+                    break Err(io::Error::new(io::ErrorKind::TimedOut, "WebSocket made no progress"));
+                }
             }
         }
-    }
+    };
+    context.lease.add_bytes(written.load(Ordering::Relaxed));
+    result
 }
 
 struct Activity<T> {
     inner: T,
-    activity: Arc<Mutex<Instant>>,
+    activity: Arc<AtomicClock>,
     written: Option<Arc<AtomicU64>>,
     write_deadline: Option<Pin<Box<tokio::time::Sleep>>>,
-    timeout: std::time::Duration,
+    write_stalled: bool,
+    timeout: Duration,
 }
 impl<T> Activity<T> {
     fn bound_write<U>(
@@ -267,10 +301,17 @@ impl<T> Activity<T> {
         result: Poll<io::Result<U>>,
     ) -> Poll<io::Result<U>> {
         if result.is_pending() {
-            let timeout = self.timeout;
-            let deadline = self
-                .write_deadline
-                .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+            let target = Instant::now() + self.timeout;
+            let deadline = match &mut self.write_deadline {
+                Some(sleep) => {
+                    if !self.write_stalled {
+                        sleep.as_mut().reset(target);
+                    }
+                    sleep
+                }
+                slot @ None => slot.insert(Box::pin(tokio::time::sleep_until(target))),
+            };
+            self.write_stalled = true;
             if deadline.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -278,7 +319,7 @@ impl<T> Activity<T> {
                 )));
             }
         } else {
-            self.write_deadline = None;
+            self.write_stalled = false;
         }
         result
     }
@@ -292,7 +333,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Activity<T> {
         let before = buffer.filled().len();
         let result = Pin::new(&mut self.inner).poll_read(cx, buffer);
         if matches!(result, Poll::Ready(Ok(()))) && buffer.filled().len() > before {
-            *self.activity.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+            self.activity.touch();
         }
         result
     }
@@ -308,11 +349,9 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Activity<T> {
         if let Poll::Ready(Ok(count)) = result
             && count > 0
         {
-            *self.activity.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+            self.activity.touch();
             if let Some(written) = &self.written {
-                let _ = written.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-                    Some(old.saturating_add(count as u64))
-                });
+                written.fetch_add(count as u64, Ordering::Relaxed);
             }
         }
         result

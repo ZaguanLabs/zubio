@@ -598,12 +598,11 @@ fn tls_material(scratch: &common::Scratch) -> Result<(Arc<rustls::ServerConfig>,
     assert!(status.success());
     let cert = CertificateDer::from_pem_slice(&std::fs::read(&pem)?)?;
     let key = PrivateKeyDer::from_pem_slice(&std::fs::read(&key)?)?;
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(vec![cert], key)?;
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok((Arc::new(config), pem))
 }

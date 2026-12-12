@@ -68,8 +68,8 @@ authorization forwarding, environment-name collision rejection, counted streamin
 bodyless/terminal validation and stderr redaction are implemented. See
 [configuration](CONFIGURATION.md#php-fpm-adapter) for exact behavior.
 
-Unknown input uses anonymous 0600 O_TMPFILE storage under a pinned private runtime
-directory. This deliberately requires Linux/filesystem support and fails activation
+Unknown input uses anonymous 0600 O_TMPFILE storage under a pinned private spool
+directory (runtime directory by default). This deliberately requires Linux/filesystem support and fails activation
 when its runtime probe fails; no named-temp-file fallback or external helper.
 Reserve disk/concurrency before collection, bound lifetime/size, and move file,
 quota and buffer ownership into each blocking job. Cancellation cannot release
@@ -148,3 +148,17 @@ Admission/cancellation tests require zero backend connections while a partial
 buffered upload holds spool admission, 503 for a competing reservation and full
 release after completion/cancellation. Reuse the same real-FPM process/response
 helpers in runtime and conversion tests to keep lifecycle behavior consistent.
+
+Native `front_controller=true` separately opts into fixed-script clean-URL
+dispatch. Every URL selected by the route retains its canonical REQUEST_URI /
+DOCUMENT_URI / query while SCRIPT_NAME and SCRIPT_FILENAME stay configured and
+PATH_INFO stays empty. It requires a .php script_name and path_info=false.
+Script existence/non-following descriptor checks still precede FPM contact;
+request paths never select another script. Explicit static routes retain their
+selection and protected/index/decoded-path guards. Static fallback requires the
+separate explicit [existing-file policy](ADR_STATIC_FASTCGI_FALLBACK.md); no
+.htaccess execution occurs, and existing fixed-entrypoint defaults remain.
+TCP/Unix and TLS H2 tests cover clean paths, uploads, alternate PHP-looking URLs,
+fixed CGI identity, explicit assets, protected targets and a removed controller.
+Source rewrite/override conversion and actual framework verification remain
+separate gates; enabling this flag cannot waive unknown Apache policy.

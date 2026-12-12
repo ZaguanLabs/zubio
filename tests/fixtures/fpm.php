@@ -55,6 +55,7 @@ if ($case === 'warning') {
 echo json_encode([
     'method' => $_SERVER['REQUEST_METHOD'],
     'script' => $_SERVER['SCRIPT_NAME'],
+    'php_self' => $_SERVER['PHP_SELF'],
     'path_info' => $_SERVER['PATH_INFO'] ?? '',
     'query' => $_SERVER['QUERY_STRING'],
     'https' => $_SERVER['HTTPS'],

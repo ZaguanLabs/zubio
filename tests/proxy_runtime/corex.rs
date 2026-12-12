@@ -96,12 +96,12 @@ impl Corex {
 
     fn endpoint(&self, unix: bool) -> String {
         if unix {
-            format!("transport = 'unix'\npath = {:?}", self.socket)
-        } else {
             format!(
-                "transport = 'tcp'\naddress = {:?}",
-                self.address.to_string()
+                "unix {}",
+                zubio::config::quote(&self.socket.to_string_lossy())
             )
+        } else {
+            format!("tcp {}", self.address)
         }
     }
 
@@ -194,12 +194,11 @@ fn tls(scratch: &common::Scratch, protocol: &[u8]) -> Result<Arc<rustls::ClientC
     roots.add(CertificateDer::from_pem_slice(&fs::read(
         scratch.path().join("tls.pem"),
     )?)?)?;
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     config.alpn_protocols = vec![protocol.to_vec()];
     Ok(Arc::new(config))
 }
@@ -245,7 +244,7 @@ async fn real_corex_tcp_unix_persistence_auth_tls_h2_and_restart() -> Result {
         let server = Server::start_protocol(
             &scratch,
             &backend.endpoint(unix),
-            "connections = 1\nidle_connections = 1\nreuse = true\nidle_timeout_seconds = 60",
+            "connections 1\nidle_connections 1\nreuse true\nidle_timeout_seconds 60",
             true,
         )?;
         let mut proxy = frontend(&server, &scratch).await?;

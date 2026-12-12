@@ -63,7 +63,37 @@ header bytes are preserved; qualify the application's intended redirects.
 A complete root redirect can form a whole-site handler. Partial prefixes can
 accompany the qualified static contract. Apache Redirect plus ProxyPass is
 blocked pending hook-order qualification. A whole-site redirect cannot discard
-file/proxy declarations or an explicit files deployment.
+an explicit files/PHP deployment or active proxy policy. A narrowly proved
+Apache root redirect can instead record known filesystem settings as inactive.
+
+### Root redirect filesystem applicability
+
+With the explicit redirect contract and no files/PHP deployment, a qualified
+literal root redirect returns during Apache's translate-name phase, before
+map-to-storage and directory walking. The compiler reuses the narrow known
+DocumentRoot/literal Directory declaration set from the
+[root-proxy applicability proof](ADR_PROXY_FILESYSTEM_APPLICABILITY.md), retaining
+each original rule, source hash and include chain. Inactive rows record
+`qualified_apache_root_redirect_bypasses_filesystem_walk` only for that selected
+scope. The same inherited settings remain applicable to a different file site.
+No nonexistent/unneeded document root is opened for a native redirect handler.
+
+Partial redirects, ProxyPass overlap, unknown URL/rewrite/module policy and
+unrecognized directory children keep their blockers. Global response headers
+remain active; directory-only response policy does not become a global filter.
+An explicit file deployment is rejected instead of being silently ignored.
+A valid but unused redirect contract does not disable a separately qualified
+root-proxy proof when the source has no redirects.
+
+The independent phase review uses Apache's
+[mod_alias translation hook](https://github.com/apache/httpd/blob/2.4.x/modules/mappers/mod_alias.c)
+and [request processing order](https://github.com/apache/httpd/blob/2.4.x/server/request.c).
+Regression tests cover per-site provenance, active/global versus inactive/directory
+headers, unavailable roots, missing contracts, partial/mixed policy and unknown
+children. This is not general filesystem-policy removal or mod_rewrite support.
+
+The separate [HTTPS rewrite contract](ADR_HTTPS_REDIRECT_REWRITE.md) qualifies
+one exact HTTPS-off pattern, including validated request-name substitution.
 
 ## nginx literal returns and locations
 

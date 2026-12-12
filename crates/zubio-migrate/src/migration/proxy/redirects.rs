@@ -6,9 +6,11 @@ use crate::{
 use std::collections::BTreeSet;
 
 pub(super) struct Plan {
+    pub hosts: Vec<String>,
     pub exact: bool,
     pub path: String,
     pub location: String,
+    pub authority_policy: config::RedirectAuthority,
     pub status: u16,
     pub append_path: bool,
     pub query: RedirectQuery,
@@ -27,7 +29,7 @@ fn status(text: &str) -> Option<u16> {
     [301, 302, 303, 307, 308].contains(&code).then_some(code)
 }
 
-fn apache_target<'a>(source: &'a Report, r: &Rule) -> Option<(u16, &'a str, &'a str)> {
+pub(super) fn apache_target<'a>(source: &'a Report, r: &Rule) -> Option<(u16, &'a str, &'a str)> {
     if r.block || !(r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
     {
         return None;
@@ -208,6 +210,8 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
             }
         }
         result.push(Plan {
+            hosts: Vec::new(),
+            authority_policy: config::RedirectAuthority::Configured,
             exact,
             path: path.into(),
             location: target.into(),
@@ -351,10 +355,14 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
 }
 
 pub(super) fn emit_handler(plan: &Plan) -> std::io::Result<String> {
-    let target = serde_json::to_string(&plan.location).map_err(std::io::Error::other)?;
+    let target = config::quote(&plan.location);
     Ok(format!(
-        "[sites.routes.handler]\nkind = \"redirect\"\nlocation = {target}\nstatus = {}\nappend_path = {}\nquery = \"{}\"\n",
+        "        redirect {} {target} {{\n            authority_policy {}\n            append_path {}\n            query {}\n        }}\n",
         plan.status,
+        match plan.authority_policy {
+            config::RedirectAuthority::Configured => "configured",
+            config::RedirectAuthority::ValidatedName => "validated_name",
+        },
         plan.append_path,
         match plan.query {
             RedirectQuery::Discard => "discard",

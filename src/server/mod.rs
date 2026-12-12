@@ -1,11 +1,21 @@
 //! Bounded listener/runtime integration. Protocol syntax belongs to dependencies.
 
 mod acceptance;
+mod admin;
 mod fpm;
 mod h1;
 mod h2;
+mod local_errors;
+mod names;
+#[cfg(feature = "experimental-phpd")]
+pub(crate) mod phpd;
 mod proxy;
 mod response_headers;
+mod tarpit;
+mod tls_frontend;
+mod tls_sessions;
+mod upload;
+mod workers;
 
 use std::{
     collections::BTreeMap,
@@ -13,10 +23,10 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, Version, header};
@@ -35,15 +45,88 @@ use crate::{
     streaming::Payload,
 };
 
+pub(super) struct SiteMeta {
+    pub(super) origin_authority: String,
+    pub(super) origin_authority_header: HeaderValue,
+    pub(super) origin_port: u16,
+    has_auth: bool,
+    has_read_only: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RouteFlags {
+    is_streaming: bool,
+    is_fpm: bool,
+    is_phpd: bool,
+    is_admin: bool,
+    is_static: bool,
+    response_timeout_seconds: Option<u32>,
+}
+
+pub(super) struct SortedTable<T>(Vec<((usize, usize), T)>);
+
+impl<T> SortedTable<T> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn insert(&mut self, key: (usize, usize), value: T) {
+        self.0.push((key, value));
+    }
+
+    #[inline]
+    pub(super) fn get(&self, key: &(usize, usize)) -> Option<&T> {
+        if self.0.len() <= 8 {
+            self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        } else {
+            self.0
+                .binary_search_by_key(key, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.0[i].1)
+        }
+    }
+
+    #[inline]
+    pub(super) fn contains_key(&self, key: &(usize, usize)) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&(usize, usize), &T)> {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.iter().map(|(_, v)| v)
+    }
+}
+
 struct Generation {
     id: u64,
     config: ValidatedConfig,
-    files: BTreeMap<(usize, usize), StaticFiles>,
-    pools: BTreeMap<(usize, usize), Arc<proxy::Pool>>,
-    fpm: BTreeMap<(usize, usize), fpm::Mapping>,
+    sites_meta: Vec<SiteMeta>,
+    route_indices: Vec<routing::RouteIndex>,
+    route_flags: Vec<Vec<RouteFlags>>,
+    redirect_locations: Vec<Vec<Option<HeaderValue>>>,
+    files: SortedTable<StaticFiles>,
+    agent_policies: Vec<Option<bytes::Bytes>>,
+    auth: Vec<Option<crate::auth::Prepared>>,
+    admin: SortedTable<admin::Page>,
+    local_errors: local_errors::Pages,
+    read_only: Vec<Option<Arc<crate::read_only::Guard>>>,
+    pools: SortedTable<Arc<proxy::Pool>>,
+    balancers: SortedTable<Arc<proxy::balancer::Group>>,
+    websocket_pools: SortedTable<Arc<proxy::Pool>>,
+    websocket_balancers: SortedTable<Arc<proxy::balancer::Group>>,
+    proxy_paths: SortedTable<proxy::path::Policy>,
+    fpm: SortedTable<fpm::Mapping>,
     spool_root: Option<Arc<crate::source::ReadRoot>>,
-    hosts: BTreeMap<String, usize>,
-    tls: Arc<rustls::ServerConfig>,
+    hosts: names::Names,
+    tls: Vec<Option<Arc<tls_frontend::Frontend>>>,
+    tls_sessions: Arc<tls_sessions::Pool>,
     retired: CancellationToken,
     tls_expiry_unix: Option<i64>,
     response_headers: response_headers::Policies,
@@ -53,23 +136,162 @@ fn failure(message: &'static str) -> io::Error {
     io::Error::other(message)
 }
 
+pub(super) fn cached_http_date() -> HeaderValue {
+    static CACHE: OnceLock<Mutex<(u64, HeaderValue)>> = OnceLock::new();
+    let now = SystemTime::now();
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let cache = CACHE.get_or_init(|| {
+        let formatted = httpdate::fmt_http_date(now);
+        let value = HeaderValue::from_str(&formatted)
+            .unwrap_or_else(|_| HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"));
+        Mutex::new((secs, value))
+    });
+    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.0 != secs {
+        let formatted = httpdate::fmt_http_date(now);
+        if let Ok(value) = HeaderValue::from_str(&formatted) {
+            *guard = (secs, value);
+        }
+    }
+    guard.1.clone()
+}
+
+fn uri_byte_len(uri: &Uri) -> usize {
+    let mut len = 0usize;
+    if let Some(scheme) = uri.scheme_str() {
+        len = len.saturating_add(scheme.len()).saturating_add(1);
+    }
+    if let Some(authority) = uri.authority() {
+        len = len
+            .saturating_add(2)
+            .saturating_add(authority.as_str().len());
+    }
+    if let Some(pq) = uri.path_and_query() {
+        len = len.saturating_add(pq.as_str().len());
+    }
+    len
+}
+
 impl Generation {
-    fn prepare(path: &Path, id: u64) -> io::Result<Self> {
-        let config = config::load(path)
+    fn start_health(&self, state: &Arc<State>) {
+        for group in self
+            .balancers
+            .values()
+            .chain(self.websocket_balancers.values())
+        {
+            group.start(state, &self.retired);
+        }
+    }
+    fn site_for(&self, host: &str, listener: usize) -> Option<usize> {
+        self.hosts.find(host, listener)
+    }
+    fn site_for_normalized(&self, host: &str, listener: usize) -> Option<usize> {
+        self.hosts.find_normalized(host, listener)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare(
+        path: &Path,
+        id: u64,
+        sessions: Option<Arc<tls_sessions::Pool>>,
+    ) -> io::Result<Self> {
+        let mut config = config::load(path)
             .map_err(|_| failure("configuration rejected; use check for located diagnostics"))?;
         config.preflight().map_err(|_| {
             failure("resource/TLS preflight rejected; use check for located diagnostics")
         })?;
-        let mut files = BTreeMap::new();
-        let mut pools = BTreeMap::new();
-        let mut fpm = BTreeMap::new();
+        config.release_source();
+        let local_errors = local_errors::Pages::prepare(&config)?;
+        let site_count = config.sites().count();
+        let read_only = config
+            .sites()
+            .map(|s| {
+                s.read_only
+                    .as_ref()
+                    .map(|policy| crate::read_only::Guard::prepare(policy).map(Arc::new))
+                    .transpose()
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let tls_sessions = sessions
+            .unwrap_or_else(|| tls_sessions::Pool::new(config.limits().tls_sessions.clone()));
+        let mut files = SortedTable::new();
+        let mut agent_policies = Vec::with_capacity(site_count);
+        let mut auth = Vec::with_capacity(site_count);
+        let mut auth_files: Vec<(PathBuf, Arc<crate::auth::Database>)> = Vec::new();
+        let mut auth_bytes = 0usize;
+        let mut pools = SortedTable::new();
+        let mut balancers = SortedTable::new();
+        let mut websocket_pools = SortedTable::new();
+        let mut websocket_balancers = SortedTable::new();
+        let mut member_pools = BTreeMap::new();
+        let mut groups = BTreeMap::new();
+        for group in config.balancers() {
+            groups.insert(
+                group.name.clone(),
+                proxy::balancer::Group::prepare(group, &config, &mut member_pools)?,
+            );
+        }
+        let mut proxy_paths = SortedTable::new();
+        let proxy_mime = config
+            .proxy_mime_tables()
+            .map(|table| {
+                Ok((
+                    table.name.clone(),
+                    Arc::new(proxy::mime::Table::prepare(table)?),
+                ))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        let mut fpm = SortedTable::new();
+        let mut admin = SortedTable::new();
         let mut spool_root = None;
-        let mut hosts = BTreeMap::new();
-        let mut resolver = rustls::server::ResolvesServerCertUsingSni::new();
+        let mut hosts = names::Names::default();
+        let mut keys: Vec<(usize, Arc<rustls::sign::CertifiedKey>)> = Vec::new();
+        let mut site_listeners = Vec::with_capacity(site_count);
         let mut tls_expiry_unix: Option<i64> = None;
         for (site_index, site) in config.sites().enumerate() {
+            let site_auth = if let Some(policy) = &site.basic_auth {
+                let database = if let Some((_, database)) = auth_files
+                    .iter()
+                    .find(|(path, _)| path == &policy.user_file)
+                {
+                    database.clone()
+                } else {
+                    let database = Arc::new(crate::auth::Database::load(&policy.user_file)?);
+                    auth_bytes = auth_bytes.saturating_add(database.source_bytes());
+                    if auth_bytes > crate::auth::MAX_GENERATION_BYTES {
+                        return Err(failure("authentication generation budget exceeded"));
+                    }
+                    auth_files.push((policy.user_file.clone(), database.clone()));
+                    database
+                };
+                Some(crate::auth::Prepared::new(database, &policy.realm)?)
+            } else {
+                None
+            };
+            auth.push(site_auth);
+            let mut listeners = 0u32;
+            for (index, listener) in config.listeners().enumerate() {
+                if site.listens_on(&listener.name) {
+                    listeners |= 1u32
+                        .checked_shl(
+                            u32::try_from(index).map_err(|_| failure("listener bound rejected"))?,
+                        )
+                        .ok_or_else(|| failure("listener bound rejected"))?;
+                }
+            }
+            site_listeners.push(listeners);
+            let site_agent_policy = if let Some(policy) = &site.agent_policy {
+                let bytes = crate::agent::render(policy, &site.public_origin)
+                    .map_err(|()| failure("agent policy rejected"))?;
+                Some(bytes::Bytes::from(bytes.into_boxed_slice()))
+            } else {
+                None
+            };
+            agent_policies.push(site_agent_policy);
+
             for name in &site.names {
-                hosts.insert(name.clone(), site_index);
+                hosts.insert(name, site_index, listeners);
             }
             if let Some(tls) = &site.tls {
                 let key = config::load_tls_key(tls, &site.names)
@@ -82,31 +304,52 @@ impl Generation {
                     tls_expiry_unix =
                         Some(tls_expiry_unix.map_or(expiry, |current| current.min(expiry)));
                 }
-                for name in &site.names {
-                    resolver
-                        .add(name, key.clone())
-                        .map_err(|_| failure("TLS name rejected"))?;
-                }
+                keys.push((site_index, Arc::new(key)));
             }
             for (route_index, route) in site.routes.iter().enumerate() {
+                if let Some(page) = admin::Page::prepare(site, &route.get_ref().handler, &groups)? {
+                    admin.insert((site_index, route_index), page);
+                }
+                if let Handler::Proxy {
+                    websocket_upstream: Some(name),
+                    ..
+                } = &route.get_ref().handler
+                {
+                    if let Some(group) = groups.get(name) {
+                        websocket_balancers.insert((site_index, route_index), group.clone());
+                    } else {
+                        let upstream = config
+                            .upstreams()
+                            .find(|u| u.name == *name)
+                            .ok_or_else(|| failure("WebSocket upstream reference missing"))?;
+                        websocket_pools
+                            .insert((site_index, route_index), proxy::Pool::new(upstream)?);
+                    }
+                }
+                if let Some(policy) =
+                    proxy::path::Policy::prepare(site, route.get_ref(), &proxy_mime)?
+                {
+                    proxy_paths.insert((site_index, route_index), policy);
+                }
                 match &route.get_ref().handler {
                     Handler::Static {
                         root,
+                        strip_prefix,
                         index,
                         mime_types,
                         cache_control,
                         utf8_text,
                         representation,
                     } => {
-                        let root = root.canonicalize()?;
+                        let canonical_root = root.canonicalize()?;
                         let runtime = config.runtime().directory.canonicalize()?;
-                        if runtime.starts_with(&root) {
+                        if runtime.starts_with(&canonical_root) {
                             return Err(failure("runtime directory is inside a document root"));
                         }
                         for other in config.sites() {
                             if let Some(tls) = &other.tls {
-                                for path in [&tls.certificate, &tls.key] {
-                                    if path.canonicalize()?.starts_with(&root) {
+                                for path in tls.material_paths() {
+                                    if path.canonicalize()?.starts_with(&canonical_root) {
                                         return Err(failure(
                                             "TLS material is inside a document root",
                                         ));
@@ -117,21 +360,38 @@ impl Generation {
                         files.insert(
                             (site_index, route_index),
                             StaticFiles::new(
-                                &root,
+                                root,
                                 index,
                                 mime_types,
                                 cache_control,
                                 *utf8_text,
                                 representation,
+                                if *strip_prefix {
+                                    route.get_ref().prefix.as_deref()
+                                } else {
+                                    None
+                                },
                             )?,
                         );
                     }
                     Handler::Proxy { upstream, .. } | Handler::ApacheFallback { upstream, .. } => {
+                        if let Some(group) = groups.get(upstream) {
+                            balancers.insert((site_index, route_index), group.clone());
+                            continue;
+                        }
                         let upstream = config
                             .upstreams()
                             .find(|candidate| candidate.name == *upstream)
                             .ok_or_else(|| failure("HTTP upstream reference missing"))?;
-                        pools.insert((site_index, route_index), proxy::Pool::new(upstream));
+                        pools.insert((site_index, route_index), proxy::Pool::new(upstream)?);
+                    }
+                    #[cfg(feature = "experimental-phpd")]
+                    Handler::Phpd { upstream, .. } => {
+                        let upstream = config
+                            .upstreams()
+                            .find(|candidate| candidate.name == *upstream)
+                            .ok_or_else(|| failure("PHP companion upstream reference missing"))?;
+                        pools.insert((site_index, route_index), proxy::Pool::new(upstream)?);
                     }
                     Handler::Fastcgi {
                         upstream,
@@ -139,27 +399,57 @@ impl Generation {
                         script_name,
                         document_root,
                         request_buffering,
+                        response_buffering,
                         path_info,
                         authorization,
+                        front_controller,
+                        static_fallback,
+                        approved_scripts,
+                        environment,
+                        ..
                     } => {
+                        if let Some(files_policy) = static_fallback {
+                            let root = document_root
+                                .as_deref()
+                                .ok_or_else(|| failure("static fallback document root missing"))?;
+                            files.insert(
+                                (site_index, route_index),
+                                StaticFiles::new(
+                                    root,
+                                    &files_policy.index,
+                                    &files_policy.mime_types,
+                                    &files_policy.cache_control,
+                                    files_policy.utf8_text,
+                                    &files_policy.representation,
+                                    None,
+                                )?,
+                            );
+                        }
                         let upstream = config
                             .upstreams()
                             .find(|candidate| candidate.name == *upstream)
                             .ok_or_else(|| failure("FastCGI upstream reference missing"))?;
-                        pools.insert((site_index, route_index), proxy::Pool::new(upstream));
-                        fpm.insert(
-                            (site_index, route_index),
-                            fpm::Mapping::prepare(
-                                script,
-                                script_name,
-                                document_root.as_deref(),
-                                *path_info,
-                                *authorization,
-                                *request_buffering,
-                            )?,
-                        );
+                        pools.insert((site_index, route_index), proxy::Pool::new(upstream)?);
+                        let mut mapping = fpm::Mapping::prepare(
+                            script,
+                            script_name,
+                            document_root.as_deref(),
+                            *path_info,
+                            *authorization,
+                            (*request_buffering, *response_buffering),
+                            *front_controller,
+                        )?;
+                        mapping.set_environment(environment);
+                        if !approved_scripts.is_empty() {
+                            let files = files
+                                .get(&(site_index, route_index))
+                                .ok_or_else(|| failure("approved script root missing"))?;
+                            mapping.approve_scripts(approved_scripts, files.read_root());
+                        }
+                        fpm.insert((site_index, route_index), mapping);
                         if spool_root.is_none() {
-                            let root = crate::source::ReadRoot::new(&config.runtime().directory)?;
+                            let root =
+                                crate::source::ReadRoot::new(config.runtime().spool_directory())?;
                             use std::os::unix::fs::{MetadataExt, PermissionsExt};
                             let metadata = root.open(Path::new(""))?.metadata()?;
                             if metadata.uid() != rustix::process::geteuid().as_raw()
@@ -175,52 +465,216 @@ impl Generation {
                 }
             }
         }
-        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-        .map_err(|_| failure("TLS provider configuration rejected"))?
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(resolver));
-        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        // Identical TLS listener cohorts share one resolver/config. Binding a
+        // site must not multiply retained key material for every listener.
+        let mut tls_cohorts: Vec<(Vec<usize>, Arc<tls_frontend::Frontend>)> = Vec::new();
+        let mut tls = Vec::new();
+        for (index, listener) in config.listeners().enumerate() {
+            if !listener.https {
+                tls.push(None);
+                continue;
+            }
+            let mask = 1u32
+                .checked_shl(u32::try_from(index).map_err(|_| failure("listener bound rejected"))?)
+                .ok_or_else(|| failure("listener bound rejected"))?;
+            let cohort: Vec<usize> = keys
+                .iter()
+                .map(|&(site, _)| site)
+                .filter(|site| {
+                    site_listeners
+                        .get(*site)
+                        .is_some_and(|bits| bits & mask != 0)
+                })
+                .collect();
+            if let Some((_, shared)) = tls_cohorts.iter().find(|(c, _)| c == &cohort) {
+                tls.push(Some(shared.clone()));
+                continue;
+            }
+            let mut resolver = names::Resolver {
+                names: names::Names::default(),
+                keys: Vec::with_capacity(cohort.len()),
+            };
+            for &site_index in &cohort {
+                let site = config
+                    .sites()
+                    .nth(site_index)
+                    .ok_or_else(|| failure("TLS site missing"))?;
+                let key = keys
+                    .binary_search_by_key(&site_index, |&(s, _)| s)
+                    .ok()
+                    .map(|idx| &keys[idx].1)
+                    .ok_or_else(|| failure("TLS key missing"))?;
+                for name in &site.names {
+                    resolver.names.insert(name, site_index, 1);
+                }
+                resolver.keys.push((site_index, key.clone()));
+            }
+            let options = Arc::new(tls_frontend::Frontend::prepare(
+                &config,
+                &cohort,
+                resolver,
+                &tls_sessions,
+            )?);
+            tls_cohorts.push((cohort, options.clone()));
+            tls.push(Some(options));
+        }
         let response_headers = response_headers::Policies::prepare(&config)?;
+        let default_progress = config.limits().progress_timeout_seconds;
+        let mut sites_meta = Vec::new();
+        let mut route_indices = Vec::new();
+        let mut route_flags = Vec::new();
+        let mut redirect_locations = Vec::new();
+        let redirect_limit = (config.limits().request_target_bytes as usize)
+            .min((config.limits().header_bytes as usize).saturating_sub(512));
+        for (site_index, site) in config.sites().enumerate() {
+            let origin: Uri = site
+                .public_origin
+                .parse()
+                .map_err(|_| failure("public_origin rejected"))?;
+            let origin_authority = origin
+                .authority()
+                .ok_or_else(|| failure("public_origin authority missing"))?
+                .as_str()
+                .to_owned();
+            let origin_authority_header = HeaderValue::from_str(&origin_authority)
+                .map_err(|_| failure("public_origin authority header rejected"))?;
+            let origin_port =
+                origin
+                    .port_u16()
+                    .unwrap_or(if origin.scheme_str() == Some("https") {
+                        443
+                    } else {
+                        80
+                    });
+            sites_meta.push(SiteMeta {
+                origin_authority,
+                origin_authority_header,
+                origin_port,
+                has_auth: auth.get(site_index).is_some_and(Option::is_some),
+                has_read_only: read_only.get(site_index).is_some_and(Option::is_some),
+            });
+            route_indices.push(routing::RouteIndex::build(site));
+            let mut flags = Vec::with_capacity(site.routes.len());
+            let mut redirects = Vec::with_capacity(site.routes.len());
+            for (route_index, route) in site.routes.iter().enumerate() {
+                let key = (site_index, route_index);
+                let is_fpm = fpm.contains_key(&key);
+                #[cfg(feature = "experimental-phpd")]
+                let is_phpd = matches!(route.get_ref().handler, Handler::Phpd { .. });
+                #[cfg(not(feature = "experimental-phpd"))]
+                let is_phpd = false;
+                let is_streaming = pools.contains_key(&key) || balancers.contains_key(&key);
+                let response_timeout_seconds = pools
+                    .get(&key)
+                    .map(|pool| pool.response_timeout(default_progress))
+                    .or_else(|| {
+                        balancers
+                            .get(&key)
+                            .map(|group| group.response_timeout(default_progress))
+                    });
+                flags.push(RouteFlags {
+                    is_streaming,
+                    is_fpm,
+                    is_phpd,
+                    is_admin: admin.contains_key(&key),
+                    is_static: matches!(route.get_ref().handler, Handler::Static { .. }),
+                    response_timeout_seconds,
+                });
+                let cached_redirect = match &route.get_ref().handler {
+                    Handler::Redirect {
+                        location,
+                        append_path: false,
+                        authority_policy: config::RedirectAuthority::Configured,
+                        ..
+                    } if location.len() <= redirect_limit => HeaderValue::from_str(location).ok(),
+                    _ => None,
+                };
+                redirects.push(cached_redirect);
+            }
+            route_flags.push(flags);
+            redirect_locations.push(redirects);
+        }
         Ok(Self {
             id,
             config,
+            sites_meta,
+            route_indices,
+            route_flags,
+            redirect_locations,
             files,
+            agent_policies,
+            auth,
+            admin,
             pools,
+            balancers,
+            websocket_pools,
+            websocket_balancers,
+            proxy_paths,
             fpm,
             spool_root,
             hosts,
-            tls: Arc::new(tls),
+            tls,
+            tls_sessions,
             retired: CancellationToken::new(),
             tls_expiry_unix,
             response_headers,
+            local_errors,
+            read_only,
         })
     }
 }
 
+#[repr(align(128))]
 #[derive(Default)]
-struct Peer {
-    connections: u32,
-    requests: u32,
+pub(super) struct Peer {
+    connections: AtomicU32,
+    requests: AtomicU32,
 }
+
+impl Peer {
+    #[inline]
+    fn try_acquire_request(&self, limit: u32) -> Result<(), StatusCode> {
+        self.requests
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .map(|_| ())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    #[inline]
+    fn release_request(&self) {
+        self.requests.fetch_sub(1, Ordering::Release);
+    }
+}
+
+#[repr(align(128))]
+#[derive(Default)]
+struct CachePadded<T>(T);
 
 struct State {
     generation: RwLock<Arc<Generation>>,
+    generation_id: CachePadded<AtomicU64>,
     connections: Arc<Semaphore>,
-    requests: Arc<Semaphore>,
     upstream_connections: Arc<Semaphore>,
     spool_bytes: Arc<Semaphore>,
     spool_uploads: Arc<Semaphore>,
+    fpm_responses: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
     blocking: Arc<Semaphore>,
-    peers: Mutex<BTreeMap<IpAddr, Peer>>,
+    authentication: Arc<Semaphore>,
+    tunnel_checks: Arc<Semaphore>,
+    health_checks: Arc<Semaphore>,
+    peers: Mutex<BTreeMap<IpAddr, Arc<Peer>>>,
     limits: Limits,
     stop: CancellationToken,
-    stats: Counters,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+    workers: Vec<Arc<workers::Stats>>,
+    tarpits: Arc<tarpit::Pool>,
+    worker_failed: AtomicBool,
+    active_requests: CachePadded<AtomicUsize>,
+    stats: CachePadded<Counters>,
 }
 
 #[derive(Default)]
@@ -235,11 +689,18 @@ struct Counters {
     requests: AtomicU64,
     completed: AtomicU64,
     partial: AtomicU64,
+    handoff_rejected: AtomicU64,
 }
 
 #[derive(Serialize)]
 struct Status {
+    tls_sessions: tls_sessions::Snapshot,
     ready: bool,
+    frontend_workers: usize,
+    tarpit: tarpit::Snapshot,
+    workers: Vec<workers::Snapshot>,
+    worker_failed: bool,
+    handoff_rejected: u64,
     accept_errors: u64,
     accept_resource_errors: u64,
     control_accept_errors: u64,
@@ -251,7 +712,11 @@ struct Status {
     buffer_reserved_bytes: u64,
     spool_reserved_bytes: u64,
     spool_uploads_active: usize,
+    fpm_buffered_responses_active: usize,
     blocking_tasks_active: usize,
+    authentication_tasks_active: usize,
+    tunnel_checks_active: usize,
+    health_checks_active: usize,
     handshakes_active: usize,
     accepted: u64,
     rejected: u64,
@@ -263,21 +728,123 @@ struct Status {
     tls_expiring_within_30_days: bool,
     pools_total: usize,
     pools: Vec<PoolStatus>,
+    balancers_total: usize,
+    balancers: Vec<BalancerStatus>,
+    status_truncated: bool,
+}
+
+#[derive(Serialize)]
+struct BalancerStatus {
+    site: usize,
+    route: usize,
+    websocket_only: bool,
+    #[serde(flatten)]
+    stats: proxy::balancer::Snapshot,
+}
+
+impl Status {
+    #[cold]
+    fn encoded(mut self) -> io::Result<Vec<u8>> {
+        loop {
+            let bytes = serde_json::to_vec(&self).map_err(io::Error::other)?;
+            if bytes.len() <= 65_536 {
+                return Ok(bytes);
+            }
+            self.status_truncated = true;
+            if self.balancers.pop().is_some()
+                || self.pools.pop().is_some()
+                || self.workers.pop().is_some()
+            {
+                continue;
+            }
+            return Err(failure(
+                "control status metadata exceeds fixed response budget",
+            ));
+        }
+    }
 }
 
 #[derive(Serialize)]
 struct PoolStatus {
     site: usize,
     route: usize,
+    websocket_only: bool,
     #[serde(flatten)]
     stats: proxy::Snapshot,
 }
 
 impl State {
+    fn new(
+        generation: Arc<Generation>,
+        dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+    ) -> io::Result<Arc<Self>> {
+        let limits = generation.config.limits().clone();
+        let generation_id = generation.id;
+        Ok(Arc::new(Self {
+            tarpits: tarpit::Pool::new(&limits)?,
+            generation: RwLock::new(generation.clone()),
+            generation_id: CachePadded(AtomicU64::new(generation_id)),
+            connections: Arc::new(Semaphore::new(limits.connections as usize)),
+            active_requests: CachePadded(AtomicUsize::new(0)),
+            upstream_connections: Arc::new(Semaphore::new(limits.upstream_connections as usize)),
+            spool_bytes: Arc::new(Semaphore::new(
+                usize::try_from(limits.spool_bytes)
+                    .map_err(|_| failure("spool budget exceeds platform"))?,
+            )),
+            spool_uploads: Arc::new(Semaphore::new(limits.spool_uploads as usize)),
+            fpm_responses: Arc::new(Semaphore::new(limits.fpm_buffered_responses as usize)),
+            handshakes: Arc::new(Semaphore::new(limits.handshakes as usize)),
+            buffers: Arc::new(Semaphore::new(
+                usize::try_from(limits.buffered_bytes)
+                    .map_err(|_| failure("buffer budget exceeds platform"))?,
+            )),
+            blocking: Arc::new(Semaphore::new(
+                generation.config.runtime().blocking_tasks as usize,
+            )),
+            authentication: Arc::new(Semaphore::new(crate::auth::concurrency(
+                generation.config.runtime().blocking_tasks,
+            ))),
+            tunnel_checks: Arc::new(Semaphore::new(crate::tunnel::concurrency(
+                generation.config.runtime().blocking_tasks,
+            ))),
+            health_checks: Arc::new(Semaphore::new(health_concurrency(&limits))),
+            peers: Mutex::new(BTreeMap::new()),
+            limits: limits.clone(),
+            stop: CancellationToken::new(),
+            stats: CachePadded(Counters::default()),
+            dropped_logs,
+            workers: (0..generation.config.runtime().frontend_workers)
+                .map(|_| Arc::new(workers::Stats::default()))
+                .collect(),
+            worker_failed: AtomicBool::new(false),
+        }))
+    }
+    fn connection(self: &Arc<Self>, peer: IpAddr) -> Result<ConnectionLease, StatusCode> {
+        let permit = self
+            .connections
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let buffer = self.buffer(
+            self.limits
+                .header_bytes
+                .saturating_mul(2)
+                .saturating_add(self.limits.stream_buffer_bytes.saturating_mul(2)),
+        )?;
+        let peer_slot = self.acquire_peer_connection(peer)?;
+        Ok(ConnectionLease {
+            state: self.clone(),
+            peer,
+            peer_slot,
+            _permit: permit,
+            _buffer: buffer,
+        })
+    }
     fn reject_request(&self, status: StatusCode, protocol: &'static str) {
-        self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+        self.stats.0.rejected.fetch_add(1, Ordering::Relaxed);
         let id = self
             .stats
+            .0
             .request_ids
             .fetch_add(1, Ordering::Relaxed)
             .wrapping_add(1);
@@ -291,54 +858,105 @@ impl State {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
-    fn peer(&self, ip: IpAddr, connection: bool) -> Result<(), StatusCode> {
+    fn acquire_peer_connection(&self, ip: IpAddr) -> Result<Arc<Peer>, StatusCode> {
         let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
-        let peer = peers.entry(ip).or_default();
-        let (count, limit) = if connection {
-            (&mut peer.connections, self.limits.per_peer_connections)
-        } else {
-            (&mut peer.requests, self.limits.per_peer_requests)
-        };
-        if *count >= limit {
+        let entry = peers.entry(ip).or_insert_with(|| Arc::new(Peer::default()));
+        let current = entry.connections.load(Ordering::Relaxed);
+        if current >= self.limits.per_peer_connections {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        *count += 1;
-        Ok(())
+        entry.connections.store(current + 1, Ordering::Relaxed);
+        Ok(Arc::clone(entry))
     }
-    fn release_peer(&self, ip: IpAddr, connection: bool) {
+    fn release_peer_connection(&self, ip: IpAddr) {
         let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(peer) = peers.get_mut(&ip) {
-            let count = if connection {
-                &mut peer.connections
-            } else {
-                &mut peer.requests
-            };
-            *count = count.saturating_sub(1);
-            if peer.connections == 0 && peer.requests == 0 {
+        if let Some(peer) = peers.get(&ip) {
+            let next = peer.connections.load(Ordering::Relaxed).saturating_sub(1);
+            peer.connections.store(next, Ordering::Relaxed);
+            if next == 0 && peer.requests.load(Ordering::Acquire) == 0 {
                 peers.remove(&ip);
             }
         }
     }
+    fn release_peer_request(&self, ip: IpAddr, slot: &Peer) {
+        slot.release_request();
+        // Only touch the global peers map if this peer has zero connections
+        // remaining and needs map eviction (rare: request outliving connection).
+        if slot.connections.load(Ordering::Acquire) == 0
+            && slot.requests.load(Ordering::Acquire) == 0
+        {
+            let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(peer) = peers.get(&ip)
+                && peer.connections.load(Ordering::Acquire) == 0
+                && peer.requests.load(Ordering::Acquire) == 0
+            {
+                peers.remove(&ip);
+            }
+        }
+    }
+    #[inline]
+    fn active_requests(&self) -> usize {
+        self.active_requests.0.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn try_acquire_request(&self) -> Result<(), StatusCode> {
+        let limit = self.limits.active_requests as usize;
+        self.active_requests
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .map(|_| ())
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
+    #[inline]
+    fn release_request(&self) {
+        self.active_requests.0.fetch_sub(1, Ordering::Release);
+    }
+
     fn status(&self) -> Status {
         let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
         let generation = self.generation();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_secs());
+        let (mut total_requests, mut total_completed, mut total_partial) = (
+            load(&self.stats.0.requests),
+            load(&self.stats.0.completed),
+            load(&self.stats.0.partial),
+        );
+        for worker in &self.workers {
+            let (r, c, p) = worker.request_totals();
+            total_requests = total_requests.saturating_add(r);
+            total_completed = total_completed.saturating_add(c);
+            total_partial = total_partial.saturating_add(p);
+        }
         Status {
+            tls_sessions: generation.tls_sessions.snapshot(),
+            frontend_workers: self.workers.len(),
+            tarpit: self.tarpits.snapshot(),
+            workers: self
+                .workers
+                .iter()
+                .enumerate()
+                .map(|(index, stats)| stats.snapshot(index))
+                .collect(),
+            worker_failed: self.worker_failed.load(Ordering::Acquire),
+            handoff_rejected: load(&self.stats.0.handoff_rejected),
             ready: !self.stop.is_cancelled()
-                && load(&self.stats.listeners_under_pressure) == 0
+                && load(&self.stats.0.listeners_under_pressure) == 0
                 && generation
                     .tls_expiry_unix
                     .is_none_or(|expiry| i64::try_from(now).is_ok_and(|now| expiry > now)),
             generation: generation.id,
-            accept_errors: load(&self.stats.accept_errors),
-            accept_resource_errors: load(&self.stats.accept_resource_errors),
-            control_accept_errors: load(&self.stats.control_accept_errors),
-            listeners_under_pressure: load(&self.stats.listeners_under_pressure),
+            accept_errors: load(&self.stats.0.accept_errors),
+            accept_resource_errors: load(&self.stats.0.accept_resource_errors),
+            control_accept_errors: load(&self.stats.0.control_accept_errors),
+            listeners_under_pressure: load(&self.stats.0.listeners_under_pressure),
             connections: self.limits.connections as usize - self.connections.available_permits(),
-            active_requests: self.limits.active_requests as usize
-                - self.requests.available_permits(),
+            active_requests: self.active_requests(),
             upstream_connections: self.limits.upstream_connections as usize
                 - self.upstream_connections.available_permits(),
             buffer_reserved_bytes: self
@@ -351,29 +969,68 @@ impl State {
                 .saturating_sub(self.spool_bytes.available_permits() as u64),
             spool_uploads_active: self.limits.spool_uploads as usize
                 - self.spool_uploads.available_permits(),
+            fpm_buffered_responses_active: self.limits.fpm_buffered_responses as usize
+                - self.fpm_responses.available_permits(),
             blocking_tasks_active: generation.config.runtime().blocking_tasks as usize
                 - self.blocking.available_permits(),
+            authentication_tasks_active: crate::auth::concurrency(
+                generation.config.runtime().blocking_tasks,
+            ) - self.authentication.available_permits(),
+            tunnel_checks_active: crate::tunnel::concurrency(
+                generation.config.runtime().blocking_tasks,
+            ) - self.tunnel_checks.available_permits(),
+            health_checks_active: health_concurrency(&self.limits)
+                - self.health_checks.available_permits(),
             handshakes_active: self.limits.handshakes as usize
                 - self.handshakes.available_permits(),
-            accepted: load(&self.stats.accepted),
-            rejected: load(&self.stats.rejected),
-            requests: load(&self.stats.requests),
-            completed: load(&self.stats.completed),
-            partial: load(&self.stats.partial),
+            accepted: load(&self.stats.0.accepted),
+            rejected: load(&self.stats.0.rejected),
+            requests: total_requests,
+            completed: total_completed,
+            partial: total_partial,
             dropped_logs: self.dropped_logs.dropped_lines(),
             tls_expiry_unix: generation.tls_expiry_unix,
             tls_expiring_within_30_days: generation.tls_expiry_unix.is_some_and(|expiry| {
                 i64::try_from(now.saturating_add(30 * 86400))
                     .is_ok_and(|threshold| expiry <= threshold)
             }),
-            pools_total: generation.pools.len(),
+            pools_total: generation.pools.len() + generation.websocket_pools.len(),
+            balancers_total: generation.balancers.len() + generation.websocket_balancers.len(),
+            balancers: generation
+                .balancers
+                .iter()
+                .map(|(key, group)| (key, group, false))
+                .chain(
+                    generation
+                        .websocket_balancers
+                        .iter()
+                        .map(|(key, group)| (key, group, true)),
+                )
+                .take(32)
+                .map(|(&(site, route), group, websocket_only)| BalancerStatus {
+                    site,
+                    route,
+                    websocket_only,
+                    stats: group.snapshot(),
+                })
+                .collect(),
+            status_truncated: generation.pools.len() + generation.websocket_pools.len() > 128
+                || generation.balancers.len() + generation.websocket_balancers.len() > 32,
             pools: generation
                 .pools
                 .iter()
+                .map(|(key, pool)| (key, pool, false))
+                .chain(
+                    generation
+                        .websocket_pools
+                        .iter()
+                        .map(|(key, pool)| (key, pool, true)),
+                )
                 .take(128)
-                .map(|(&(site, route), pool)| PoolStatus {
+                .map(|(&(site, route), pool, websocket_only)| PoolStatus {
                     site,
                     route,
+                    websocket_only,
                     stats: pool.snapshot(),
                 })
                 .collect(),
@@ -390,43 +1047,70 @@ impl State {
 struct ConnectionLease {
     state: Arc<State>,
     peer: IpAddr,
+    peer_slot: Arc<Peer>,
     _permit: OwnedSemaphorePermit,
     _buffer: OwnedSemaphorePermit,
 }
 impl Drop for ConnectionLease {
     fn drop(&mut self) {
-        self.state.release_peer(self.peer, true);
+        self.state.release_peer_connection(self.peer);
     }
 }
 
+enum RequestAdmission {
+    Normal { buffer_bytes: u32 },
+    Tarpit(tarpit::Lease),
+}
 struct RequestLease {
     state: Arc<State>,
     peer: IpAddr,
-    _permit: OwnedSemaphorePermit,
-    _buffer: OwnedSemaphorePermit,
+    peer_slot: Arc<Peer>,
+    admission: RequestAdmission,
     id: u64,
     generation: u64,
-    access_log: bool,
     site: usize,
+    worker_id: u16,
     status: u16,
-    bytes: Arc<AtomicU64>,
+    bytes: u64,
+    committed: bool,
     complete: bool,
-    committed: Arc<AtomicBool>,
-    started: std::time::Instant,
+    started: Option<std::time::Instant>,
+}
+impl RequestLease {
+    #[inline]
+    pub(super) fn add_bytes(&mut self, count: u64) {
+        self.bytes = self.bytes.saturating_add(count);
+    }
+    #[inline]
+    pub(super) fn mark_committed(&mut self) {
+        self.committed = true;
+    }
+    #[inline]
+    pub(super) fn is_committed(&self) -> bool {
+        self.committed
+    }
 }
 impl Drop for RequestLease {
     fn drop(&mut self) {
-        self.state.release_peer(self.peer, false);
-        let counter = if self.complete {
-            &self.state.stats.completed
+        if let RequestAdmission::Normal { buffer_bytes } = self.admission {
+            self.state.release_peer_request(self.peer, &self.peer_slot);
+            self.state.buffers.add_permits(buffer_bytes as usize);
+            self.state.release_request();
+        }
+        if let Some(worker) = self.state.workers.get(usize::from(self.worker_id)) {
+            worker.record_outcome(self.complete);
         } else {
-            &self.state.stats.partial
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-        if self.access_log {
+            let counter = if self.complete {
+                &self.state.stats.0.completed
+            } else {
+                &self.state.stats.0.partial
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(started) = self.started {
             tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
-                site = self.site, status = self.status, body_bytes_submitted = self.bytes.load(Ordering::Relaxed), complete = self.complete,
-                elapsed_us = self.started.elapsed().as_micros() as u64);
+                site = self.site, status = self.status, body_bytes_submitted = self.bytes, complete = self.complete,
+                elapsed_us = started.elapsed().as_micros() as u64);
         }
     }
 }
@@ -435,16 +1119,27 @@ impl Drop for RequestLease {
 struct SocketIdentity {
     peer: std::net::SocketAddr,
     local: std::net::SocketAddr,
+    listener: usize,
 }
 
 struct RequestContext {
+    private_response: std::cell::Cell<bool>,
+    prepared: Option<Representation>,
+    resolved_script: Option<String>,
+    static_selected: bool,
     endpoints: SocketIdentity,
+    client_ip: IpAddr,
     body_limit: u64,
+    http1_keepalive_requests: Option<u32>,
+    upload_policy: config::UploadPolicy,
     response_headers_applied: bool,
+    omit_proxy_etag: bool,
     generation: Arc<Generation>,
     site: usize,
-    route: usize,
+    route: Option<usize>,
+    agent_policy: bool,
     target: Target,
+    host: String,
     method: Method,
     version: Version,
     uri: Uri,
@@ -455,14 +1150,242 @@ struct RequestContext {
 }
 
 impl RequestContext {
+    fn route_flags(&self) -> Option<RouteFlags> {
+        self.route.and_then(|route| {
+            self.generation
+                .route_flags
+                .get(self.site)
+                .and_then(|routes| routes.get(route))
+                .copied()
+        })
+    }
+
+    fn response_timeout(&self) -> Duration {
+        let default = self.lease.state.limits.progress_timeout_seconds;
+        if self.static_selected {
+            return seconds(default);
+        }
+        let timeout = self
+            .route_flags()
+            .and_then(|flags| flags.response_timeout_seconds)
+            .unwrap_or(default);
+        seconds(timeout)
+    }
+
+    fn needs_prepare_handler(&self) -> bool {
+        if let Some(meta) = self.generation.sites_meta.get(self.site)
+            && (meta.has_auth || meta.has_read_only)
+        {
+            return true;
+        }
+        if self.is_tarpit() || self.agent_policy {
+            return false;
+        }
+        self.route_flags().is_some_and(|flags| {
+            flags.is_admin
+                || flags.is_fpm
+                || (flags.is_static && !matches!(self.method, Method::GET | Method::HEAD))
+        })
+    }
+    /// Runs before 100 Continue, request-body consumption or upstream acquisition.
+    async fn authenticate(&self) -> Option<Representation> {
+        let policy = self.generation.auth.get(self.site)?.as_ref()?;
+        let status = match policy
+            .check(
+                &self.headers,
+                self.lease.state.blocking.clone(),
+                self.lease.state.authentication.clone(),
+            )
+            .await
+        {
+            Ok(true) => return None,
+            Ok(false) => StatusCode::UNAUTHORIZED,
+            Err(status) => status,
+        };
+        self.lease
+            .state
+            .stats
+            .0
+            .rejected
+            .fetch_add(1, Ordering::Relaxed);
+        let mut response = empty(status);
+        if status == StatusCode::UNAUTHORIZED {
+            response
+                .headers
+                .insert(header::WWW_AUTHENTICATE, policy.challenge.clone());
+        }
+        Some(response)
+    }
+
+    fn static_request(&self) -> Result<StaticRequest<'_>, StatusCode> {
+        let site = self
+            .generation
+            .config
+            .sites()
+            .nth(self.site)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(StaticRequest {
+            access: crate::static_files::ResourceAccess {
+                client_ip: self.client_ip,
+                peer: self.endpoints.peer,
+                local: self.endpoints.local,
+                private_response: &self.private_response,
+            },
+            buffers: self.lease.state.buffers.clone(),
+            method: &self.method,
+            uri: &self.uri,
+            target: &self.target,
+            headers: &self.headers,
+            public_origin: &site.public_origin,
+            well_known: &site.well_known,
+            site,
+            host: &self.host,
+            route: self.route_key()?.1,
+            redirect_limit: (self.generation.config.limits().request_target_bytes as usize)
+                .min((self.generation.config.limits().header_bytes as usize).saturating_sub(512)),
+        })
+    }
+
+    /// Authenticate and select existing static resources before body/upstream admission.
+    async fn prepare_handler(&mut self) -> Option<Representation> {
+        if let Some(denial) = self.authenticate().await {
+            return Some(denial);
+        }
+        if let Some(Some(guard)) = self.generation.read_only.get(self.site)
+            && !guard.exempt(&self.method, self.target.file_path())
+        {
+            let check = guard.clone().check(self.lease.state.blocking.clone());
+            let result = tokio::select! {
+                _ = self.lease.state.stop.cancelled() => Err(StatusCode::SERVICE_UNAVAILABLE),
+                _ = self.generation.retired.cancelled() => Err(StatusCode::MISDIRECTED_REQUEST),
+                result = tokio::time::timeout(seconds(self.lease.state.limits.progress_timeout_seconds), check) => result.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE)),
+            };
+            if let Err(status) = result {
+                return Some(empty(status));
+            }
+        }
+        if self.is_tarpit() || self.agent_policy {
+            return None;
+        }
+        let key = self.route.map(|route| (self.site, route))?;
+        if self
+            .generation
+            .config
+            .sites()
+            .nth(self.site)
+            .and_then(|site| site.routes.get(key.1))
+            .is_some_and(|route| matches!(route.get_ref().handler, Handler::Static { .. }))
+            && !matches!(self.method, Method::GET | Method::HEAD)
+        {
+            return Some(empty(StatusCode::METHOD_NOT_ALLOWED));
+        }
+        if let Some(page) = self.generation.admin.get(&key) {
+            return page.validate(self).err().map(empty);
+        }
+        if !self.generation.fpm.contains_key(&key) {
+            return None;
+        }
+        let files = self.generation.files.get(&key)?;
+        enum Selection {
+            Static(Option<Representation>),
+            Script(String),
+        }
+        let approved = self.generation.fpm.get(&key)?.approved_scripts.clone();
+        let approved_mode = !approved.is_empty();
+        let selection = async {
+            let request = self.static_request()?;
+            let Handler::Fastcgi {
+                script_name,
+                path_info,
+                ..
+            } = &request.site.routes[key.1].get_ref().handler
+            else {
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            if !approved.is_empty()
+                && let Some(name) = files
+                    .prepare_approved_script(
+                        request,
+                        self.lease.state.blocking.clone(),
+                        approved,
+                        *path_info,
+                    )
+                    .await?
+            {
+                return Ok(Selection::Script(name));
+            }
+            let selected = files
+                .prepare_controller(
+                    self.static_request()?,
+                    self.lease.state.blocking.clone(),
+                    script_name,
+                )
+                .await?;
+            if selected.is_none() && !self.static_request()?.permits_resolved(script_name) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            Ok(Selection::Static(selected))
+        };
+        let result = tokio::select! {
+            _ = self.lease.state.stop.cancelled() => Err(StatusCode::SERVICE_UNAVAILABLE),
+            _ = self.generation.retired.cancelled() => Err(StatusCode::MISDIRECTED_REQUEST),
+            result = tokio::time::timeout(seconds(self.lease.state.limits.progress_timeout_seconds), selection) => result.unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT)),
+        };
+        match result {
+            Ok(Selection::Static(Some(response))) => {
+                self.static_selected = true;
+                self.prepared = Some(response);
+                None
+            }
+            Ok(Selection::Static(None)) => {
+                if approved_mode {
+                    fpm::parameters(self, 0).err().map(empty)
+                } else {
+                    None
+                }
+            }
+            Ok(Selection::Script(name)) => {
+                self.resolved_script = Some(name);
+                fpm::parameters(self, 0).err().map(empty)
+            }
+            Err(status) => Some(empty(status)),
+        }
+    }
+
+    fn tarpit_deadline(&self) -> Option<tokio::time::Instant> {
+        match &self.lease.admission {
+            RequestAdmission::Tarpit(lease) => Some(lease.deadline),
+            _ => None,
+        }
+    }
+    fn is_tarpit(&self) -> bool {
+        matches!(self.lease.admission, RequestAdmission::Tarpit(_))
+    }
+    fn route_key(&self) -> Result<(usize, usize), StatusCode> {
+        self.route
+            .map(|route| (self.site, route))
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
     fn is_proxy(&self) -> bool {
-        self.is_streaming() && !self.generation.fpm.contains_key(&(self.site, self.route))
+        !self.static_selected
+            && !self.is_tarpit()
+            && !self.agent_policy
+            && self
+                .route_flags()
+                .is_some_and(|flags| flags.is_streaming && !flags.is_fpm && !flags.is_phpd)
     }
     fn is_streaming(&self) -> bool {
-        self.generation.pools.contains_key(&(self.site, self.route))
+        !self.static_selected
+            && !self.is_tarpit()
+            && !self.agent_policy
+            && self.route_flags().is_some_and(|flags| flags.is_streaming)
     }
+    #[allow(clippy::too_many_arguments)]
     fn begin(
         state: &Arc<State>,
+        generation: &Arc<Generation>,
+        peer_slot: &Arc<Peer>,
+        worker_id: u16,
         identity: (SocketIdentity, Option<&str>),
         method: Method,
         uri: Uri,
@@ -479,16 +1402,34 @@ impl RequestContext {
         if headers.len() > limits.header_count as usize {
             return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
         }
-        let header_bytes = headers
-            .iter()
-            .try_fold(0usize, |size, (name, value)| {
-                size.checked_add(name.as_str().len() + value.as_bytes().len() + 4)
-            })
-            .ok_or(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)?;
+        let mut header_bytes = 0usize;
+        let mut auth_count = 0u8;
+        let mut cl_count = 0u8;
+        let mut cl_value: Option<&HeaderValue> = None;
+        let mut expect_count = 0u8;
+        let mut expect_valid = true;
+        for (name, value) in &headers {
+            header_bytes = header_bytes
+                .checked_add(name.as_str().len() + value.as_bytes().len() + 4)
+                .ok_or(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)?;
+            if name == header::AUTHORIZATION {
+                auth_count = auth_count.saturating_add(1);
+            } else if name == header::CONTENT_LENGTH {
+                cl_count = cl_count.saturating_add(1);
+                if cl_value.is_none() {
+                    cl_value = Some(value);
+                }
+            } else if name == header::EXPECT {
+                expect_count = expect_count.saturating_add(1);
+                if !value.as_bytes().eq_ignore_ascii_case(b"100-continue") {
+                    expect_valid = false;
+                }
+            }
+        }
         if header_bytes > limits.header_bytes as usize {
             return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
         }
-        if uri.to_string().len() > limits.request_target_bytes as usize {
+        if uri_byte_len(&uri) > limits.request_target_bytes as usize {
             return Err(StatusCode::URI_TOO_LONG);
         }
         if !matches!(
@@ -497,146 +1438,400 @@ impl RequestContext {
         ) {
             return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED);
         }
-        let host = routing::hostname(&headers, &uri, version)?;
-        let generation = state.generation();
-        let site_index = *generation.hosts.get(&host).ok_or(StatusCode::NOT_FOUND)?;
+        // Authorization is not a list field. Joining or choosing one of several
+        // occurrences lets frontend and upstream authentication disagree.
+        if auth_count > 1 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let host = routing::hostname_cow(&headers, &uri, version)?;
+        let site_index = generation
+            .site_for_normalized(&host, endpoints.listener)
+            .ok_or(StatusCode::NOT_FOUND)?;
         if let Some(sni) = sni
-            && generation.hosts.get(sni) != Some(&site_index)
+            && generation.site_for(sni, endpoints.listener) != Some(site_index)
         {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
-        *response_policy = Some(response_headers::Selection {
-            generation: generation.clone(),
-            site: site_index,
-            route: None,
-        });
-        let site = generation
-            .config
-            .sites()
-            .nth(site_index)
-            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        let head = method == Method::HEAD;
+        let fail = |status: StatusCode,
+                    response_policy: &mut Option<response_headers::Selection>,
+                    route: Option<usize>,
+                    agent_policy: bool,
+                    private_response: bool|
+         -> StatusCode {
+            *response_policy = Some(response_headers::Selection {
+                generation: generation.clone(),
+                site: site_index,
+                route,
+                agent_policy,
+                head,
+                private_response,
+            });
+            status
+        };
+        let site = generation.config.sites().nth(site_index).ok_or_else(|| {
+            fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                response_policy,
+                None,
+                false,
+                false,
+            )
+        })?;
         let body_limit = site.limits.body_bytes.unwrap_or(limits.body_bytes);
-        if !site.access.permits(peer) {
-            return Err(StatusCode::FORBIDDEN);
+        let mut policy_private = site.basic_auth.is_some()
+            || site.access.allow.is_some()
+            || !site.access.deny.is_empty();
+        let http1_keepalive_requests = site.limits.http1_keepalive_requests;
+        let client_ip = crate::client_ip::resolve(site.client_ip.as_ref(), peer, &headers)
+            .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+        if !site.access.permits(client_ip) {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                response_policy,
+                None,
+                false,
+                policy_private,
+            ));
         }
-        if method == Method::CONNECT {
-            return Err(StatusCode::METHOD_NOT_ALLOWED);
+        if method == Method::CONNECT || method.as_str().eq_ignore_ascii_case("TRACE") {
+            return Err(fail(
+                StatusCode::METHOD_NOT_ALLOWED,
+                response_policy,
+                None,
+                false,
+                policy_private,
+            ));
         }
         if uri.path() == "*" {
-            return Err(if method == Method::OPTIONS {
+            let status = if method == Method::OPTIONS {
                 StatusCode::METHOD_NOT_ALLOWED
             } else {
                 StatusCode::BAD_REQUEST
-            });
+            };
+            return Err(fail(status, response_policy, None, false, policy_private));
         }
-        let mut target = routing::target(uri.path())?;
+        let mut target =
+            routing::target_with_encoded_slashes(uri.path(), site.preserve_encoded_slashes)
+                .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
         if site.merge_slashes {
             target.merge_slashes();
         }
-        let selected = routing::select(site, &target.route_path);
-        if let Some(policy) = response_policy {
-            policy.route = selected.map(|(index, _)| index);
+        match routing::check_and_guarded_url(
+            &site.url_access,
+            &target,
+            client_ip,
+            endpoints.peer,
+            endpoints.local,
+        ) {
+            Ok(guarded) => {
+                policy_private |= guarded;
+            }
+            Err(status) => {
+                policy_private = true;
+                return Err(fail(status, response_policy, None, false, policy_private));
+            }
         }
+        let selected = generation.route_indices[site_index]
+            .select_target(site, &target, &host)
+            .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+        let agent_policy = site.agent_policy.is_some()
+            && crate::agent::path(&target.route_path)
+            && target.same_paths();
+
+        let policy_route = selected.map(|(index, _)| index);
+        let policy_agent = agent_policy;
+        policy_private |= selected.is_some_and(|(_, route)| {
+            route.access.allow.is_some() || !route.access.deny.is_empty()
+        });
         let delegated = selected
             .is_some_and(|(_, route)| matches!(route.handler, Handler::ApacheFallback { .. }));
-        if !delegated && routing::protected(&target.file_path, &site.well_known) {
-            return Err(StatusCode::FORBIDDEN);
+        if !delegated
+            && !agent_policy
+            && !selected.is_some_and(|(_, route)| matches!(route.handler, Handler::Tarpit { .. }))
+            && routing::protected(target.file_path(), &site.well_known)
+        {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
         }
-        let (route_index, route) = selected.ok_or(StatusCode::NOT_FOUND)?;
-        if !route.access.permits(peer) {
-            return Err(StatusCode::FORBIDDEN);
+        if selected.is_none() && !agent_policy {
+            return Err(fail(
+                StatusCode::NOT_FOUND,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
         }
-        match &route.handler {
-            Handler::Deny => return Err(StatusCode::FORBIDDEN),
-            Handler::Proxy {
-                websocket: false, ..
+        let route_index = selected.map(|(index, _)| index);
+        let route = selected.map(|(_, route)| route);
+        if sni.is_none() && site.requires_tls() {
+            return Err(fail(
+                StatusCode::MISDIRECTED_REQUEST,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
+        }
+        let upload_policy = route
+            .map(|r| r.upload)
+            .unwrap_or_default()
+            .resolve(site.limits.upload.resolve(limits.upload));
+        if route.is_some_and(|r| !r.access.permits(client_ip)) {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
+        }
+        if agent_policy && !matches!(method, Method::GET | Method::HEAD) {
+            return Err(fail(
+                StatusCode::METHOD_NOT_ALLOWED,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
+        }
+        match route.map(|r| &r.handler) {
+            Some(Handler::Deny) => {
+                return Err(fail(
+                    StatusCode::FORBIDDEN,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
             }
-            | Handler::ApacheFallback {
-                websocket: false, ..
-            } if proxy::websocket::requested(&headers) => return Err(StatusCode::BAD_REQUEST),
-            Handler::Static { .. } if !matches!(method, Method::GET | Method::HEAD) => {
-                return Err(StatusCode::METHOD_NOT_ALLOWED);
+            Some(
+                Handler::Proxy {
+                    websocket: false, ..
+                }
+                | Handler::ApacheFallback {
+                    websocket: false, ..
+                },
+            ) if proxy::websocket::requested(&headers) => {
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
+            Some(Handler::Static { .. })
+                if site.read_only.is_none() && !matches!(method, Method::GET | Method::HEAD) =>
+            {
+                return Err(fail(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
             }
             _ => {}
         }
-        let preserve_authority = delegated
-            || matches!(
-                route.handler,
-                Handler::Proxy {
-                    authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
-                    ..
-                }
-            );
+        let preserve_authority = !agent_policy
+            && (delegated
+                || matches!(
+                    route.map(|r| &r.handler),
+                    Some(
+                        Handler::Proxy {
+                            authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
+                            ..
+                        } | Handler::Fastcgi {
+                            authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
+                            ..
+                        }
+                    )
+                ));
         let validated_authority = if preserve_authority {
-            Some(routing::validated_request_authority(
-                &headers,
-                &uri,
-                version,
-                &site.public_origin,
-            )?)
+            Some(
+                routing::validated_request_authority(&headers, &uri, version, &site.public_origin)
+                    .map_err(|s| {
+                        fail(
+                            s,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        )
+                    })?,
+            )
         } else {
             None
         };
-        if headers.get_all(header::CONTENT_LENGTH).iter().count() > 1 {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        if let Some(length) = headers.get(header::CONTENT_LENGTH) {
-            if length.is_empty() || !length.as_bytes().iter().all(u8::is_ascii_digit) {
-                return Err(StatusCode::BAD_REQUEST);
+        if let Some(length) = cl_value {
+            if cl_count > 1
+                || length.is_empty()
+                || !length.as_bytes().iter().all(u8::is_ascii_digit)
+            {
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
             }
             let length = length
                 .to_str()
                 .ok()
                 .and_then(|s| s.parse::<u64>().ok())
-                .ok_or(StatusCode::BAD_REQUEST)?;
+                .ok_or_else(|| {
+                    fail(
+                        StatusCode::BAD_REQUEST,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    )
+                })?;
             if length > body_limit {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                return Err(fail(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
             }
         }
-        if headers.contains_key(header::EXPECT)
-            && (headers.get_all(header::EXPECT).iter().count() != 1
-                || !headers
-                    .get(header::EXPECT)
-                    .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"100-continue")))
-        {
-            return Err(StatusCode::EXPECTATION_FAILED);
+        if expect_count > 0 && (expect_count > 1 || !expect_valid) {
+            return Err(fail(
+                StatusCode::EXPECTATION_FAILED,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
         }
-        let permit = state
-            .requests
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let buffer = state.buffer(limits.stream_buffer_bytes.saturating_mul(2))?;
-        state.peer(peer, false)?;
-        state.stats.requests.fetch_add(1, Ordering::Relaxed);
-        let id = state
-            .stats
-            .request_ids
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
+        let tag = route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { tag_peer: true }));
+        let tagged = state.tarpits.divert(generation.id, site_index, peer, tag);
+        let admission =
+            if tagged || route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { .. })) {
+                RequestAdmission::Tarpit(state.tarpits.acquire(peer).map_err(|s| {
+                    fail(
+                        s,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    )
+                })?)
+            } else {
+                state.try_acquire_request().map_err(|s| {
+                    fail(
+                        s,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    )
+                })?;
+                let buffer_bytes = limits.stream_buffer_bytes.saturating_mul(2);
+                let buffer_permit = match state.buffers.try_acquire_many(buffer_bytes) {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        state.release_request();
+                        return Err(fail(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
+                };
+                if let Err(status) = peer_slot.try_acquire_request(limits.per_peer_requests) {
+                    drop(buffer_permit);
+                    state.release_request();
+                    return Err(fail(
+                        status,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
+                buffer_permit.forget();
+                RequestAdmission::Normal { buffer_bytes }
+            };
+        if let Some(worker) = state.workers.get(usize::from(worker_id)) {
+            worker.record_request();
+        } else {
+            state.stats.0.requests.fetch_add(1, Ordering::Relaxed);
+        }
+        let access_log = generation.config.logging().access;
+        let id = if access_log {
+            state
+                .stats
+                .0
+                .request_ids
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+        } else {
+            0
+        };
+        let started = access_log.then(std::time::Instant::now);
+        let needs_host = matches!(
+            route.map(|r| &r.handler),
+            Some(
+                Handler::Static { .. }
+                    | Handler::Fastcgi { .. }
+                    | Handler::Redirect {
+                        authority_policy: config::RedirectAuthority::ValidatedName,
+                        ..
+                    }
+            )
+        );
+        let host = if needs_host {
+            host.into_owned()
+        } else {
+            String::new()
+        };
         let lease = RequestLease {
             state: state.clone(),
             peer,
-            _permit: permit,
-            _buffer: buffer,
+            peer_slot: peer_slot.clone(),
+            admission,
             id,
             generation: generation.id,
-            access_log: generation.config.logging().access,
             site: site_index,
+            worker_id,
             status: 500,
-            bytes: Arc::new(AtomicU64::new(0)),
+            bytes: 0,
+            committed: false,
             complete: false,
-            committed: Arc::new(AtomicBool::new(false)),
-            started: std::time::Instant::now(),
+            started,
         };
         let mut context = Self {
+            private_response: std::cell::Cell::new(policy_private),
+            prepared: None,
+            resolved_script: None,
+            static_selected: false,
             endpoints,
+            client_ip,
             body_limit,
+            http1_keepalive_requests,
+            upload_policy,
             response_headers_applied: false,
+            omit_proxy_etag: false,
             validated_authority,
-            generation,
+            generation: generation.clone(),
             site: site_index,
             route: route_index,
+            agent_policy,
+            host,
             target,
             method,
             version,
@@ -645,14 +1840,27 @@ impl RequestContext {
             secure: sni.is_some(),
             lease,
         };
-        if context
-            .generation
-            .fpm
-            .contains_key(&(context.site, context.route))
+        // Approved script identity is resolved by prepare_handler before body
+        // admission. Fixed mappings can still validate their URL immediately.
+        if context.is_streaming()
+            && context.route_flags().is_some_and(|flags| flags.is_fpm)
+            && context.route.is_some_and(|route| {
+                context
+                    .generation
+                    .fpm
+                    .get(&(context.site, route))
+                    .is_some_and(|mapping| mapping.approved_scripts.is_empty())
+            })
             && let Err(status) = fpm::parameters(&context, 0)
         {
             context.lease.status = status.as_u16();
-            return Err(status);
+            return Err(fail(
+                status,
+                response_policy,
+                policy_route,
+                policy_agent,
+                policy_private,
+            ));
         }
         Ok(context)
     }
@@ -662,17 +1870,127 @@ impl RequestContext {
             return false;
         }
         self.response_headers_applied = true;
-        response_headers::Selection {
-            generation: self.generation.clone(),
-            site: self.site,
-            route: Some(self.route),
+        let failed = response_headers::apply_for_generation(
+            &self.generation,
+            self.site,
+            self.route,
+            self.agent_policy,
+            self.method == Method::HEAD,
+            self.private_response.get(),
+            response,
+            self.omit_proxy_etag,
+        );
+        if self.route_flags().is_some_and(|flags| flags.is_admin)
+            && let Some(page) = self
+                .route
+                .and_then(|route| self.generation.admin.get(&(self.site, route)))
+        {
+            page.secure_headers(response);
         }
-        .apply(response)
+        if self.is_tarpit()
+            || self
+                .generation
+                .sites_meta
+                .get(self.site)
+                .is_some_and(|meta| meta.has_auth)
+        {
+            response_headers::protect_private_response(response);
+        }
+        failed
     }
+    fn try_representation_sync(&mut self) -> Option<Result<Representation, StatusCode>> {
+        if let Some(response) = self.prepared.take() {
+            return Some(Ok(response));
+        }
+        if let RequestAdmission::Tarpit(lease) = &self.lease.admission {
+            return Some(Ok(lease.representation(self.method == Method::HEAD)));
+        }
+        if self.agent_policy {
+            let Some(Some(bytes)) = self.generation.agent_policies.get(self.site) else {
+                return Some(Err(StatusCode::INTERNAL_SERVER_ERROR));
+            };
+            return Some(crate::agent::representation(
+                bytes.clone(),
+                &self.method,
+                &self.headers,
+            ));
+        }
+        let key = match self.route_key() {
+            Ok(key) => key,
+            Err(status) => return Some(Err(status)),
+        };
+        if let Some(page) = self.generation.admin.get(&key) {
+            return Some(page.respond(self));
+        }
+        let Some(site) = self.generation.config.sites().nth(self.site) else {
+            return Some(Err(StatusCode::INTERNAL_SERVER_ERROR));
+        };
+        let Some(route) = site.routes.get(key.1).map(|entry| entry.get_ref()) else {
+            return Some(Err(StatusCode::INTERNAL_SERVER_ERROR));
+        };
+        if let Handler::Redirect {
+            status,
+            authority_policy,
+            query,
+            location: raw_location,
+            ..
+        } = &route.handler
+        {
+            let Ok(code) = StatusCode::from_u16(*status) else {
+                return Some(Err(StatusCode::INTERNAL_SERVER_ERROR));
+            };
+            let location = if let Some(cached) = self
+                .generation
+                .redirect_locations
+                .get(self.site)
+                .and_then(|routes| routes.get(key.1))
+                .and_then(|v| v.as_ref())
+                && (*query == config::RedirectQuery::Discard
+                    || self.uri.query().is_none()
+                    || raw_location.contains('?'))
+            {
+                cached.clone()
+            } else {
+                let name = (*authority_policy == config::RedirectAuthority::ValidatedName)
+                    .then_some(self.host.as_str());
+                match crate::redirect::location(
+                    route,
+                    &self.target,
+                    &self.uri,
+                    name,
+                    (self.generation.config.limits().request_target_bytes as usize).min(
+                        (self.generation.config.limits().header_bytes as usize).saturating_sub(512),
+                    ),
+                ) {
+                    Ok(location) => location,
+                    Err(status) => return Some(Err(status)),
+                }
+            };
+            let mut response = empty(code);
+            response.headers.insert(header::LOCATION, location);
+            return Some(Ok(response));
+        }
+        None
+    }
+
+    async fn representation_static(&self) -> Result<Representation, StatusCode> {
+        let key = self.route_key()?;
+        self.generation
+            .files
+            .get(&key)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
+            .prepare(self.static_request()?, self.lease.state.blocking.clone())
+            .await
+    }
+
     async fn representation(
-        &self,
+        &mut self,
         upload: Option<proxy::Upload>,
     ) -> Result<Representation, StatusCode> {
+        if let Some(result) = self.try_representation_sync() {
+            return result;
+        }
+        let key = self.route_key()?;
         let site = self
             .generation
             .config
@@ -681,51 +1999,38 @@ impl RequestContext {
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
         let route = site
             .routes
-            .get(self.route)
+            .get(key.1)
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
             .get_ref();
         match &route.handler {
-            Handler::Static { .. } => {
-                self.generation
-                    .files
-                    .get(&(self.site, self.route))
-                    .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-                    .prepare(
-                        StaticRequest {
-                            method: &self.method,
-                            uri: &self.uri,
-                            target: &self.target,
-                            headers: &self.headers,
-                            public_origin: &site.public_origin,
-                            well_known: &site.well_known,
-                        },
-                        self.lease.state.blocking.clone(),
-                    )
-                    .await
-            }
-            Handler::Redirect { status, .. } => {
-                let mut response = empty(
-                    StatusCode::from_u16(*status).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
-                );
-                response.headers.insert(
-                    header::LOCATION,
-                    crate::redirect::location(
-                        route,
-                        &self.target,
-                        &self.uri,
-                        (self.generation.config.limits().request_target_bytes as usize).min(
-                            (self.generation.config.limits().header_bytes as usize)
-                                .saturating_sub(512),
-                        ),
-                    )?,
-                );
-                Ok(response)
-            }
+            Handler::Static { .. } => Box::pin(self.representation_static()).await,
             Handler::Proxy { .. } | Handler::ApacheFallback { .. } => {
-                proxy::respond(self, upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).await
+                Box::pin(proxy::respond(
+                    self,
+                    upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?,
+                ))
+                .await
+            }
+            #[cfg(feature = "experimental-phpd")]
+            Handler::Phpd {
+                authorization,
+                peer_uid,
+                ..
+            } => {
+                Box::pin(phpd::respond(
+                    self,
+                    upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?,
+                    *authorization,
+                    peer_uid.unwrap_or_else(|| rustix::process::geteuid().as_raw()),
+                ))
+                .await
             }
             Handler::Fastcgi { .. } => {
-                fpm::respond(self, upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?).await
+                Box::pin(fpm::respond(
+                    self,
+                    upload.ok_or(StatusCode::INTERNAL_SERVER_ERROR)?,
+                ))
+                .await
             }
             _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
         }
@@ -733,7 +2038,7 @@ impl RequestContext {
 }
 
 fn empty(status: StatusCode) -> Representation {
-    let mut headers = HeaderMap::new();
+    let mut headers = HeaderMap::with_capacity(4);
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -744,6 +2049,7 @@ fn empty(status: StatusCode) -> Representation {
         headers.insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
     }
     Representation {
+        local_error: true,
         status,
         headers,
         payload: Payload::Empty,
@@ -755,14 +2061,23 @@ fn seconds(value: u32) -> Duration {
     Duration::from_secs(u64::from(value))
 }
 
+fn health_concurrency(limits: &Limits) -> usize {
+    (limits.upstream_connections / 2).clamp(1, 2) as usize
+}
+
 /// Run the currently implemented handlers. Unsupported handlers fail activation.
+#[cold]
 pub fn run(path: &Path) -> io::Result<()> {
     let path = path.canonicalize()?;
-    let generation = Arc::new(Generation::prepare(&path, 1)?);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .max_blocking_threads(generation.config.runtime().blocking_tasks as usize)
-        .build()?;
+    let generation = Arc::new(Generation::prepare(&path, 1, None)?);
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(generation.config.runtime().frontend_workers as usize)
+            .thread_name("zubio-io")
+            .enable_all()
+            .max_blocking_threads(generation.config.runtime().blocking_tasks as usize)
+            .build()?,
+    );
     let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .buffered_lines_limit(512)
         .lossy(true)
@@ -781,42 +2096,24 @@ pub fn run(path: &Path) -> io::Result<()> {
         path,
         generation,
         dropped_logs,
+        runtime.clone(),
     )));
-    runtime.shutdown_timeout(shutdown);
+    Arc::try_unwrap(runtime)
+        .map_err(|_| failure("frontend worker retained its runtime"))?
+        .shutdown_timeout(shutdown);
     drop(guard);
     result
 }
 
+#[cold]
 async fn serve(
     path: PathBuf,
     generation: Arc<Generation>,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+    runtime: Arc<tokio::runtime::Runtime>,
 ) -> io::Result<()> {
-    let limits = generation.config.limits().clone();
-    let state = Arc::new(State {
-        generation: RwLock::new(generation.clone()),
-        connections: Arc::new(Semaphore::new(limits.connections as usize)),
-        requests: Arc::new(Semaphore::new(limits.active_requests as usize)),
-        upstream_connections: Arc::new(Semaphore::new(limits.upstream_connections as usize)),
-        spool_bytes: Arc::new(Semaphore::new(
-            usize::try_from(limits.spool_bytes)
-                .map_err(|_| failure("spool budget exceeds platform"))?,
-        )),
-        spool_uploads: Arc::new(Semaphore::new(limits.spool_uploads as usize)),
-        handshakes: Arc::new(Semaphore::new(limits.handshakes as usize)),
-        buffers: Arc::new(Semaphore::new(
-            usize::try_from(limits.buffered_bytes)
-                .map_err(|_| failure("buffer budget exceeds platform"))?,
-        )),
-        blocking: Arc::new(Semaphore::new(
-            generation.config.runtime().blocking_tasks as usize,
-        )),
-        peers: Mutex::new(BTreeMap::new()),
-        limits: limits.clone(),
-        stop: CancellationToken::new(),
-        stats: Counters::default(),
-        dropped_logs,
-    });
+    let state = State::new(generation.clone(), dropped_logs)?;
+    let limits = &state.limits;
     let mut bound = Vec::new();
     for listener in generation.config.listeners() {
         let socket = socket2::Socket::new(
@@ -836,15 +2133,29 @@ async fn serve(
             )
         })?;
         socket.listen(
-            i32::try_from(limits.connections.min(128))
+            i32::try_from(limits.connections.min(1024))
                 .map_err(|_| failure("invalid backlog limit"))?,
         )?;
         bound.push((TcpListener::from_std(socket.into())?, listener.clone()));
     }
     let control = ControlSocket::bind(&generation.config.runtime().directory)?;
+    let workers = workers::Workers::start(
+        runtime,
+        state.clone(),
+        generation.config.listeners().cloned().collect(),
+        generation.config.runtime().worker_queue_capacity as usize,
+    )
+    .await?;
     let mut listeners = JoinSet::new();
-    for (socket, listener) in bound {
-        listeners.spawn_local(accept(socket, listener, state.clone()));
+    generation.start_health(&state);
+    for (index, (socket, listener)) in bound.into_iter().enumerate() {
+        listeners.spawn_local(accept(
+            socket,
+            listener,
+            index,
+            state.clone(),
+            workers.dispatcher.clone(),
+        ));
     }
     let mut signals = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
@@ -854,14 +2165,25 @@ async fn serve(
     let mut retired: Vec<std::sync::Weak<Generation>> = Vec::new();
     // Control has its own backoff but does not contribute to frontend pressure.
     let mut control_backoff = acceptance::Backoff::new(Arc::new(AtomicU64::new(0)));
+    let sessions = state.generation().tls_sessions.clone();
+    let cleanup_sessions = state.limits.tls_sessions.entries != 0
+        && state
+            .generation()
+            .config
+            .listeners()
+            .any(|listener| listener.https);
+    let mut session_cleanup = tokio::time::interval(Duration::from_secs(1));
+    session_cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = state.stop.cancelled() => break,
             _ = signals.recv() => break,
             _ = interrupt.recv() => break,
             _ = hangup.recv() => { let _ = reload(&state, &path, &mut retired).await; }
+            _ = session_cleanup.tick(), if cleanup_sessions => sessions.sweep(),
             accepted = async { control_backoff.wait().await; control.listener.accept().await } => {
                 if let Err(error) = &accepted {
-                    state.stats.control_accept_errors.fetch_add(1, Ordering::Relaxed);
+                    state.stats.0.control_accept_errors.fetch_add(1, Ordering::Relaxed);
                     let class = acceptance::classify(error);
                     if control_backoff.failed(class) || class == acceptance::Failure::Fatal {
                         tracing::error!(target: "zubio", event = "control_accept_error", class = ?class, os_error = error.raw_os_error());
@@ -879,7 +2201,7 @@ async fn serve(
                     let mut command = [0; 16];
                     let result = tokio::time::timeout(Duration::from_secs(2), async { let mut n = 0; loop { if n == command.len() { return Err(failure("control command too long")); } socket.read_exact(&mut command[n..n+1]).await?; n += 1; if command[n-1] == b'\n' { return Ok(n); } } }).await;
                     let response = match result {
-                        Ok(Ok(n)) if &command[..n] == b"status\n" => serde_json::to_vec(&state.status())?,
+                        Ok(Ok(n)) if &command[..n] == b"status\n" => state.status().encoded()?,
                         Ok(Ok(n)) if &command[..n] == b"reload\n" => {
                             let ok = reload(&state, &path, &mut retired).await.is_ok();
                             serde_json::to_vec(&serde_json::json!({ "reloaded": ok, "generation": state.generation().id }))?
@@ -903,10 +2225,16 @@ async fn serve(
     {
         listeners.abort_all();
     }
-    // LocalSet drop cancels any remaining protocol tasks, after the drain deadline.
+    // Workers share the cancellation instant, so their bounded drains run in
+    // parallel. Join them before shutting down the shared IO/blocking runtime.
+    drop(workers);
+    if state.worker_failed.load(Ordering::Acquire) {
+        return Err(failure("frontend worker terminated unexpectedly"));
+    }
     Ok(())
 }
 
+#[cold]
 async fn reload(
     state: &Arc<State>,
     path: &Path,
@@ -927,10 +2255,11 @@ async fn reload(
         .clone()
         .try_acquire_owned()
         .map_err(|_| failure("blocking work budget exhausted"))?;
+    let sessions = current.tls_sessions.clone();
     let candidate = Arc::new(
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            Generation::prepare(&path, id)
+            Generation::prepare(&path, id, Some(sessions))
         })
         .await
         .map_err(|_| failure("candidate preparation failed"))??,
@@ -941,30 +2270,31 @@ async fn reload(
     {
         return Err(failure("listener/runtime/limit changes require restart"));
     }
+    candidate.start_health(state);
+    let new_id = candidate.id;
     *state.generation.write().unwrap_or_else(|p| p.into_inner()) = candidate;
+    state.generation_id.0.store(new_id, Ordering::Release);
     current.retired.cancel();
     retired.push(Arc::downgrade(&current));
     tracing::info!(target: "zubio", event = "reloaded", generation = id);
     Ok(())
 }
 
-async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
-    // The codec configuration owns a date-cache task. Share one per listener,
-    // rather than creating another timer task for every accepted connection.
-    let h1_config = actix_http::ServiceConfig::new(
-        actix_http::KeepAlive::Timeout(seconds(state.limits.idle_timeout_seconds)),
-        seconds(state.limits.header_timeout_seconds),
-        seconds(state.limits.progress_timeout_seconds),
-        options.https,
-        Some(options.address),
-    );
-    let mut tasks = JoinSet::new();
-    let mut backoff = acceptance::Backoff::new(state.stats.listeners_under_pressure.clone());
+async fn accept(
+    listener: TcpListener,
+    options: Listener,
+    index: usize,
+    state: Arc<State>,
+    dispatcher: Arc<workers::Dispatcher>,
+) {
+    let mut backoff = acceptance::Backoff::new(state.stats.0.listeners_under_pressure.clone());
+    let fixed_local = (!options.address.ip().is_unspecified())
+        .then(|| listener.local_addr().ok())
+        .flatten();
     loop {
         tokio::select! {
             biased;
             _ = state.stop.cancelled() => break,
-            _ = tasks.join_next(), if !tasks.is_empty() => {},
             accepted = async { backoff.wait().await; listener.accept().await } => {
                 let (socket, remote) = match accepted {
                     Ok(accepted) => {
@@ -973,9 +2303,9 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
                         accepted
                     }
                     Err(error) => {
-                        state.stats.accept_errors.fetch_add(1, Ordering::Relaxed);
+                        state.stats.0.accept_errors.fetch_add(1, Ordering::Relaxed);
                         let class = acceptance::classify(&error);
-                        if class == acceptance::Failure::Resource { state.stats.accept_resource_errors.fetch_add(1, Ordering::Relaxed); }
+                        if class == acceptance::Failure::Resource { state.stats.0.accept_resource_errors.fetch_add(1, Ordering::Relaxed); }
                         if backoff.failed(class) || class == acceptance::Failure::Fatal {
                             tracing::error!(target: "zubio", event = "listener_accept_error", listener = options.name, class = ?class, os_error = error.raw_os_error());
                         }
@@ -983,42 +2313,30 @@ async fn accept(listener: TcpListener, options: Listener, state: Arc<State>) {
                         continue;
                     }
                 };
+                let accepted_at = tokio::time::Instant::now();
                 let peer = match remote.ip() { IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4), ip => ip };
-                let local = match socket.local_addr() { Ok(local) => local, Err(_) => {state.stats.rejected.fetch_add(1, Ordering::Relaxed); continue;} };
-                let endpoints = SocketIdentity {peer: std::net::SocketAddr::new(peer,remote.port()),local};
-                let permit = state.connections.clone().try_acquire_owned();
-                let buffer = state.buffer(state.limits.header_bytes.saturating_mul(2).saturating_add(state.limits.stream_buffer_bytes.saturating_mul(2)));
-                let lease = match (permit, buffer) {
-                    (Ok(permit), Ok(buffer)) if state.peer(peer, true).is_ok() => ConnectionLease { state: state.clone(), peer, _permit: permit, _buffer: buffer },
-                    _ => { state.stats.rejected.fetch_add(1, Ordering::Relaxed); continue; }
+                let local = match fixed_local {
+                    Some(local) => local,
+                    None => match socket.local_addr() {
+                        Ok(local) => local,
+                        Err(_) => { state.stats.0.rejected.fetch_add(1, Ordering::Relaxed); continue; }
+                    },
                 };
-                state.stats.accepted.fetch_add(1, Ordering::Relaxed);
-                let state = state.clone();
-                let options = options.clone();
-                let h1_config = h1_config.clone();
-                tasks.spawn_local(async move {
-                    let _lease = lease;
-                    let _ = socket.set_nodelay(true);
-                    if options.https {
-                        let Ok(_handshake) = state.handshakes.clone().try_acquire_owned() else { return; };
-                        let generation = state.generation();
-                        let acceptor = tokio_rustls::TlsAcceptor::from(generation.tls.clone());
-                        let Ok(Ok(mut tls)) = tokio::time::timeout(seconds(state.limits.handshake_timeout_seconds), acceptor.accept(socket)).await else { return; };
-                        drop(_handshake);
-                        tls.get_mut().1.set_buffer_limit(Some(state.limits.stream_buffer_bytes as usize));
-                        let Some(sni) = tls.get_ref().1.server_name().map(str::to_owned) else { return; };
-                        if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
-                            supervise(h2::serve(tls, state.clone(), endpoints, sni, generation.clone()), &state, &generation).await;
-                        } else { supervise(h1::serve(tls, state.clone(), endpoints, Some(sni), generation.clone(), h1_config), &state, &generation).await; }
-                    } else {
-                        let generation = state.generation();
-                        supervise(h1::serve(socket, state.clone(), endpoints, None, generation.clone(), h1_config), &state, &generation).await;
-                    }
-                });
+                let endpoints = SocketIdentity {peer: std::net::SocketAddr::new(peer,remote.port()),local,listener:index};
+                let lease = match state.connection(peer) {
+                    Ok(lease) => lease,
+                    Err(_) => { state.stats.0.rejected.fetch_add(1, Ordering::Relaxed); continue; }
+                };
+                let handoff = workers::Socket { socket, endpoints, listener: index, generation: state.generation(), lease, accepted_at };
+                if dispatcher.dispatch(handoff) {
+                    state.stats.0.accepted.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    state.stats.0.handoff_rejected.fetch_add(1, Ordering::Relaxed);
+                    state.stats.0.rejected.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }
-    while tasks.join_next().await.is_some() {}
 }
 
 async fn supervise<F: std::future::Future<Output = io::Result<()>>>(

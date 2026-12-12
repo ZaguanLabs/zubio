@@ -1,0 +1,4 @@
+interface:
+  display_name: "Zubio"
+  short_description: "Configure, operate, migrate, and develop Zubio"
+  default_prompt: "Use $zubio to inspect this Zubio installation and carry out the requested maintenance."

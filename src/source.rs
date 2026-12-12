@@ -34,9 +34,19 @@ pub(crate) fn read_secret_bounded(
     path: &Path,
     limit: u64,
 ) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
-    let mut file = open_regular(path)?;
+    read_secret_file_bounded(open_regular(path)?, limit)
+}
+
+/// Read private material through an already confined regular-file descriptor.
+pub(crate) fn read_secret_file_bounded(
+    mut file: File,
+    limit: u64,
+) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
     let before = file.metadata()?;
-    use std::os::unix::fs::PermissionsExt;
+    if !before.is_file() {
+        return Err(io::Error::other("private material must be a regular file"));
+    }
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     if before.permissions().mode() & 0o027 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -73,6 +83,8 @@ pub(crate) fn read_secret_bounded(
         || before.len() != after.len()
         || before.modified()? != after.modified()?
         || before.permissions().mode() != after.permissions().mode()
+        || before.uid() != after.uid()
+        || before.gid() != after.gid()
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -95,8 +107,8 @@ fn read_file_bounded(file: File, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Open relative components beneath a retained directory descriptor. Symlink
-/// semantics are resolved first; NOFOLLOW component opens then enforce reads.
+/// Resolve beneath a retained directory descriptor. Linux uses atomic openat2
+/// confinement; symlinks and magic links are never followed.
 pub struct ReadRoot {
     directory: std::os::fd::OwnedFd,
 }
@@ -147,12 +159,126 @@ impl ReadRoot {
         )?))
     }
     pub fn new(path: &Path) -> io::Result<Self> {
+        Self::open_directory(path, false)
+    }
+
+    /// Pin an administrator/service-owned namespace that other users cannot replace.
+    pub(crate) fn new_private(path: &Path) -> io::Result<Self> {
+        Self::open_directory(path, true)
+    }
+
+    pub(crate) fn verify_private(&self) -> io::Result<()> {
+        Self::private_directory(&self.directory)
+    }
+
+    /// A mutable control namespace must not itself be a shared sticky directory.
+    pub(crate) fn new_control(path: &Path) -> io::Result<Self> {
+        let root = Self::new_private(path)?;
+        root.verify_control()?;
+        Ok(root)
+    }
+
+    pub(crate) fn verify_control(&self) -> io::Result<()> {
+        let stat = rustix::fs::fstat(&self.directory).map_err(io::Error::from)?;
+        let mode = stat.st_mode;
+        let root_sticky = stat.st_uid == 0 && mode & 0o1000 != 0;
+        if (stat.st_uid != 0 && stat.st_uid != rustix::process::geteuid().as_raw())
+            || (mode & 0o022 != 0 && !root_sticky)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "private namespace ownership or write permissions rejected",
+            ));
+        }
+        if mode & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "control directory is writable by other users",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Metadata-only lookup: an unreadable marker still closes write admission.
+    pub(crate) fn control_file_present(&self, leaf: &Path) -> io::Result<bool> {
+        self.verify_control()?;
+        if leaf.components().count() != 1
+            || !matches!(
+                leaf.components().next(),
+                Some(std::path::Component::Normal(_))
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "control file needs one normal component",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        let file = confined_open(
+            &self.directory,
+            leaf,
+            rustix::fs::OFlags::PATH | rustix::fs::OFlags::CLOEXEC,
+        )
+        .map(File::from);
+        #[cfg(not(target_os = "linux"))]
+        let file = self.open(leaf);
+        let file = match file {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "control marker must be a regular file",
+            ));
+        }
+        Ok(true)
+    }
+
+    fn private_directory(directory: &std::os::fd::OwnedFd) -> io::Result<()> {
+        let stat = rustix::fs::fstat(directory).map_err(io::Error::from)?;
+        let mode = stat.st_mode;
+        let root_sticky = stat.st_uid == 0 && mode & 0o1000 != 0;
+        if (stat.st_uid != 0 && stat.st_uid != rustix::process::geteuid().as_raw())
+            || (mode & 0o022 != 0 && !root_sticky)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "private namespace ownership or write permissions rejected",
+            ));
+        }
+        Ok(())
+    }
+
+    fn open_directory(path: &Path, private: bool) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags};
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
         let relative = path
             .strip_prefix("/")
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "root must be absolute"))?;
+        if relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "root needs normal components",
+            ));
+        }
         let mut directory = rustix::fs::open("/", flags, Mode::empty())?;
+        #[cfg(target_os = "linux")]
+        if !private {
+            let relative = if relative.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                relative
+            };
+            return confined_open(&directory, relative, flags).map(|directory| Self { directory });
+        }
+        if private {
+            Self::private_directory(&directory)?;
+        }
         // Canonicalization alone does not protect against an ancestor being
         // replaced with a symlink before open. Pin every directory component.
         for component in relative.components() {
@@ -163,7 +289,12 @@ impl ReadRoot {
                 ));
             };
             directory = rustix::fs::openat(&directory, name, flags, Mode::empty())?;
+            if private {
+                Self::private_directory(&directory)?;
+            }
         }
+        #[cfg(target_os = "linux")]
+        drop(confined_open(&directory, Path::new("."), flags)?);
         Ok(Self { directory })
     }
 
@@ -181,46 +312,181 @@ impl ReadRoot {
     /// Open beneath the retained directory without following any symlink.
     /// Callers must inspect descriptor metadata before reading regular data.
     pub(crate) fn open(&self, relative: &Path) -> io::Result<File> {
-        use rustix::fs::{Mode, OFlags};
-        let mut parent = self.directory.try_clone()?;
+        #[cfg(not(target_os = "linux"))]
+        use rustix::fs::Mode;
+        use rustix::fs::OFlags;
+        // Path::components removes a trailing separator. Keep the OS directory
+        // requirement so /file/ cannot alias /file after route authorization.
+        let directory_required = relative.as_os_str().as_encoded_bytes().ends_with(b"/");
         if relative.as_os_str().is_empty() {
-            return Ok(File::from(parent));
+            return Ok(File::from(self.directory.try_clone()?));
         }
-        let mut parts = relative.components().peekable();
-        while let Some(part) = parts.next() {
-            let std::path::Component::Normal(name) = part else {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected normal relative discovery components",
-                ));
-            };
-            let last = parts.peek().is_none();
+        if relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected normal relative discovery components",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
             let flags = OFlags::RDONLY
                 | OFlags::CLOEXEC
                 | OFlags::NOFOLLOW
                 | OFlags::NONBLOCK
-                | if last {
-                    OFlags::empty()
-                } else {
+                | if directory_required {
                     OFlags::DIRECTORY
+                } else {
+                    OFlags::empty()
                 };
-            let fd = rustix::fs::openat(&parent, name, flags, Mode::empty())?;
-            if last {
-                return Ok(File::from(fd));
-            }
-            parent = fd;
+            confined_open(&self.directory, relative, flags).map(File::from)
         }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "discovery path has no file",
-        ))
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut parent = self.directory.try_clone()?;
+            let mut parts = relative.components().peekable();
+            while let Some(part) = parts.next() {
+                let std::path::Component::Normal(name) = part else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "expected normal relative discovery components",
+                    ));
+                };
+                let last = parts.peek().is_none();
+                let flags = OFlags::RDONLY
+                    | OFlags::CLOEXEC
+                    | OFlags::NOFOLLOW
+                    | OFlags::NONBLOCK
+                    | if last && !directory_required {
+                        OFlags::empty()
+                    } else {
+                        OFlags::DIRECTORY
+                    };
+                let fd = rustix::fs::openat(&parent, name, flags, Mode::empty())?;
+                if last {
+                    return Ok(File::from(fd));
+                }
+                parent = fd;
+            }
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "discovery path has no file",
+            ))
+        }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn confined_open(
+    directory: &std::os::fd::OwnedFd,
+    path: &Path,
+    flags: rustix::fs::OFlags,
+) -> io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, ResolveFlags};
+    rustix::fs::openat2(
+        directory,
+        path,
+        flags,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kernel_resolution_rejects_magic_links_nonrelative_paths_and_file_slashes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::fd::AsRawFd;
+        let scratch = fixtures::Scratch::new()?;
+        let path = scratch.write("root/file", "public")?;
+        let root = ReadRoot::new(path.parent().ok_or("parent missing")?)?;
+        for path in ["../file", "/file", "file/", "."] {
+            assert!(root.open(Path::new(path)).is_err(), "{path}");
+        }
+        let file = File::open(path)?;
+        let proc = ReadRoot::new(&std::path::PathBuf::from(format!(
+            "/proc/{}/fd",
+            std::process::id()
+        )))?;
+        assert!(proc.open(Path::new(&file.as_raw_fd().to_string())).is_err());
+        assert_eq!(root.read(Path::new("file"), 1024)?, b"public");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kernel_resolution_confines_paths_during_child_directory_rename_races()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let scratch = fixtures::Scratch::new()?;
+        let root_path = scratch.path().join("root");
+        let inside = root_path.join("moving");
+        let outside = scratch.path().join("outside/moving");
+        let tail = Path::new("a/b/c/d/e/f/g/h/escape");
+        std::fs::create_dir_all(inside.join(tail.parent().ok_or("tail parent missing")?))?;
+        std::fs::create_dir_all(outside.parent().ok_or("outside parent missing")?)?;
+        let root = ReadRoot::new(&root_path)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let readers = Arc::new(AtomicUsize::new(0));
+        let ready = Arc::new(Barrier::new(2));
+        let worker = {
+            let stop = stop.clone();
+            let readers = readers.clone();
+            let ready = ready.clone();
+            std::thread::spawn(move || -> io::Result<usize> {
+                let mut cycles = 0;
+                ready.wait();
+                while !stop.load(Ordering::SeqCst) {
+                    std::fs::rename(&inside, &outside)?;
+                    std::fs::write(outside.join(tail), b"outside-only fixture")?;
+                    // Keep the directory outside until every potentially
+                    // in-flight path resolution has returned to its caller.
+                    while readers.load(Ordering::SeqCst) != 0 {
+                        std::thread::yield_now();
+                    }
+                    std::fs::remove_file(outside.join(tail))?;
+                    std::fs::rename(&outside, &inside)?;
+                    cycles += 1;
+                }
+                Ok(cycles)
+            })
+        };
+        ready.wait();
+        let mut escaped = false;
+        for n in 0..20000 {
+            readers.fetch_add(1, Ordering::SeqCst);
+            let opened = root.open(&Path::new("moving").join(tail));
+            readers.fetch_sub(1, Ordering::SeqCst);
+            if opened.is_ok() {
+                escaped = true;
+                break;
+            }
+            if n % 32 == 0 {
+                std::thread::yield_now();
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        let cycles = worker
+            .join()
+            .map_err(|_| io::Error::other("rename fixture panicked"))??;
+        assert!(cycles > 0, "rename fixture did not run");
+        assert!(
+            !escaped,
+            "opened a file that existed only while its parent was outside the root"
+        );
+        Ok(())
+    }
 
     #[test]
     fn root_components_reject_symlinks_and_open_roots_survive_replacement()

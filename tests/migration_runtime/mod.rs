@@ -1,6 +1,59 @@
 #![forbid(unsafe_code)]
 
+mod access_native;
+mod acme_http01_native;
+mod aliases_native;
+mod body_limits_native;
+mod charset_native;
+mod client_ip_header_native;
+mod derived_identity_native;
+mod directory_defaults_native;
+mod directory_native;
+mod directory_symlink_native;
+mod disabled_static_cgi_native;
+mod early_redirect_native;
+mod encoded_slashes_native;
+mod error_responses_native;
+mod fixed_host_native;
+mod host_redirect_native;
+mod http_pool_native;
+mod markdown;
+mod mime_native;
 mod php;
+mod php_application_native;
+mod php_root_controller_native;
+mod protocols_native;
+mod proxy_authorization_native;
+mod proxy_cgi_native;
+mod proxy_content_native;
+mod proxy_environment_native;
+mod proxy_method_directories_native;
+mod proxy_php_handlers_native;
+mod proxy_representation_native;
+mod proxy_translation_native;
+mod read_only_native;
+mod request_headers_native;
+mod retired_packages_native;
+mod retired_static_php_native;
+mod retired_static_phtml_native;
+mod reverse_alias_native;
+mod root_denial_native;
+mod shadowed_proxy_native;
+mod shadowed_redirect_native;
+mod site_charset_native;
+mod sni_native;
+mod ssi_metadata_native;
+mod static_content_native;
+mod static_mime_tokens_native;
+mod static_mount_native;
+mod static_protected_directories_native;
+mod static_redirect;
+mod static_transport_native;
+mod static_unparsed_ssi_native;
+mod static_url_local_native;
+mod tls_lifecycle_native;
+mod url_local_native;
+mod web_admin_native;
 
 use super::real_fpm::{RealFpm, json_response};
 use super::{
@@ -131,8 +184,124 @@ impl Backend {
                             .map(|(_, value)| value.trim())
                     })
                     .unwrap_or_default();
-                let body = format!("target={target}\nhost={host}\n");
-                let (status, extra) = if let Some(status) = target
+                if target == "/http-pool-timeout" {
+                    thread::sleep(Duration::from_secs(2));
+                }
+                let mut body = if target.starts_with("/representation/") {
+                    proxy_representation_native::BODY.to_owned()
+                } else if target.starts_with("/mime/") {
+                    "mime fixture\n".to_owned()
+                } else {
+                    format!("target={target}\nhost={host}\n")
+                };
+                let identity_headers = if target == "/client-ip-header" {
+                    let field = |name: &str| {
+                        head.lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.trim())
+                            .unwrap_or_default()
+                    };
+                    format!(
+                        "X-Echo-Client-IP: {}\r\nX-Echo-Client-Underscore: {}\r\nX-Echo-Proto: {}\r\nX-Echo-Port: {}\r\n",
+                        field("x-fixture-client-ip"),
+                        usize::from(!field("x_fixture_client_ip").is_empty()),
+                        field("x-forwarded-proto"),
+                        field("x-forwarded-port")
+                    )
+                } else if target == "/fixed-host" {
+                    let field = |name: &str| {
+                        head.lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.trim())
+                            .unwrap_or_default()
+                    };
+                    format!(
+                        "X-Echo-Host: {}\r\nX-Echo-Forwarded-Host: {}\r\nX-Echo-Proto: {}\r\nX-Echo-Port: {}\r\nX-Echo-Underscore-Host: {}\r\n",
+                        field("host"),
+                        field("x-forwarded-host"),
+                        field("x-forwarded-proto"),
+                        field("x-forwarded-port"),
+                        usize::from(!field("x_forwarded_host").is_empty())
+                    )
+                } else if target == "/derived-identity" {
+                    let field = |name: &str| {
+                        head.lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.trim())
+                            .unwrap_or_default()
+                    };
+                    format!(
+                        "X-Echo-Client: {}\r\nX-Echo-Public-Host: {}\r\nX-Echo-Proto: {}\r\nX-Echo-Forwarded: {}\r\nX-Echo-Underscore: {}\r\n",
+                        field("x-forwarded-for"),
+                        field("x-forwarded-host"),
+                        field("x-forwarded-proto"),
+                        field("forwarded"),
+                        usize::from(!field("x_forwarded_host").is_empty())
+                    )
+                } else if target == "/forwarding-identity" {
+                    let field = |name: &str| {
+                        head.lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.trim())
+                            .unwrap_or_default()
+                    };
+                    format!(
+                        "X-Echo-Proto: {}\r\nX-Echo-Port: {}\r\n",
+                        field("x-forwarded-proto"),
+                        field("x-forwarded-port")
+                    )
+                } else {
+                    String::new()
+                };
+                if target.starts_with("/socket")
+                    && head.lines().any(|line| {
+                        line.split_once(':').is_some_and(|(name, value)| {
+                            name.eq_ignore_ascii_case("upgrade")
+                                && value.trim().eq_ignore_ascii_case("websocket")
+                        })
+                    })
+                {
+                    // Fixed RFC 6455 sample key, used only by the owned alias
+                    // fixture. A real frame also checks upgraded data delivery.
+                    let _ = socket.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nX-Backend-Target: {target}\r\n\r\n").as_bytes());
+                    let _ = socket.write_all(b"\x82\x02ok");
+                    continue;
+                }
+                let ssi_probe = head.lines().any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("x-ssi-probe") && value.trim() == "1"
+                    })
+                });
+                let (status, extra) = if ssi_probe {
+                    let field = |name: &str| {
+                        head.lines()
+                            .filter_map(|l| l.split_once(':'))
+                            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                            .map(|(_, v)| v.trim())
+                    };
+                    let status = if field("if-none-match") == Some("\"representation-proof\"") {
+                        304
+                    } else if field("if-match") == Some("\"wrong\"") {
+                        412
+                    } else if field("range") == Some("bytes=0-9") {
+                        body.truncate(10);
+                        206
+                    } else if target.contains("/error.") {
+                        500
+                    } else if target.contains("/empty.") {
+                        204
+                    } else {
+                        200
+                    };
+                    (
+                        status,
+                        "ETag: \"representation-proof\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nCache-Control: private, max-age=0\r\n",
+                    )
+                } else if let Some(status) = target
                     .strip_prefix("/headers/")
                     .and_then(|s| s.parse::<u16>().ok())
                 {
@@ -145,6 +314,23 @@ impl Backend {
                         302,
                         "Location: https://public.test/destination?fixture=1\r\n",
                     )
+                } else if target == "/mime/error.txt" {
+                    (404, "")
+                } else if target == "/mime/empty.txt" {
+                    (204, "")
+                } else if target == "/mime/notmodified.txt" {
+                    (304, "")
+                } else if target.starts_with("/representation/") {
+                    (
+                        if target == "/representation/notmodified.shtml" {
+                            304
+                        } else if target == "/representation/empty.shtml" {
+                            204
+                        } else {
+                            200
+                        },
+                        "ETag: \"representation-proof\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+                    )
                 } else {
                     (200, "")
                 };
@@ -153,13 +339,30 @@ impl Backend {
                 } else {
                     format!("Content-Length: {}\r\n", body.len())
                 };
-                let content_type = if target.starts_with("/untyped.") {
-                    ""
-                } else {
-                    "Content-Type: text/plain\r\n"
+                let content_type = match target {
+                    _ if target.starts_with("/representation/untyped") => "",
+                    _ if target.starts_with("/representation/") => "Content-Type: text/html\r\n",
+                    "/mime/explicit.txt" => "Content-Type: application/json\r\n",
+                    _ if target.starts_with("/mime/") => "",
+                    _ if target.starts_with("/untyped.") => "",
+                    "/charset/html" => "Content-Type: text/html\r\n",
+                    "/charset/known" => "Content-Type: text/html; charset=iso-8859-1\r\n",
+                    "/charset/json" => "Content-Type: application/json\r\n",
+                    "/charset/param" => "Content-Type: text/plain; format=flowed\r\n",
+                    "/charset/quoted" => "Content-Type: text/plain; note=charset=other\r\n",
+                    "/charset/substring" => "Content-Type: application/x-test; note=text/html\r\n",
+                    _ => "Content-Type: text/plain\r\n",
                 };
                 let response = format!(
-                    "HTTP/1.1 {status} Fixture\r\n{content_type}{length}Connection: close\r\nSet-Cookie: one=1; HttpOnly\r\nSet-Cookie: two=2; Secure\r\n{extra}\r\n{}",
+                    "HTTP/1.1 {status} Fixture\r\n{content_type}{length}Connection: close\r\nSet-Cookie: one=1; HttpOnly\r\nSet-Cookie: two=2; Secure\r\n{extra}{identity_headers}{}\r\n{}",
+                    if ssi_probe && status == 206 {
+                        format!(
+                            "Content-Range: bytes 0-9/{}\r\n",
+                            proxy_representation_native::BODY.len()
+                        )
+                    } else {
+                        String::new()
+                    },
                     if method == "HEAD" || matches!(status, 204 | 304) {
                         ""
                     } else {
@@ -190,6 +393,7 @@ impl Drop for Backend {
 struct Process {
     child: Child,
     log: PathBuf,
+    native_control: Option<PathBuf>,
 }
 impl Process {
     fn start(
@@ -209,10 +413,38 @@ impl Process {
             .process_group(0)
             .stdout(Stdio::null())
             .stderr(stderr);
+        let native_control = if std::path::Path::new(command.get_program()).file_name()
+            == Some(std::ffi::OsStr::new("zubio"))
+        {
+            let arguments: Vec<_> = command.get_args().collect();
+            let config = arguments
+                .windows(2)
+                .find(|pair| pair[0] == "--config")
+                .map(|pair| std::path::Path::new(pair[1]))
+                .ok_or("native fixture requires --config")?;
+            Some(
+                zubio::config::load(config)
+                    .map_err(|e| format!("native fixture configuration: {e:?}"))?
+                    .runtime()
+                    .directory
+                    .join("control.sock"),
+            )
+        } else {
+            None
+        };
         Ok(Self {
             child: command.spawn()?,
             log,
+            native_control,
         })
+    }
+    fn failure(&mut self, context: &str, error: impl std::fmt::Display) -> String {
+        let state = self.child.try_wait();
+        let log = fs::read_to_string(&self.log).unwrap_or_default();
+        format!(
+            "{context}: {error}; fixture process={state:?}; log={}",
+            &log[..log.floor_char_boundary(log.len().min(16384))]
+        )
     }
     fn ready(&mut self, address: SocketAddr) -> Result {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -224,7 +456,12 @@ impl Process {
                 )
                 .into());
             }
-            if std::net::TcpStream::connect_timeout(&address, Duration::from_millis(30)).is_ok() {
+            let ready = if let Some(control) = &self.native_control {
+                private_fixture_ready(control).unwrap_or(false)
+            } else {
+                std::net::TcpStream::connect_timeout(&address, Duration::from_millis(30)).is_ok()
+            };
+            if ready {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -238,10 +475,71 @@ impl Process {
         }
     }
 }
+// A TCP listener can belong to a reservation inherited briefly by a sibling
+// between fork and exec. It also opens before worker startup finishes. Native
+// readiness must come from this fixture's private serving generation instead.
+fn private_fixture_ready(control: &std::path::Path) -> io::Result<bool> {
+    let mut socket = std::os::unix::net::UnixStream::connect(control)?;
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    socket.set_write_timeout(Some(Duration::from_millis(100)))?;
+    socket.write_all(b"status\n")?;
+    let mut response = Vec::new();
+    socket.take(65537).read_to_end(&mut response)?;
+    if response.len() > 65536 {
+        return Ok(false);
+    }
+    let status: serde_json::Value = serde_json::from_slice(&response)?;
+    Ok(status["ready"] == true && status["worker_failed"] == false)
+}
+
+#[test]
+fn native_fixture_waits_for_private_readiness_even_when_tcp_is_already_listening() -> Result {
+    let s = common::Scratch::new()?;
+    let launch = common::process_lock();
+    let listener = common::reserve_listener("127.0.0.1:0", &launch)?;
+    let address = listener.local_addr()?;
+    let control = s.path().join("private.sock");
+    let mut command = Command::new("sleep");
+    command.arg("10");
+    let mut process = Process::start(command, &s, "readiness-stub", &launch)?;
+    process.native_control = Some(control.clone());
+    drop(launch);
+    let (send, receive) = std::sync::mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let result = process.ready(address).map_err(|e| e.to_string());
+        let _ = send.send(result);
+    });
+    assert!(
+        matches!(
+            receive.recv_timeout(Duration::from_millis(50)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ),
+        "a listening TCP socket is not native readiness"
+    );
+    let server = std::os::unix::net::UnixListener::bind(control)?;
+    let (mut client, _) = server.accept()?;
+    client.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut command = [0; 7];
+    client.read_exact(&mut command)?;
+    assert_eq!(&command, b"status\n");
+    client.write_all(b"{\"ready\":true,\"worker_failed\":false}")?;
+    drop(client);
+    receive
+        .recv_timeout(Duration::from_secs(2))?
+        .map_err(io::Error::other)?;
+    waiter
+        .join()
+        .map_err(|_| "fixture readiness thread panicked")?;
+    Ok(())
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
-        // All commands explicitly disable forking/daemonization. Never signal a
-        // process after try_wait has reaped it and the PID could be reused.
+        if std::env::var_os("ZUBIO_TEST_PROCESS_DIAGNOSTICS").is_some() {
+            eprintln!("{}", self.failure("fixture cleanup", "enabled diagnostics"));
+        }
+        // Fixtures that enable helpers must stop their private process group
+        // before this drop. Never signal a reaped child whose PID could be reused.
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
         }
@@ -449,7 +747,7 @@ fn real_apache_fallback_retains_files_auth_and_original_client_access() -> Resul
     command
         .arg("run")
         .arg("--config")
-        .arg(output.join("zubio.toml"));
+        .arg(output.join("zubio.conf"));
     drop(candidate_reservation);
     let mut zubio = Process::start(command, &scratch, "zubio-fallback", &launch)?;
     drop(launch);
@@ -525,12 +823,11 @@ fn source_command(
     scratch: &common::Scratch,
 ) -> Result<Command> {
     use zubio_migrate::discovery::SourceKind;
-    let httpd = required("ZUBIO_TEST_HTTPD")?;
-    let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
-    let nginx_binary = required("ZUBIO_TEST_NGINX")?;
     let mut source_command;
     match kind {
         SourceKind::Apache => {
+            let httpd = required("ZUBIO_TEST_HTTPD")?;
+            let modules = required("ZUBIO_TEST_APACHE_MODULES")?;
             source_command = Command::new(&httpd);
             source_command
                 .arg("-X")
@@ -609,6 +906,7 @@ fn source_command(
             }
         }
         SourceKind::Nginx => {
+            let nginx_binary = required("ZUBIO_TEST_NGINX")?;
             // Known harness-only lifecycle/storage destinations. The app
             // directives being translated remain byte-for-byte original.
             let mut controls = String::from("http { access_log off;\n");
@@ -699,13 +997,13 @@ fn real_apache_listen_protocol_labels_and_implicit_tls_boundary() -> Result {
             command
                 .arg("run")
                 .arg("--config")
-                .arg(output.join("zubio.toml"));
+                .arg(output.join("zubio.conf"));
             drop(candidate_port);
             let mut process = Process::start(command, &scratch, "candidate", &launch)?;
             process.ready(candidate)?;
             Some(process)
         } else {
-            assert!(!output.join("zubio.toml").exists());
+            assert!(!output.join("zubio.conf").exists());
             drop(candidate_port);
             None
         };
@@ -909,7 +1207,7 @@ fn real_source_address_policies_match_decisions_and_backend_admission() -> Resul
             command
                 .arg("run")
                 .arg("--config")
-                .arg(output.join("zubio.toml"));
+                .arg(output.join("zubio.conf"));
             drop(candidate_port);
             let mut native = Process::start(command, &scratch, "native-access", &launch)?;
             drop(launch);
@@ -1089,7 +1387,7 @@ fn real_source_literal_response_headers_preserve_tables_inheritance_and_statuses
             command
                 .arg("run")
                 .arg("--config")
-                .arg(output.join("zubio.toml"));
+                .arg(output.join("zubio.conf"));
             drop(candidate_port);
             let mut native = Process::start(command, &scratch, "native-headers", &launch)?;
             drop(launch);
@@ -1367,7 +1665,7 @@ fn real_source_literal_redirects_preserve_targets_order_and_content_boundaries()
         command
             .arg("run")
             .arg("--config")
-            .arg(output.join("zubio.toml"));
+            .arg(output.join("zubio.conf"));
         drop(candidate_port);
         let mut native = Process::start(command, &scratch, "native-redirect", &launch)?;
         drop(launch);
@@ -1538,7 +1836,7 @@ fn real_source_static_roots_preserve_files_mime_indexes_redirects_and_conditions
             command
                 .arg("run")
                 .arg("--config")
-                .arg(output.join("zubio.toml"));
+                .arg(output.join("zubio.conf"));
             drop(candidate_port);
             let mut native = Process::start(command, &scratch, "native-static", &launch)?;
             drop(launch);
@@ -1734,19 +2032,34 @@ fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result
             let scope = scopes(&source)[0];
             let contract = deployment(&source, scratch.path(), &[(scope, "http://public.test")])
                 .replace("127.0.0.1:19090", &candidate.to_string());
-            let compiled = migration::compile(source, contract.as_bytes());
+            let compiled = migration::compile(source.clone(), contract.as_bytes());
             assert!(!compiled.report.sites[0].inactive_rule_ids.is_empty());
             let output = scratch.path().join("export");
             compiled.write_output(&output)?;
             if mime_policy {
                 assert!(!compiled.report.candidate_ready);
-                assert!(!output.join("zubio.toml").exists());
+                assert!(!output.join("zubio.conf").exists());
                 assert!(
                     compiled
                         .report
                         .issues
                         .iter()
-                        .any(|i| i.code == "E_STATIC_CONTRACT")
+                        .any(|i| i.code == "E_PROXY_CHARSET_CONTRACT")
+                );
+                let charset_only = migration::compile(
+                    source,
+                    (contract.clone() + "proxy_charset_policy='zubio_proxy_charset_v1'\n")
+                        .as_bytes(),
+                );
+                assert!(!charset_only.report.candidate_ready);
+                assert!(
+                    charset_only
+                        .report
+                        .issues
+                        .iter()
+                        .any(|i| i.code == "E_STATIC_CONTRACT"),
+                    "{:?}",
+                    charset_only.report.issues
                 );
                 for evaluation in &compiled.report.rules {
                     let original = &compiled.report.source.rules[evaluation.rule - 1];
@@ -1771,7 +2084,7 @@ fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result
                 command
                     .arg("run")
                     .arg("--config")
-                    .arg(output.join("zubio.toml"));
+                    .arg(output.join("zubio.conf"));
                 drop(candidate_port);
                 let mut native = Process::start(command, &scratch, "candidate", &launch)?;
                 native.ready(candidate)?;
@@ -1809,7 +2122,25 @@ fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result
                     cases,
                     ca_file: None,
                 })?;
-                assert!(report.passed, "{report:?}");
+                // Restricted responses deliberately add the native privacy
+                // headers; every other observable source behavior must agree.
+                assert!(!report.passed && report.issues.is_empty(), "{report:?}");
+                assert_eq!(report.cases.len(), 2);
+                for case in &report.cases {
+                    assert!(!case.passed);
+                    assert!(case.baseline_error.is_none() && case.candidate_error.is_none());
+                    assert!(case.differences.is_empty() && case.trailer_differences.is_empty());
+                    assert_eq!(case.baseline.as_ref().map(|o| o.status), Some(200));
+                    assert_eq!(case.candidate.as_ref().map(|o| o.status), Some(200));
+                    assert_eq!(
+                        case.baseline.as_ref().map(|o| o.body_bytes),
+                        case.candidate.as_ref().map(|o| o.body_bytes)
+                    );
+                    assert_eq!(
+                        case.header_differences,
+                        ["cache-control", "x-content-type-options"]
+                    );
+                }
                 assert_eq!(backend.accepted.load(Ordering::SeqCst), 4);
                 for address in [baseline, candidate] {
                     let response = request_from(
@@ -1822,6 +2153,23 @@ fn real_apache_root_proxy_directory_scope_and_active_mime_boundaries() -> Result
                     assert!(lower.contains("x-active: source\r\n"));
                     assert!(!lower.contains("x-inactive:"));
                     assert!(!response.contains("must never become the proxy response"));
+                    let values = |name: &str| {
+                        response
+                            .split_once("\r\n\r\n")
+                            .map_or("", |(head, _)| head)
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.trim())
+                            .collect::<Vec<_>>()
+                    };
+                    if address == candidate {
+                        assert_eq!(values("cache-control"), ["no-store"]);
+                        assert_eq!(values("x-content-type-options"), ["nosniff"]);
+                    } else {
+                        assert!(values("cache-control").is_empty());
+                        assert!(values("x-content-type-options").is_empty());
+                    }
                     let denied = request_from(
                         address,
                         "127.0.0.2".parse()?,
@@ -1924,7 +2272,7 @@ fn real_source_servers_match_generated_tcp_and_unix_root_proxies() -> Result {
             command
                 .arg("run")
                 .arg("--config")
-                .arg(output.join("zubio.toml"));
+                .arg(output.join("zubio.conf"));
             drop(candidate_port);
             let mut native = Process::start(command, &scratch, "candidate", &launch)?;
             drop(launch);

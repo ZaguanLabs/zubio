@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "binary_sha256": "1890b15cbf5cb69bdaa07e5b4ac6301c46aa00fbab83631280ef53d1159307e7",
+  "platform": "Linux",
+  "machine": "x86_64",
+  "logical_cpus": 32,
+  "body_bytes": 4096,
+  "protocol": "HTTP/1.1",
+  "tls": false,
+  "access_logging": false,
+  "limits": "daemon defaults",
+  "python": "3.13.15",
+  "scenarios": [
+    {
+      "handler": "static",
+      "concurrency": 1,
+      "requests": 1024,
+      "elapsed_seconds": 0.1097,
+      "requests_per_second": 9334.6,
+      "median_ms": 0.102,
+      "p95_ms": 0.126,
+      "p99_ms": 0.15,
+      "daemon_cpu_seconds": 0.04,
+      "resources_after": {
+        "cpu_seconds": 0.04,
+        "rss_kib": 7360,
+        "lifetime_peak_rss_kib": 7360,
+        "threads": 35,
+        "fds": 12
+      }
+    },
+    {
+      "handler": "static",
+      "concurrency": 8,
+      "requests": 1024,
+      "elapsed_seconds": 0.104195,
+      "requests_per_second": 9827.7,
+      "median_ms": 0.509,
+      "p95_ms": 1.811,
+      "p99_ms": 5.809,
+      "daemon_cpu_seconds": 0.05,
+      "resources_after": {
+        "cpu_seconds": 0.09,
+        "rss_kib": 7800,
+        "lifetime_peak_rss_kib": 7800,
+        "threads": 37,
+        "fds": 12
+      }
+    },
+    {
+      "handler": "static",
+      "concurrency": 32,
+      "requests": 1024,
+      "elapsed_seconds": 0.105312,
+      "requests_per_second": 9723.5,
+      "median_ms": 1.812,
+      "p95_ms": 7.118,
+      "p99_ms": 11.968,
+      "daemon_cpu_seconds": 0.05,
+      "resources_after": {
+        "cpu_seconds": 0.14,
+        "rss_kib": 9008,
+        "lifetime_peak_rss_kib": 9008,
+        "threads": 37,
+        "fds": 12
+      }
+    },
+    {
+      "handler": "tcp",
+      "concurrency": 1,
+      "requests": 1024,
+      "elapsed_seconds": 0.175255,
+      "requests_per_second": 5842.9,
+      "median_ms": 0.163,
+      "p95_ms": 0.211,
+      "p99_ms": 0.248,
+      "daemon_cpu_seconds": 0.08,
+      "resources_after": {
+        "cpu_seconds": 0.22,
+        "rss_kib": 9420,
+        "lifetime_peak_rss_kib": 9420,
+        "threads": 37,
+        "fds": 13
+      }
+    },
+    {
+      "handler": "tcp",
+      "concurrency": 8,
+      "requests": 1024,
+      "elapsed_seconds": 0.186159,
+      "requests_per_second": 5500.7,
+      "median_ms": 1.343,
+      "p95_ms": 2.513,
+      "p99_ms": 3.273,
+      "daemon_cpu_seconds": 0.07,
+      "resources_after": {
+        "cpu_seconds": 0.29,
+        "rss_kib": 9812,
+        "lifetime_peak_rss_kib": 9812,
+        "threads": 37,
+        "fds": 20
+      }
+    },
+    {
+      "handler": "tcp",
+      "concurrency": 32,
+      "requests": 1024,
+      "elapsed_seconds": 0.246046,
+      "requests_per_second": 4161.8,
+      "median_ms": 4.462,
+      "p95_ms": 20.108,
+      "p99_ms": 36.822,
+      "daemon_cpu_seconds": 0.1,
+      "resources_after": {
+        "cpu_seconds": 0.39,
+        "rss_kib": 10836,
+        "lifetime_peak_rss_kib": 10836,
+        "threads": 37,
+        "fds": 20
+      }
+    },
+    {
+      "handler": "unix",
+      "concurrency": 1,
+      "requests": 1024,
+      "elapsed_seconds": 0.153097,
+      "requests_per_second": 6688.6,
+      "median_ms": 0.145,
+      "p95_ms": 0.172,
+      "p99_ms": 0.194,
+      "daemon_cpu_seconds": 0.06,
+      "resources_after": {
+        "cpu_seconds": 0.45,
+        "rss_kib": 10836,
+        "lifetime_peak_rss_kib": 10836,
+        "threads": 37,
+        "fds": 21
+      }
+    },
+    {
+      "handler": "unix",
+      "concurrency": 8,
+      "requests": 1024,
+      "elapsed_seconds": 0.187621,
+      "requests_per_second": 5457.8,
+      "median_ms": 1.353,
+      "p95_ms": 2.455,
+      "p99_ms": 3.012,
+      "daemon_cpu_seconds": 0.08,
+      "resources_after": {
+        "cpu_seconds": 0.53,
+        "rss_kib": 10844,
+        "lifetime_peak_rss_kib": 10844,
+        "threads": 37,
+        "fds": 28
+      }
+    },
+    {
+      "handler": "unix",
+      "concurrency": 32,
+      "requests": 1024,
+      "elapsed_seconds": 0.213605,
+      "requests_per_second": 4793.9,
+      "median_ms": 4.274,
+      "p95_ms": 11.993,
+      "p99_ms": 26.045,
+      "daemon_cpu_seconds": 0.08,
+      "resources_after": {
+        "cpu_seconds": 0.61,
+        "rss_kib": 11164,
+        "lifetime_peak_rss_kib": 11164,
+        "threads": 37,
+        "fds": 28
+      }
+    }
+  ],
+  "status_after": {
+    "ready": true,
+    "accept_errors": 0,
+    "accept_resource_errors": 0,
+    "control_accept_errors": 0,
+    "listeners_under_pressure": 0,
+    "generation": 1,
+    "connections": 0,
+    "active_requests": 0,
+    "upstream_connections": 16,
+    "buffer_reserved_bytes": 3145728,
+    "spool_reserved_bytes": 0,
+    "spool_uploads_active": 0,
+    "blocking_tasks_active": 0,
+    "handshakes_active": 0,
+    "accepted": 126,
+    "rejected": 0,
+    "requests": 9408,
+    "completed": 9408,
+    "partial": 0,
+    "dropped_logs": 0,
+    "tls_expiry_unix": null,
+    "tls_expiring_within_30_days": false,
+    "pools_total": 2,
+    "pools": [
+      {
+        "site": 0,
+        "route": 1,
+        "connections": 8,
+        "idle": 8,
+        "waiting": 0,
+        "connects": 57,
+        "connect_attempts": 57,
+        "connect_failures": {
+          "not_found": 0,
+          "permission_denied": 0,
+          "refused": 0,
+          "backlog": 0,
+          "resource": 0,
+          "timeout": 0,
+          "invalid_path": 0,
+          "other": 0
+        },
+        "reuses": 3079,
+        "responses_complete": 3136,
+        "queue": {
+          "waits": 0,
+          "completed": 0,
+          "timed_out": 0,
+          "cancelled": 0,
+          "rejected": 0,
+          "total_wait_ns": 0,
+          "max_wait_ns": 0
+        }
+      },
+      {
+        "site": 0,
+        "route": 2,
+        "connections": 8,
+        "idle": 8,
+        "waiting": 0,
+        "connects": 55,
+        "connect_attempts": 55,
+        "connect_failures": {
+          "not_found": 0,
+          "permission_denied": 0,
+          "refused": 0,
+          "backlog": 0,
+          "resource": 0,
+          "timeout": 0,
+          "invalid_path": 0,
+          "other": 0
+        },
+        "reuses": 3081,
+        "responses_complete": 3136,
+        "queue": {
+          "waits": 0,
+          "completed": 0,
+          "timed_out": 0,
+          "cancelled": 0,
+          "rejected": 0,
+          "total_wait_ns": 0,
+          "max_wait_ns": 0
+        }
+      }
+    ]
+  }
+}

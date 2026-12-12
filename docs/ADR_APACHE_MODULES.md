@@ -1,8 +1,9 @@
 # Source-bound Apache module observations
 
-Status: bounded positive-symbol and explicitly observed filename-alias IfModule
-resolution implemented. Module/default behavior, unobserved aliases, absence
-proofs, other condition kinds and actual site migration remain unqualified.
+Status: bounded positive-symbol, explicitly observed filename-alias and explicit
+absence IfModule resolution and explicitly observed IfDirective availability
+implemented. Module/default behavior, unobserved identities, other condition
+kinds and actual site migration remain unqualified.
 
 The real capture has no `${...}` interpolation or Define declarations. Its
 variable findings describe runtime rewrite/log/header expressions. Literal
@@ -21,7 +22,9 @@ positive module symbols. Hashes are audit references, **not remote attestation**
 signatures, verification of provenance truth or a server/DSO security audit.
 Zubio never invokes the referenced server to obtain or validate those facts.
 
-Accept schema 1 for symbols, or schema 2 with explicit alias facts. Require exact
+Accept schema 1 for symbols, schema 2 with explicit alias facts, schema 3 with
+explicit absence observations, or schema 4 with ordered directive observations.
+Require exact
 lowercase SHA-256 fields, no unknown keys, at most 64 KiB
 and 256 distinct ASCII symbol names of at most 128 bytes ending `_module`.
 The source fingerprint must match a fresh unresolved inspection with no syntax/
@@ -56,9 +59,9 @@ A true branch preserves original parents/include chains in discovery.
 Compilation uses a separate normalized effective view; reports retain source
 provenance rather than replacing it with that view.
 
-Missing observations, absent modules, static/command-line presence without an
+Missing observations, unobserved absence, static/command-line presence without an
 earlier source declaration, unobserved filename aliases, legacy
-section suffixes and other condition kinds remain blocking. Unlisted does not
+section suffixes and other unqualified condition kinds remain blocking. Unlisted does not
 mean absent. There is no boolean condition override. Unknown/runtime expressions,
 access, names, TLS and module behavior keep their conversion gates. LoadModule
 gets no new native-equivalence mapping. Explicit Apache fallback may retain
@@ -120,6 +123,56 @@ reap the owned process group on failure and refuse a surviving group. Output is
 create-new beneath a private owned directory. Zubio itself never calls this
 tool or loads a DSO. Facts establish the isolated identity only; source-order,
 snapshot, policy, resource and release gates remain independent.
+
+## Explicit observed absence (schema 3)
+
+Schema 4 adds independently observed directive availability at exact module-load
+checkpoints; see [ADR_APACHE_DIRECTIVES.md](ADR_APACHE_DIRECTIVES.md). It preserves
+these existing module/alias/absence rules while allowing empty alias/absence
+arrays when directive observations are supplied.
+
+Schema 3 retains the schema-1 fields, requires `module_aliases` (which may be
+empty), and requires 1..256 `absent_modules` entries within the same 64 KiB
+evidence budget. Each entry contains exactly `source_name`, `server_sha256`,
+`observation_sha256` and `module_inventory_sha256`. The source name is a bounded
+case-sensitive ASCII `_module` identifier or `.c` basename; no path or negation
+is accepted. All entries must bind the same server and module inventory, with
+valid lowercase SHA-256 values. Duplicate names, known positive symbols/aliases,
+unknown keys, null arrays and cross-version fields are rejected.
+
+These are explicit trusted observations, not inference from a name missing in
+`loaded_modules`. A proved absent identity makes its positive condition false
+and its negation true. An earlier eligible literal LoadModule for that symbol
+contradicts the absence and leaves the condition unresolved. Unknown outer
+conditions and all active policy gates remain. Reports record the absence count
+and one-based evidence index, with no fabricated `loaded_by` occurrence. Exact
+evidence bytes and these links enter the final fingerprint. Legacy schema-1/2
+positive conditions retain their fingerprint encoding and load-order rule.
+
+`scripts/probe_apache_module_absence.py --spec FILE --output NEW_DIRECTORY`
+provides a bounded observation workflow. Its strict schema-1 spec contains
+`source_sha256`, an absolute `httpd`, the complete independently observed positive
+`loaded_modules` list, an ordered `modules` array of explicit `{symbol,module}`
+DSO inputs, and the `source_names` to prove absent. It runs unprivileged with a
+generated private configuration containing no Listen, Include, TLS certificate
+or application data. Both IfModule polarities produce mutually exclusive Define
+markers. A second syntax-only `-M` observation must exactly match the independent
+complete module list, including builtins. Every requested identity must prove
+absent. No boolean override or arbitrary conditional expression is supported.
+
+The tool checks executable/DSO hashes before and after, records the component
+inventory digest and transcripts, and exports `absence_facts` for schema 3.
+Use a freshly reviewed full-invocation observation from the same source/server;
+an isolated subset of modules cannot establish source-wide absence. Keep alias
+identity probes separate: unlisted filenames are never inferred from symbols.
+Like the other facts, hashes are audit references rather than attestation.
+
+Specs are bounded to 64 KiB, names/modules to 256 each, component files to 32 MiB
+each and 256 MiB total, with at most two 10-second/64-KiB native invocations.
+The existing owned-process-group deadline/output cleanup is reused. Outputs are
+create-new below a private owned directory, runtime storage is removed on errors,
+and no daemon serving listener is started. The importer never runs this tool or
+loads a DSO. Preserve private failed evidence and rerun with a new output path.
 
 ## Evidence and source reference
 

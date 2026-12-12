@@ -101,6 +101,10 @@ impl Spool {
             })
             .await?;
         }
+        tokio::time::timeout_at(deadline, upload.validate_buffered_end())
+            .await
+            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
         disk(state, deadline, move || {
             spool.file.seek(SeekFrom::Start(0))?;
             Ok(spool)

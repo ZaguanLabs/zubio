@@ -14,6 +14,8 @@ pub(super) struct Node {
     pub children: Vec<Node>,
     pub block: bool,
     pub section_suffix: bool,
+    /// Only an opening, bounded literal comment; closing annotations never qualify.
+    pub safe_open_comment_suffix: bool,
 }
 
 #[derive(Debug)]
@@ -49,6 +51,7 @@ pub(super) fn parse(text: &str, format: SourceKind) -> Result<Vec<Node>, SyntaxE
         children: vec![],
         block: true,
         section_suffix: false,
+        safe_open_comment_suffix: false,
     }];
     let mut statement: Vec<&Token> = Vec::new();
     for token in &tokens {
@@ -73,6 +76,11 @@ pub(super) fn parse(text: &str, format: SourceKind) -> Result<Vec<Node>, SyntaxE
                     let header = statement.get(1..end).unwrap_or_default();
                     let mut node = node(header, true)?;
                     node.section_suffix = suffix;
+                    node.safe_open_comment_suffix = suffix
+                        && statement
+                            .last()
+                            .and_then(|t| text.get(t.span.clone()))
+                            .is_some_and(safe_section_comment);
                     if let Some(name) = node.name.strip_prefix('/') {
                         let Some(mut open) = frames.pop() else {
                             return Err(error(token.span.clone(), "unexpected section close"));
@@ -84,6 +92,7 @@ pub(super) fn parse(text: &str, format: SourceKind) -> Result<Vec<Node>, SyntaxE
                             return Err(error(node.span, "mismatched Apache section close"));
                         }
                         open.section_suffix |= suffix;
+                        open.safe_open_comment_suffix &= !suffix;
                         append(&mut frames, open)?;
                     } else {
                         push(&mut frames, node)?;
@@ -158,7 +167,20 @@ fn node(tokens: &[&Token], block: bool) -> Result<Node, SyntaxError> {
         children: vec![],
         block,
         section_suffix: false,
+        safe_open_comment_suffix: false,
     })
+}
+
+fn safe_section_comment(text: &str) -> bool {
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    text.starts_with('#')
+        && text.len() <= 256
+        && !text.contains(['<', '>', '\\'])
+        && !text.contains("${")
+        && !text.contains("%{")
+        && text
+            .bytes()
+            .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
 }
 
 fn push(frames: &mut Vec<Node>, node: Node) -> Result<(), SyntaxError> {
@@ -364,13 +386,21 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
             line_start = false;
             continue;
         }
+        // IfVersion's leading > or >= is an operand, not the section close.
+        // Keep this exception local to that exact header position; other
+        // unexpected section delimiters must retain their rejection.
+        let version_operator = ch == '>'
+            && (!started || word == "!")
+            && tokens.len() >= 2
+            && matches!(&tokens[tokens.len()-1].kind, Kind::Word(name) if name.eq_ignore_ascii_case("IfVersion"))
+            && tokens[tokens.len() - 2].kind == Kind::Left;
         let delimiter = match (ch, format) {
             ('\n', _) => Some(Kind::Newline),
             ('{', SourceKind::Nginx) => Some(Kind::Open),
             ('}', SourceKind::Nginx) => Some(Kind::Close),
             (';', SourceKind::Nginx) => Some(Kind::End),
             ('<', SourceKind::Apache) if section_line && line_start && !started => Some(Kind::Left),
-            ('>', SourceKind::Apache) if section_line => Some(Kind::Right),
+            ('>', SourceKind::Apache) if section_line && !version_operator => Some(Kind::Right),
             _ => None,
         };
         if ch.is_whitespace() || delimiter.is_some() {
@@ -427,6 +457,33 @@ fn lex(text: &str, format: SourceKind) -> Result<Vec<Token>, SyntaxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apache_version_comparisons_preserve_operators_without_evaluating_conditions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for operator in [
+            ">", ">=", "<", "<=", "=", "==", "!>", "!>=", "!<", "!<=", "!=", "!~",
+        ] {
+            let text = format!("<IfVersion {operator} 2.4>\nRequire all denied\n</IfVersion>\n");
+            let nodes = parse(&text, SourceKind::Apache).map_err(|e| e.message)?;
+            assert_eq!(nodes[0].arguments, [operator, "2.4"]);
+            assert_eq!(nodes[0].children[0].name, "Require");
+        }
+        let nodes = parse(
+            "<iFvErSiOn >= 2.4> # annotation\nRequire all denied\n</iFvErSiOn>\n",
+            SourceKind::Apache,
+        )
+        .map_err(|e| e.message)?;
+        assert!(nodes[0].section_suffix);
+        for bad in [
+            "<FilesMatch > private>\n</FilesMatch>\n",
+            "<IfVersion >= 2.4>>\n</IfVersion>\n",
+            "<IfVersion >= 2.4> # ambiguous >\n</IfVersion>\n",
+        ] {
+            assert!(parse(bad, SourceKind::Apache).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn apache_continuations_do_not_create_arguments_and_comments_continue() {
@@ -524,6 +581,62 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn opening_section_comment_facts_preserve_annotation_gates_and_reject_closing_tails()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (opening, closing, expected) in [
+            (" # reviewed PHP handler", "", true),
+            ("\t# reviewed\r", "", true),
+            (" # reviewed", " # close", false),
+            ("", " # close", false),
+            ("", "", false),
+        ] {
+            let text = format!(
+                "<FilesMatch \"fixture\">{opening}\nSetHandler value\n</FilesMatch>{closing}\n"
+            );
+            let nodes = parse(&text, SourceKind::Apache).map_err(|e| e.message)?;
+            assert_eq!(
+                nodes[0].safe_open_comment_suffix, expected,
+                "{opening:?} {closing:?}"
+            );
+            assert_eq!(
+                nodes[0].section_suffix,
+                !opening.is_empty() || !closing.is_empty()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_section_comment_facts_never_authorize_escapes_variables_unicode_or_long_tails()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for tail in [
+            " # a\\b".to_owned(),
+            " # ${value}".to_owned(),
+            " # %{value}".to_owned(),
+            " # café".to_owned(),
+            " # ".to_owned() + &"x".repeat(256),
+            " # continued\\\nmore".to_owned(),
+        ] {
+            let text = format!("<FilesMatch fixture>{tail}\nSetHandler value\n</FilesMatch>\n");
+            let nodes = parse(&text, SourceKind::Apache).map_err(|e| e.message)?;
+            assert!(
+                nodes[0].section_suffix && !nodes[0].safe_open_comment_suffix,
+                "{tail:?}"
+            );
+        }
+        for tail in [" # extra >", " # <unknown>"] {
+            assert!(
+                parse(
+                    &format!("<FilesMatch fixture>{tail}\n</FilesMatch>\n"),
+                    SourceKind::Apache
+                )
+                .is_err()
+            );
+        }
+        Ok(())
     }
 
     #[test]

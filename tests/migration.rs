@@ -1,10 +1,136 @@
 #![forbid(unsafe_code)]
 
+#[path = "migration_runtime/access_files.rs"]
+mod access_files_migration;
+#[path = "migration_runtime/acme_http01.rs"]
+mod acme_http01_migration;
+#[path = "migration_runtime/alias_proxy.rs"]
+mod alias_proxy_migration;
+#[path = "migration_runtime/derived_identity.rs"]
+mod derived_identity_migration;
+#[path = "migration_runtime/directives.rs"]
+mod directive_migration;
+#[path = "migration_runtime/directory_defaults.rs"]
+mod directory_defaults_migration;
+#[path = "migration_runtime/directories.rs"]
+mod directory_tree_migration;
+#[path = "migration_runtime/disabled_static_cgi.rs"]
+mod disabled_static_cgi_migration;
+#[path = "migration_runtime/early_redirect_batch.rs"]
+mod early_redirect_batch_migration;
+#[path = "migration_runtime/early_redirect.rs"]
+mod early_redirect_migration;
+#[path = "migration_runtime/error_responses.rs"]
+mod error_response_migration;
+#[path = "migration_runtime/retired_packages.rs"]
+mod retired_packages_migration;
+#[path = "migration_runtime/retired_static_php.rs"]
+mod retired_static_php_migration;
+#[path = "migration_runtime/retired_static_phtml.rs"]
+mod retired_static_phtml_migration;
+#[path = "migration_runtime/shadowed_proxy.rs"]
+mod shadowed_proxy_migration;
+#[path = "migration_runtime/shadowed_redirects.rs"]
+mod shadowed_redirect_migration;
+#[path = "migration_runtime/static_aliases.rs"]
+mod static_alias_migration;
+#[path = "migration_runtime/static_protected_directories.rs"]
+mod static_protected_directories_migration;
+
+#[path = "migration_runtime/balancers.rs"]
+mod balancer_migration;
+#[path = "migration_runtime/candidate_json.rs"]
+mod candidate_json;
+use candidate_json::parse_candidate;
+#[path = "migration_runtime/body_limits.rs"]
+mod body_limit_migration;
 mod common;
+#[path = "migration_runtime/modules.rs"]
+mod compiled_modules_migration;
+#[path = "migration_runtime/encoded_slashes.rs"]
+mod encoded_slash_migration;
+#[path = "migration_runtime/fpm_identity.rs"]
+mod fpm_identity_migration;
+#[path = "migration_runtime/host_redirect.rs"]
+mod host_redirect_migration;
+#[path = "migration_runtime/protocols.rs"]
+mod http_protocol_migration;
+#[path = "migration_runtime/https_redirect.rs"]
+mod https_redirect_migration;
+#[path = "migration_runtime/logging.rs"]
+mod journal_logging_migration;
+#[path = "migration_web_admin/mod.rs"]
+mod native_web_admin_migration;
+#[path = "migration_runtime/names.rs"]
+mod ordered_names_migration;
+#[path = "migration_php_application/mod.rs"]
+mod php_application_migration;
+#[path = "migration_runtime/protected_files.rs"]
+mod protected_files_migration;
+#[path = "migration_runtime/proxy_authorization.rs"]
+mod proxy_authorization_migration;
+#[path = "migration_runtime/proxy_cgi.rs"]
+mod proxy_cgi_migration;
+#[path = "migration_runtime/charset.rs"]
+mod proxy_charset_migration;
+#[path = "migration_runtime/proxy_content.rs"]
+mod proxy_content_migration;
+#[path = "migration_runtime/proxy_environment.rs"]
+mod proxy_environment_migration;
+#[path = "migration_runtime/proxy_method_directories.rs"]
+mod proxy_method_directories_migration;
+#[path = "migration_runtime/mime.rs"]
+mod proxy_mime_migration;
+#[path = "migration_runtime/paths.rs"]
+mod proxy_paths;
+#[path = "migration_runtime/proxy_php_handlers.rs"]
+mod proxy_php_handlers_migration;
+#[path = "migration_runtime/proxy_representation.rs"]
+mod proxy_representation_migration;
+#[path = "migration_runtime/proxy_tls.rs"]
+mod proxy_tls_applicability;
+#[path = "migration_runtime/proxy_translation.rs"]
+mod proxy_translation_migration;
 #[path = "common/real_fpm.rs"]
 mod real_fpm;
+#[path = "migration_runtime/request_headers.rs"]
+mod request_header_migration;
+#[path = "migration_runtime/root_redirect.rs"]
+mod root_redirect_migration;
+#[path = "migration_runtime/service.rs"]
+mod service_migration;
+#[path = "migration_runtime/site_charset.rs"]
+mod site_charset_migration;
+#[path = "migration_runtime/sni.rs"]
+mod sni_migration;
 #[path = "migration_runtime/mod.rs"]
 mod source_runtime;
+#[path = "migration_runtime/ssi_metadata.rs"]
+mod ssi_metadata_migration;
+#[path = "migration_runtime/static_content.rs"]
+mod static_content_migration;
+#[path = "migration_runtime/static_mime_tokens.rs"]
+mod static_mime_tokens_migration;
+#[path = "migration_runtime/static_transport.rs"]
+mod static_transport_migration;
+#[path = "migration_runtime/static_unparsed_ssi.rs"]
+mod static_unparsed_ssi_migration;
+#[path = "migration_runtime/static_url_local.rs"]
+mod static_url_local_migration;
+#[path = "migration_runtime/tls_assets.rs"]
+mod tls_asset_migration;
+#[path = "migration_runtime/tls_lifecycle.rs"]
+mod tls_lifecycle_migration;
+#[path = "common/tls_resumption.rs"]
+mod tls_resumption;
+#[path = "migration_runtime/tls_security.rs"]
+mod tls_security_migration;
+#[path = "migration_runtime/tunnels.rs"]
+mod tunnel_migration;
+#[path = "migration_runtime/url_local.rs"]
+mod url_local_migration;
+#[path = "migration_runtime/websocket.rs"]
+mod websocket_migration;
 
 use std::{
     fs,
@@ -25,6 +151,325 @@ fn apache(extra: &str) -> String {
 }
 
 #[test]
+fn explicit_migration_frontend_workers_are_bounded_and_bound_to_the_candidate() -> Result {
+    let scratch = common::Scratch::new()?;
+    let source = inspect(&scratch, SourceKind::Apache, &apache(""))?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    );
+    let default = migration::compile(source.clone(), profile.as_bytes());
+    assert!(default.report.compatible);
+    assert_eq!(
+        zubio::config::parse(
+            Path::new("default.toml"),
+            default.candidate().ok_or("missing candidate")?
+        )
+        .map_err(|e| format!("{e:?}"))?
+        .runtime()
+        .frontend_workers,
+        1
+    );
+    for workers in [1, 4, 64] {
+        let contract = profile.replace(
+            "runtime_directory",
+            &format!("frontend_workers={workers}\nruntime_directory"),
+        );
+        let compiled = migration::compile(source.clone(), contract.as_bytes());
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let native = zubio::config::parse(
+            Path::new("workers.toml"),
+            compiled.candidate().ok_or("missing candidate")?,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(native.runtime().frontend_workers, workers);
+        assert_ne!(
+            compiled.report.deployment_sha256,
+            default.report.deployment_sha256
+        );
+        assert_ne!(
+            compiled.report.candidate_sha256,
+            default.report.candidate_sha256
+        );
+    }
+    for workers in ["0", "65", "4294967295", "-1", "4.0", "'4'", "true"] {
+        let contract = profile.replace(
+            "runtime_directory",
+            &format!("frontend_workers={workers}\nruntime_directory"),
+        );
+        let compiled = migration::compile(source.clone(), contract.as_bytes());
+        assert!(compiled.candidate().is_none());
+        assert!(
+            compiled
+                .report
+                .issues
+                .iter()
+                .any(|i| matches!(i.code, "E_DEPLOYMENT_RUNTIME" | "E_DEPLOYMENT"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_target_listeners_preserve_source_cohorts_and_reject_flattening() -> Result {
+    let scratch = common::Scratch::new()?;
+    for kind in [SourceKind::Apache, SourceKind::Nginx] {
+        let text = match kind {
+            SourceKind::Apache => format!(
+                "{}<VirtualHost 127.0.0.2:18081>\nServerName public.test\nProxyPass / http://127.0.0.1:5881/ disablereuse=on\n</VirtualHost>\n",
+                apache("").replace(
+                    "Listen 127.0.0.1:18080",
+                    "Listen 127.0.0.1:18080\nListen 127.0.0.2:18081"
+                )
+            ),
+            SourceKind::Nginx => {
+                nginx("")
+                    .strip_suffix("\n}\n")
+                    .ok_or("HTTP context missing")?
+                    .to_owned()
+                    + "server {listen 127.0.0.2:18081;server_name public.test;location / {proxy_pass http://127.0.0.1:5881;}}\n}\n"
+            }
+        };
+        let source = inspect(&scratch, kind, &text)?;
+        let ids = scopes(&source);
+        let mut profile = format!(
+            "schema_version=1\nsource_sha256={:?}\nfrontend_policy='zubio_strict_v1'\nruntime_directory={:?}\n[[listeners]]\nname='first'\naddress='127.0.0.1:19090'\n[[listeners]]\nname='second'\naddress='127.0.0.1:19091'\n",
+            source.source_sha256,
+            scratch.path()
+        );
+        for (id, listener) in ids.iter().zip(["first", "second"]) {
+            profile.push_str(&format!("[[sites]]\nscope={id}\nmode='native'\npublic_origin='http://public.test'\nlistener='{listener}'\n"));
+        }
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.report.candidate_ready, "{kind:?}: {compiled:?}");
+        assert!(compiled.report.compatible, "{kind:?}: {compiled:?}");
+        let candidate: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
+        assert_eq!(candidate["listeners"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            candidate["sites"][0]["listeners"][0].as_str(),
+            Some("first")
+        );
+        assert_eq!(
+            candidate["sites"][1]["listeners"][0].as_str(),
+            Some("second")
+        );
+        for (changed, expected) in [
+            (
+                profile.replace("listener='second'", "listener='first'"),
+                "E_LISTENER_COHORT",
+            ),
+            (
+                profile.replace("listener='second'", "listener='missing'"),
+                "E_SITE_LISTENER_BINDING",
+            ),
+            (
+                profile.replace("listener='second'\n", ""),
+                "E_SITE_LISTENER_BINDING",
+            ),
+            (
+                profile.replace("name='first'", "name='first'\nhttps=true"),
+                "E_LISTENER_COHORT",
+            ),
+            (
+                profile.replace("name='second'", "name='first'"),
+                "E_DEPLOYMENT_BINDING",
+            ),
+            (
+                format!("listener='127.0.0.1:19092'\n{profile}"),
+                "E_DEPLOYMENT_BINDING",
+            ),
+            (profile.replace("19091", "19090"), "E_NATIVE_PREFLIGHT"),
+        ] {
+            let blocked = migration::compile(inspect(&scratch, kind, &text)?, changed.as_bytes());
+            assert!(blocked.candidate().is_none(), "{kind:?}: {blocked:?}");
+            assert!(
+                blocked
+                    .report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == expected),
+                "{kind:?} / {expected}: {blocked:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn http_redirect_and_https_proxy_with_the_same_name_export_as_separate_sites() -> Result {
+    let scratch = common::Scratch::new()?;
+    let launch = common::process_lock();
+    let (certificate, key) = tls_material(&scratch, &launch)?;
+    drop(launch);
+    let text = format!(
+        "Listen 127.0.0.1:18080\nListen 127.0.0.1:18443\nProxyRequests Off\nProxyPreserveHost Off\n<VirtualHost 127.0.0.1:18080>\nServerName public.test\nRedirect permanent / https://public.test/\n</VirtualHost>\n<VirtualHost 127.0.0.1:18443>\nServerName public.test\nSSLEngine On\nSSLCertificateFile {}\nSSLCertificateKeyFile {}\nProxyPass / http://127.0.0.1:5880/ disablereuse=on\n</VirtualHost>\n",
+        certificate.display(),
+        key.display()
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let ids = scopes(&source);
+    let profile = format!(
+        "schema_version=1\nsource_sha256={:?}\nfrontend_policy='zubio_strict_v1'\nruntime_directory={:?}\n[[listeners]]\nname='plain'\naddress='127.0.0.1:19080'\n[[listeners]]\nname='secure'\naddress='127.0.0.1:19443'\nhttps=true\n[[sites]]\nscope={}\nmode='native'\npublic_origin='http://public.test'\nlistener='plain'\nredirect_policy='zubio_redirect_v1'\n[[sites]]\nscope={}\nmode='native'\npublic_origin='https://public.test'\nlistener='secure'\n",
+        source.source_sha256,
+        scratch.path(),
+        ids[0],
+        ids[1]
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(
+        compiled.report.candidate_ready && compiled.report.compatible,
+        "{compiled:?}"
+    );
+    let candidate = zubio::config::parse(
+        Path::new("generated.toml"),
+        compiled.candidate().ok_or("candidate missing")?,
+    )
+    .map_err(|errors| format!("{errors:?}"))?;
+    let sites = candidate.sites().collect::<Vec<_>>();
+    assert!(sites[0].listens_on("plain") && !sites[0].listens_on("secure"));
+    assert!(sites[0].tls.is_none());
+    assert!(sites[1].listens_on("secure") && !sites[1].listens_on("plain"));
+    assert!(sites[1].tls.is_some());
+    Ok(())
+}
+
+#[test]
+fn static_basic_auth_requires_an_approved_private_file_mapping_and_never_weakens_user_rules()
+-> Result {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = common::Scratch::new()?;
+    let private = common::Scratch::new()?;
+    let root = scratch.path().join("public");
+    fs::create_dir(&root)?;
+    scratch.write("public/index.html", "private fixture content")?;
+    let mime = scratch.write("source/mime.types", "text/html html\n")?;
+    let hash = bcrypt::hash_with_salt(b"fixture-password", 4, [8; 16])
+        .map_err(|_| "fixture hash failed")?
+        .format_for_version(bcrypt::Version::TwoY);
+    let users = private.write("users", &format!("fixture:{hash}\n"))?;
+    fs::set_permissions(&users, fs::Permissions::from_mode(0o600))?;
+    let launch = common::process_lock();
+    let (cert, key) = tls_material(&scratch, &launch)?;
+    drop(launch);
+    let text = static_source(SourceKind::Apache, &root, &mime, &format!("SSLEngine On\nSSLCertificateFile {cert:?}\nSSLCertificateKeyFile {key:?}"))
+        .replace("ServerAlias alias.test\n", "")
+        .replace("Require all granted", "AuthType Basic\nAuthName \"Private fixture\"\nAuthUserFile /legacy/private/users\nRequire valid-user");
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let id = scopes(&source)[0];
+    let profile = format!(
+        "{}[sites.files]\nroot={root:?}\nrepresentation_policy='zubio_static_v1'\n[sites.files.basic_auth]\nparameter_policy='zubio_basic_auth_bcrypt_v1'\nsource_user_file='/legacy/private/users'\nuser_file={users:?}\n",
+        deployment(&source, scratch.path(), &[(id, "https://public.test")])
+    );
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(
+        compiled.report.candidate_ready && compiled.report.compatible,
+        "issues={:?}, native={:?}",
+        compiled.report.issues,
+        compiled.report.native_diagnostics
+    );
+    let candidate = zubio::config::parse(
+        Path::new("generated.toml"),
+        compiled.candidate().ok_or("candidate missing")?,
+    )
+    .map_err(|errors| format!("{errors:?}"))?;
+    let auth = candidate
+        .sites()
+        .next()
+        .and_then(|site| site.basic_auth.as_ref())
+        .ok_or("auth policy missing")?;
+    assert_eq!(auth.realm, "Private fixture");
+    assert_eq!(auth.user_file, users);
+    let auth_rule = compiled
+        .report
+        .source
+        .rules
+        .iter()
+        .find(|rule| rule.directive.eq_ignore_ascii_case("AuthType"))
+        .ok_or("auth source rule missing")?;
+    assert!(
+        compiled
+            .report
+            .rules
+            .iter()
+            .find(|rule| rule.rule == auth_rule.id)
+            .ok_or("auth evaluation missing")?
+            .generated
+            .iter()
+            .any(|path| path == "sites[0].basic_auth")
+    );
+    let json = serde_json::to_string(&compiled.report)?;
+    assert!(
+        !json.contains(&hash)
+            && !json.contains("Private fixture")
+            && !json.contains("/legacy/private/users")
+    );
+    let no_contract = profile
+        .split("[sites.files.basic_auth]")
+        .next()
+        .ok_or("profile missing")?;
+    for changed in [
+        no_contract.to_owned(),
+        profile.replace("zubio_basic_auth_bcrypt_v1", "ignore"),
+        profile.replace(
+            "source_user_file='/legacy/private/users'",
+            "source_user_file='/other/users'",
+        ),
+    ] {
+        let blocked = migration::compile(
+            inspect(&scratch, SourceKind::Apache, &text)?,
+            changed.as_bytes(),
+        );
+        assert!(blocked.candidate().is_none());
+        assert!(
+            blocked
+                .report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "E_AUTH_CONTRACT"),
+            "{blocked:?}"
+        );
+    }
+    for changed in [
+        text.replace("Require valid-user", "Require user fixture"),
+        text.replace("AuthType Basic", "AuthType Digest"),
+        text.replace("AuthType Basic", "AuthType Basic\nAuthBasicProvider ldap"),
+        text.replace(
+            "AuthType Basic",
+            "AuthType Basic\nAuthBasicAuthoritative Off",
+        ),
+        text.replace(
+            "AuthUserFile /legacy/private/users",
+            "AuthUserFile /legacy/private/users\nAuthUserFile /different/users",
+        ),
+    ] {
+        let source = inspect(&scratch, SourceKind::Apache, &changed)?;
+        let rebound = profile.replace(&compiled.report.source.source_sha256, &source.source_sha256);
+        assert!(
+            migration::compile(source, rebound.as_bytes())
+                .candidate()
+                .is_none()
+        );
+    }
+    fs::set_permissions(&users, fs::Permissions::from_mode(0o644))?;
+    let blocked = migration::compile(
+        inspect(&scratch, SourceKind::Apache, &text)?,
+        profile.as_bytes(),
+    );
+    assert!(blocked.candidate().is_none());
+    assert!(
+        blocked
+            .report
+            .native_diagnostics
+            .iter()
+            .any(|issue| issue.code == "E_AUTH_FILE")
+    );
+    fs::set_permissions(&users, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[test]
 fn apache_root_proxy_records_filesystem_inactivity_per_site_without_losing_source() -> Result {
     let scratch = common::Scratch::new()?;
     let global = "DocumentRoot /unused\nHeader always set X-Active source\n<Directory />\nOptions Indexes FollowSymLinks\nAllowOverride All\nAllowOverrideList None\nAuthMerging Off\nRequire all denied\nHeader always set X-Inactive directory\nDirectoryIndex index.html\nDirectorySlash On\nFileETag None\nAddDefaultCharset Off\n</Directory>\n";
@@ -39,7 +484,8 @@ fn apache_root_proxy_records_filesystem_inactivity_per_site_without_losing_sourc
     let profile = deployment(&report, scratch.path(), &[(scope, "http://public.test")]);
     let compiled = migration::compile(report, profile.as_bytes());
     assert!(compiled.report.candidate_ready, "{compiled:?}");
-    let candidate: toml::Value = toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+    let candidate: serde_json::Value =
+        crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
     let route = &candidate["sites"][0]["routes"][0];
     assert_eq!(route["handler"]["kind"].as_str(), Some("proxy"));
     assert_eq!(route["response_headers"].as_array().map(Vec::len), Some(1));
@@ -205,6 +651,91 @@ fn file_deployment(report: &Report, runtime: &Path, root: &Path) -> String {
     )
 }
 
+#[test]
+fn static_request_host_policy_maps_canonical_defaults_without_waiving_file_guards() -> Result {
+    let scratch = common::Scratch::new()?;
+    let root = scratch.path().join("public");
+    fs::create_dir(&root)?;
+    let mime = scratch.write("source/mime.types", "text/html html\n")?;
+    let base = static_source(SourceKind::Apache, &root, &mime, "");
+    for (canonical, expected) in [
+        ("", zubio::config::RedirectAuthority::ValidatedName),
+        (
+            "UseCanonicalName Off\n",
+            zubio::config::RedirectAuthority::ValidatedName,
+        ),
+        (
+            "UseCanonicalName On\n",
+            zubio::config::RedirectAuthority::Configured,
+        ),
+    ] {
+        let text = base
+            .replace("UseCanonicalName On\n", canonical)
+            .replace("UseCanonicalPhysicalPort Off\n", "");
+        let report = inspect(&scratch, SourceKind::Apache, &text)?;
+        let legacy = file_deployment(&report, scratch.path(), &root);
+        let blocked = migration::compile(report.clone(), legacy.as_bytes());
+        assert!(
+            blocked.candidate().is_none(),
+            "legacy must require explicit canonical policy"
+        );
+        let profile = legacy.replace("zubio_static_v1", "zubio_static_request_host_v1");
+        let compiled = migration::compile(report, profile.as_bytes());
+        assert!(compiled.report.compatible, "{compiled:?}");
+        let config = zubio::config::parse(
+            Path::new("generated.toml"),
+            compiled.candidate().ok_or("missing candidate")?,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        let zubio::config::Handler::Static { representation, .. } =
+            &config.sites().next().ok_or("missing site")?.routes[0]
+                .get_ref()
+                .handler
+        else {
+            return Err("not static".into());
+        };
+        assert_eq!(representation.directory_redirect_authority, expected);
+    }
+    for text in [
+        base.replace("UseCanonicalName On", "UseCanonicalName DNS"),
+        base.replace(
+            "UseCanonicalName On",
+            "UseCanonicalName Off\nUseCanonicalName On",
+        ),
+        base.replace(
+            "UseCanonicalPhysicalPort Off",
+            "UseCanonicalPhysicalPort On",
+        ),
+        base.replace("AllowOverride None", "AllowOverride All"),
+        base.replace("Options None", "Options FollowSymLinks"),
+        base.replace("Require all granted", "Require user private"),
+        base.replace(
+            "DirectoryIndex missing.html index.html",
+            "DirectoryIndex index.php",
+        ),
+        base.replace("<Directory />", "<Directory />\nUnknownPolicy On"),
+    ] {
+        let report = inspect(&scratch, SourceKind::Apache, &text)?;
+        let profile = file_deployment(&report, scratch.path(), &root)
+            .replace("zubio_static_v1", "zubio_static_request_host_v1");
+        let blocked = migration::compile(report, profile.as_bytes());
+        assert!(blocked.candidate().is_none(), "{blocked:?}");
+    }
+    let nginx = inspect(
+        &scratch,
+        SourceKind::Nginx,
+        &static_source(SourceKind::Nginx, &root, &mime, ""),
+    )?;
+    let profile = file_deployment(&nginx, scratch.path(), &root)
+        .replace("zubio_static_v1", "zubio_static_request_host_v1");
+    assert!(
+        migration::compile(nginx, profile.as_bytes())
+            .candidate()
+            .is_none()
+    );
+    Ok(())
+}
+
 fn redirect_source(kind: SourceKind, rules: &str) -> String {
     match kind {
         SourceKind::Apache => format!(
@@ -342,8 +873,8 @@ fn approved_php_entries_preserve_source_paths_transports_parameters_and_provenan
                     compiled.report.compatible,
                     "{kind:?} unix={unix} auth={authorization} {compiled:?}"
                 );
-                let native: toml::Value =
-                    toml::from_str(compiled.candidate().ok_or("missing PHP candidate")?)?;
+                let native: serde_json::Value =
+                    crate::parse_candidate(compiled.candidate().ok_or("missing PHP candidate")?)?;
                 let handler = &native["sites"][0]["routes"][1]["handler"];
                 assert_eq!(handler["kind"].as_str(), Some("fastcgi"));
                 assert_eq!(handler["script"].as_str(), script.to_str());
@@ -603,7 +1134,8 @@ fn literal_redirects_emit_effective_routes_queries_headers_and_real_provenance()
                 .iter()
                 .any(|i| i.code == "E_REDIRECT_CONTRACT")
         );
-        let output: toml::Value = toml::from_str(compiled.candidate().ok_or("missing redirects")?)?;
+        let output: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("missing redirects")?)?;
         assert!(output.get("upstreams").is_none());
         assert_eq!(output["sites"][0]["merge_slashes"].as_bool(), Some(true));
         let routes = output["sites"][0]["routes"]
@@ -662,8 +1194,8 @@ fn literal_redirects_emit_effective_routes_queries_headers_and_real_provenance()
         let profile = file_deployment(&report, scratch.path(), &root);
         let compiled = migration::compile(report, profile.as_bytes());
         assert!(compiled.report.compatible, "{compiled:?}");
-        let output: toml::Value =
-            toml::from_str(compiled.candidate().ok_or("missing mixed static")?)?;
+        let output: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("missing mixed static")?)?;
         assert_eq!(
             output["sites"][0]["routes"][0]["handler"]["kind"].as_str(),
             Some("static")
@@ -954,13 +1486,13 @@ fn static_conversion_requires_explicit_roots_and_preserves_file_policy_provenanc
         let profile = file_deployment(&report, scratch.path(), &root);
         let compiled = migration::compile(report, profile.as_bytes());
         assert!(compiled.report.compatible, "{compiled:?}");
-        let candidate: toml::Value =
-            toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+        let candidate: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
         assert!(candidate.get("upstreams").is_none());
         let handler = &candidate["sites"][0]["routes"][0]["handler"];
         assert_eq!(handler["kind"].as_str(), Some("static"));
         assert_eq!(
-            handler["representation"]["directory_redirect_status"].as_integer(),
+            handler["representation"]["directory_redirect_status"].as_i64(),
             Some(301)
         );
         assert_eq!(handler["representation"]["etag"].as_bool(), Some(false));
@@ -1204,8 +1736,8 @@ fn literal_response_header_conversion_preserves_real_pointers_and_empty_inherita
     ] {
         let compiled = compile(&scratch, kind, &source)?;
         assert!(compiled.report.compatible, "{compiled:?}");
-        let candidate: toml::Value =
-            toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+        let candidate: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
         assert!(candidate["sites"][0]["routes"][0]["response_headers"].is_array());
         for rule in compiled
             .report
@@ -1224,7 +1756,8 @@ fn literal_response_header_conversion_preserves_real_pointers_and_empty_inherita
         ),
     )?;
     assert!(compiled.report.compatible);
-    let candidate: toml::Value = toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+    let candidate: serde_json::Value =
+        crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
     assert_eq!(
         candidate["sites"][0]["routes"][0]["response_headers"][0]["operation"].as_str(),
         Some("set")
@@ -1331,9 +1864,9 @@ fn native_address_policies_have_real_generated_pointers_and_explicit_scopes() ->
     ] {
         let compiled = compile(&scratch, kind, &source)?;
         assert!(compiled.report.compatible, "{compiled:?}");
-        let candidate: toml::Value =
-            toml::from_str(compiled.candidate().ok_or("no native candidate")?)?;
-        assert!(candidate["sites"][0]["routes"][0]["access"].is_table());
+        let candidate: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("no native candidate")?)?;
+        assert!(candidate["sites"][0]["routes"][0]["access"].is_object());
         assert!(
             compiled
                 .report
@@ -1355,11 +1888,11 @@ fn native_address_policies_have_real_generated_pointers_and_explicit_scopes() ->
         nginx("deny 127.0.0.3;").replacen("http {", "http { allow 127.0.0.2; deny all;", 1);
     let compiled = compile(&scratch, SourceKind::Nginx, &inherited)?;
     assert!(compiled.report.compatible, "{compiled:?}");
-    let candidate: toml::Value =
-        toml::from_str(compiled.candidate().ok_or("no inherited candidate")?)?;
+    let candidate: serde_json::Value =
+        crate::parse_candidate(compiled.candidate().ok_or("no inherited candidate")?)?;
     assert_eq!(
         candidate["sites"][0]["routes"][0]["access"]["deny"].as_array(),
-        Some(&vec![toml::Value::String("127.0.0.3/32".into())])
+        Some(&vec![serde_json::Value::String("127.0.0.3/32".into())])
     );
     assert!(
         candidate["sites"][0]["routes"][0]["access"]
@@ -1445,8 +1978,8 @@ fn explicit_fallback_retains_application_rules_without_claiming_translation() ->
     );
     assert!(!compiled.report.deployable);
     let candidate = compiled.candidate().ok_or("missing fallback")?;
-    assert!(candidate.contains("kind = \"apache_fallback\""));
-    assert!(candidate.contains("authority = \"public.test\""));
+    assert!(candidate.contains("apache_fallback \"source_"));
+    assert!(candidate.contains("authority \"public.test\""));
     assert!(!candidate.contains("request_target"));
     assert!(!candidate.contains("/retained/application"));
     let source_rule = compiled
@@ -1660,7 +2193,7 @@ fn apache_reverse_proxy_defaults_host_preservation_and_reuse_are_explicit_in_out
         );
         let compiled = migration::compile(source, profile.as_bytes());
         assert!(compiled.report.candidate_ready, "{compiled:?}");
-        let native: toml::Value = toml::from_str(
+        let native: serde_json::Value = crate::parse_candidate(
             compiled
                 .candidate()
                 .ok_or("missing default-policy candidate")?,
@@ -1674,7 +2207,7 @@ fn apache_reverse_proxy_defaults_host_preservation_and_reuse_are_explicit_in_out
             Some(reuse)
         );
         assert_eq!(
-            native["upstreams"][0]["pool"]["idle_connections"].as_integer() == Some(0),
+            native["upstreams"][0]["pool"]["idle_connections"].as_i64() == Some(0),
             !reuse
         );
     }
@@ -1688,7 +2221,7 @@ fn apache_reverse_proxy_defaults_host_preservation_and_reuse_are_explicit_in_out
         compiled
             .candidate()
             .ok_or("missing override candidate")?
-            .contains("authority_policy = \"configured\"")
+            .contains("authority_policy configured")
     );
     for extra in [
         "ProxyPreserveHost invalid",
@@ -1757,7 +2290,7 @@ fn both_proxy_subsets_emit_deterministic_preflighted_candidates_and_provenance()
             first
                 .candidate()
                 .ok_or("missing candidate")?
-                .contains(&format!("request_target = \"{target}\""))
+                .contains(&format!("request_target {target}"))
         );
         let second = compile(&scratch, kind, &text)?;
         assert_eq!(first.candidate(), second.candidate());
@@ -1775,7 +2308,7 @@ fn both_proxy_subsets_emit_deterministic_preflighted_candidates_and_provenance()
         );
         let output = scratch.path().join("export");
         first.write_output(&output)?;
-        zubio::config::load(&output.join("zubio.toml"))
+        zubio::config::load(&output.join("zubio.conf"))
             .map_err(|_| "invalid candidate")?
             .preflight()
             .map_err(|_| "failed preflight")?;
@@ -1903,7 +2436,7 @@ fn nginx_scalar_and_header_array_inheritance_and_location_precedence_fail_closed
         headers
             .candidate()
             .ok_or("missing candidate")?
-            .contains("authority = \"override.test\"")
+            .contains("authority \"override.test\"")
     );
     Ok(())
 }
@@ -1998,9 +2531,9 @@ fn socket_transport_and_authority_remain_distinct_in_both_source_dialects() -> R
         let compiled = compile(&scratch, kind, &text)?;
         assert!(compiled.report.compatible, "{compiled:?}");
         let native = compiled.candidate().ok_or("missing candidate")?;
-        assert!(native.contains("transport = \"unix\"") && native.contains(path));
-        assert!(native.contains("authority = \"backend.test"));
-        assert!(native.contains("reuse = false"));
+        assert!(native.contains("unix \"") && native.contains(path));
+        assert!(native.contains("authority \"backend.test"));
+        assert!(native.contains("reuse false"));
     }
     let replaced = nginx("").replace(
         "http://127.0.0.1:5880;",
@@ -2401,8 +2934,8 @@ fn disjoint_source_ports_keep_same_named_sites_separate() -> Result {
                     .iter()
                     .any(|i| i.code == "E_HOST_SELECTION")
             );
-            let config: toml::Value =
-                toml::from_str(compiled.candidate().ok_or("missing candidate")?)?;
+            let config: serde_json::Value =
+                crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
             assert_eq!(config["sites"].as_array().ok_or("missing sites")?.len(), 1);
             assert_eq!(
                 config["upstreams"][0]["endpoint"]["address"].as_str(),
@@ -2461,8 +2994,8 @@ fn apache_listen_protocol_labels_preserve_binding_and_frontend_policy_fences() -
             };
             let compiled = migration::compile(source, profile.as_bytes());
             assert!(compiled.report.candidate_ready, "{listen}: {compiled:?}");
-            let native: toml::Value =
-                toml::from_str(compiled.candidate().ok_or("missing listener candidate")?)?;
+            let native: serde_json::Value =
+                crate::parse_candidate(compiled.candidate().ok_or("missing listener candidate")?)?;
             assert!(!native["listeners"][0]["https"].as_bool().unwrap_or(false));
         }
     }
@@ -2578,6 +3111,59 @@ fn source_port_separation_cannot_hide_ambiguous_names_or_listeners() -> Result {
 }
 
 #[test]
+fn explicit_absence_guards_retain_active_access_and_block_unmapped_authentication() -> Result {
+    let scratch = common::Scratch::new()?;
+    for requirement in ["ip 192.0.2.0/24", "valid-user"] {
+        let text = apache(&format!(
+            "<Location />\nAuthMerging Off\n<IfModule !missing_module>\nRequire {requirement}\n</IfModule>\n</Location>\n<IfModule missing_module>\nProxyRequests On\n</IfModule>"
+        ));
+        let base = inspect(&scratch, SourceKind::Apache, &text)?;
+        let evidence = serde_json::to_vec(&serde_json::json!({"schema_version":3,
+            "source_sha256":base.source_sha256,"server_sha256":"b".repeat(64),
+            "observation_sha256":"c".repeat(64),"loaded_modules":["core_module"],
+            "module_aliases":[],"absent_modules":[{"source_name":"missing_module",
+                "server_sha256":"b".repeat(64),"observation_sha256":"d".repeat(64),
+                "module_inventory_sha256":"e".repeat(64)}]}))?;
+        let report = discovery::inspect_with_modules(
+            Options {
+                kind: SourceKind::Apache,
+                source: scratch.path().join("source/server.conf"),
+                root: Some(scratch.path().join("source")),
+                snapshot_root: None,
+                server_root: None,
+                budgets: Budgets::default(),
+            },
+            &evidence,
+        )?;
+        let scope = scopes(&report)[0];
+        let profile = deployment(&report, scratch.path(), &[(scope, "http://public.test")]);
+        let compiled = migration::compile(report, profile.as_bytes());
+        if requirement == "valid-user" {
+            assert!(compiled.candidate().is_none());
+            assert!(
+                compiled
+                    .report
+                    .issues
+                    .iter()
+                    .any(|i| i.scope == Some(scope))
+            );
+        } else {
+            assert!(
+                compiled.report.candidate_ready && compiled.report.compatible,
+                "{compiled:?}"
+            );
+            let native: serde_json::Value =
+                crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
+            assert_eq!(
+                native["sites"][0]["routes"][0]["access"]["allow"][0].as_str(),
+                Some("192.0.2.0/24")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn observed_module_guards_use_effective_scope_without_waiving_application_policy() -> Result {
     let scratch = common::Scratch::new()?;
     let text = format!(
@@ -2680,15 +3266,15 @@ fn apache_canonical_name_hints_preserve_origin_without_changing_binding() -> Res
                 compiled.report.compatible,
                 "{name} fallback={fallback}: {compiled:?}"
             );
-            let config: toml::Value =
-                toml::from_str(compiled.candidate().ok_or("missing canonical candidate")?)?;
+            let config: serde_json::Value =
+                crate::parse_candidate(compiled.candidate().ok_or("missing canonical candidate")?)?;
             assert_eq!(
                 config["sites"][0]["names"]
                     .as_array()
                     .ok_or("missing names")?,
                 &[
-                    toml::Value::String("public.test".into()),
-                    toml::Value::String("alias.test".into())
+                    serde_json::Value::String("public.test".into()),
+                    serde_json::Value::String("alias.test".into())
                 ]
             );
             for wrong in ["http://alias.test", "http://public.test:8081"] {
@@ -3025,8 +3611,8 @@ fn export_is_private_create_new_and_outside_the_source_namespace() -> Result {
     let output = scratch.path().join("export");
     compiled.write_output(&output)?;
     assert_eq!(fs::metadata(&output)?.permissions().mode() & 0o777, 0o700);
-    let before = fs::read(output.join("zubio.toml"))?;
-    for name in ["zubio.toml", "report.json", "provenance.json"] {
+    let before = fs::read(output.join("zubio.conf"))?;
+    for name in ["zubio.conf", "report.json", "provenance.json"] {
         assert_eq!(
             fs::metadata(output.join(name))?.permissions().mode() & 0o777,
             0o600
@@ -3036,11 +3622,11 @@ fn export_is_private_create_new_and_outside_the_source_namespace() -> Result {
     let alias = scratch.path().join("alias");
     std::os::unix::fs::symlink(&output, &alias)?;
     assert!(compiled.write_output(&alias).is_err());
-    assert_eq!(fs::read(output.join("zubio.toml"))?, before);
+    assert_eq!(fs::read(output.join("zubio.conf"))?, before);
     let blocked = compile(&scratch, SourceKind::Apache, &apache("Require valid-user"))?;
     let output = scratch.path().join("blocked");
     blocked.write_output(&output)?;
-    assert!(!output.join("zubio.toml").exists());
+    assert!(!output.join("zubio.conf").exists());
     assert!(output.join("report.json").is_file());
     Ok(())
 }
@@ -3084,7 +3670,7 @@ fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -
             compiled
                 .candidate()
                 .ok_or("missing TLS candidate")?
-                .contains("https = true")
+                .contains(" https\n")
         );
         let json = serde_json::to_string(&compiled.report)?;
         assert!(!json.contains("BEGIN PRIVATE KEY"));
@@ -3176,8 +3762,8 @@ fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -
                     .iter()
                     .any(|i| i.code == "E_HOST_SELECTION")
             );
-            let native: toml::Value =
-                toml::from_str(compiled.candidate().ok_or("missing paired candidate")?)?;
+            let native: serde_json::Value =
+                crate::parse_candidate(compiled.candidate().ok_or("missing paired candidate")?)?;
             assert_eq!(
                 native["listeners"][0]["https"].as_bool().unwrap_or(false),
                 https
@@ -3206,6 +3792,230 @@ fn literal_tls_material_is_referenced_and_preflighted_without_exporting_keys() -
             .candidate()
             .is_none()
     );
+    Ok(())
+}
+
+#[test]
+fn apache_separate_certificate_chain_is_preserved_without_waiving_invalid_material() -> Result {
+    let launch = common::process_lock();
+    let scratch = common::Scratch::new()?;
+    let (cert, key) = tls_material(&scratch, &launch)?;
+    let chain = scratch.path().join("chain.pem");
+    fs::copy(&cert, &chain)?;
+    let text = apache(&format!(
+        "SSLEngine On\nSSLCertificateFile {}\nSSLCertificateKeyFile {}\nSSLCertificateChainFile {}",
+        cert.display(),
+        key.display(),
+        chain.display()
+    ));
+    for fallback in [false, true] {
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let scope = scopes(&source)[0];
+        let profile = if fallback {
+            fallback_deployment(
+                &source,
+                scratch.path(),
+                scope,
+                "transport='tcp'\naddress='127.0.0.1:5881'",
+            )
+            .replace("http://public.test", "https://public.test")
+        } else {
+            deployment(&source, scratch.path(), &[(scope, "https://public.test")])
+        };
+        let compiled = migration::compile(source, profile.as_bytes());
+        assert!(compiled.report.candidate_ready, "{compiled:?}");
+        let native: serde_json::Value =
+            crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
+        assert_eq!(
+            native["sites"][0]["tls"]["chain_certificate"].as_str(),
+            chain.to_str()
+        );
+    }
+    for changed in [
+        text.replace("SSLEngine On", "SSLEngine Off"),
+        text.replace(
+            &format!("SSLCertificateChainFile {}", chain.display()),
+            "SSLCertificateChainFile relative.pem",
+        ),
+        text.replace(
+            &format!("SSLCertificateChainFile {}", chain.display()),
+            &format!(
+                "SSLCertificateChainFile {}\nSSLCertificateChainFile {}",
+                chain.display(),
+                chain.display()
+            ),
+        ),
+    ] {
+        let source = inspect(&scratch, SourceKind::Apache, &changed)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "https://public.test")],
+        );
+        assert!(
+            migration::compile(source, profile.as_bytes())
+                .candidate()
+                .is_none()
+        );
+    }
+    fs::write(chain, "invalid chain material")?;
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "https://public.test")],
+    );
+    let blocked = migration::compile(source, profile.as_bytes());
+    assert!(blocked.candidate().is_none());
+    assert!(
+        blocked
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_NATIVE_PREFLIGHT")
+    );
+    Ok(())
+}
+
+#[test]
+fn trusted_client_ip_conversion_binds_list_bytes_and_requires_explicit_policy() -> Result {
+    let scratch = common::Scratch::new()?;
+    let list = scratch.write(
+        "source/trusted-proxies.txt",
+        "# fixture proxy networks\n203.0.113.0/24\n2001:db8::/32\n",
+    )?;
+    let text = apache(&format!(
+        "RemoteIPHeader CF-Connecting-IP\nRemoteIPTrustedProxyList {}",
+        list.display()
+    ));
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    assert_eq!(source.proxy_files.len(), 1);
+    let serialized = serde_json::to_string(&source)?;
+    assert!(!serialized.contains("203.0.113.0/24"));
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    );
+    let blocked = migration::compile(source.clone(), profile.as_bytes());
+    assert!(blocked.candidate().is_none());
+    assert!(
+        blocked
+            .report
+            .issues
+            .iter()
+            .any(|i| i.code == "E_REMOTEIP_CONTRACT")
+    );
+    let approved = format!("{profile}client_ip_policy='zubio_remoteip_v1'\n");
+    let compiled = migration::compile(source.clone(), approved.as_bytes());
+    assert!(compiled.report.candidate_ready, "{compiled:?}");
+    let native: serde_json::Value =
+        crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
+    assert_eq!(
+        native["sites"][0]["client_ip"]["header"].as_str(),
+        Some("cf-connecting-ip")
+    );
+    assert_eq!(
+        native["sites"][0]["client_ip"]["trusted_proxies"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    for r in compiled
+        .report
+        .rules
+        .iter()
+        .filter(|r| r.code == "S_REMOTEIP_SUBSET")
+    {
+        assert_eq!(r.generated, ["sites[0].client_ip"]);
+    }
+    fs::write(&list, "198.51.100.0/24\n")?;
+    let changed = inspect(&scratch, SourceKind::Apache, &text)?;
+    assert_ne!(source.source_sha256, changed.source_sha256);
+    assert!(
+        migration::compile(changed, approved.as_bytes())
+            .candidate()
+            .is_none()
+    );
+    for invalid in [
+        "",
+        "proxy.example.test\n",
+        "0.0.0.0/0\n",
+        "203.0.113.1/24\n",
+        "::ffff:203.0.113.0/120\n",
+    ] {
+        fs::write(&list, invalid)?;
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        ) + "client_ip_policy='zubio_remoteip_v1'\n";
+        assert!(
+            migration::compile(source, profile.as_bytes())
+                .candidate()
+                .is_none(),
+            "{invalid}"
+        );
+    }
+    fs::remove_file(&list)?;
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    assert!(source.rules.iter().any(|r| r.code == "E_REMOTEIP_SOURCE"));
+    Ok(())
+}
+
+#[test]
+fn trusted_client_ip_conversion_preserves_vhost_trust_replacement_and_rejects_unsafe_variants()
+-> Result {
+    let scratch = common::Scratch::new()?;
+    let text = format!(
+        "RemoteIPHeader X-Forwarded-For\nRemoteIPTrustedProxy 192.0.2.0/24\n{}",
+        apache("RemoteIPTrustedProxy 203.0.113.0/24")
+    );
+    let source = inspect(&scratch, SourceKind::Apache, &text)?;
+    let profile = deployment(
+        &source,
+        scratch.path(),
+        &[(scopes(&source)[0], "http://public.test")],
+    ) + "client_ip_policy='zubio_remoteip_v1'\n";
+    let compiled = migration::compile(source, profile.as_bytes());
+    assert!(compiled.report.candidate_ready, "{compiled:?}");
+    let native: serde_json::Value =
+        crate::parse_candidate(compiled.candidate().ok_or("missing candidate")?)?;
+    assert_eq!(
+        native["sites"][0]["client_ip"]["trusted_proxies"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        native["sites"][0]["client_ip"]["trusted_proxies"][0].as_str(),
+        Some("203.0.113.0/24")
+    );
+    for text in [
+        apache("RemoteIPHeader CF-Connecting-IP"),
+        apache("RemoteIPTrustedProxy 203.0.113.0/24"),
+        apache("RemoteIPHeader Authorization\nRemoteIPTrustedProxy 203.0.113.0/24"),
+        apache("RemoteIPHeader CF-Connecting-IP\nRemoteIPInternalProxy 127.0.0.1"),
+        apache(
+            "RemoteIPHeader CF-Connecting-IP\nRemoteIPHeader X-Real-IP\nRemoteIPTrustedProxy 203.0.113.0/24",
+        ),
+        apache(
+            "RemoteIPHeader CF-Connecting-IP\nRemoteIPTrustedProxy 203.0.113.0/24\n<Location />\nRemoteIPTrustedProxy 198.51.100.0/24\n</Location>",
+        ),
+    ] {
+        let source = inspect(&scratch, SourceKind::Apache, &text)?;
+        let profile = deployment(
+            &source,
+            scratch.path(),
+            &[(scopes(&source)[0], "http://public.test")],
+        ) + "client_ip_policy='zubio_remoteip_v1'\n";
+        assert!(
+            migration::compile(source, profile.as_bytes())
+                .candidate()
+                .is_none()
+        );
+    }
     Ok(())
 }
 
@@ -3252,3 +4062,13 @@ fn cli_exports_only_explicit_dry_runs_and_rejects_overwrite_and_missing_contract
     assert_eq!(invoke().arg("--inspect").output()?.status.code(), Some(2));
     Ok(())
 }
+
+#[path = "migration_root_denial/mod.rs"]
+mod root_denial_migration;
+
+#[path = "migration_client_ip_header/mod.rs"]
+mod client_ip_header_migration;
+#[path = "migration_http_pool/mod.rs"]
+mod http_pool_migration;
+#[path = "migration_read_only/mod.rs"]
+mod read_only_migration;

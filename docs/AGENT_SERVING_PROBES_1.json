@@ -1,0 +1,434 @@
+{
+  "schema_version": 1,
+  "binary_sha256": "938c71d70220ab0b527f6af7f45e5208cb23b4054724656d5c8de1077cd78d8f",
+  "frontend_workers": 1,
+  "observations": {
+    "cases": [
+      {
+        "case": "html",
+        "status": 200,
+        "content_type": [
+          "text/html; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 4122,
+        "validated": true
+      },
+      {
+        "case": "markdown",
+        "status": 200,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 41,
+        "validated": true
+      },
+      {
+        "case": "quality_veto",
+        "status": 200,
+        "content_type": [
+          "text/html; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 4122,
+        "validated": true
+      },
+      {
+        "case": "wildcard",
+        "status": 200,
+        "content_type": [
+          "text/html; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 4122,
+        "validated": true
+      },
+      {
+        "case": "quoted_charset",
+        "status": 200,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 41,
+        "validated": true
+      },
+      {
+        "case": "head",
+        "status": 200,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "range",
+        "status": 206,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 4,
+        "validated": true
+      },
+      {
+        "case": "conditional",
+        "status": 304,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "missing_html",
+        "status": 200,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 41,
+        "validated": true
+      },
+      {
+        "case": "ordinary_missing_html",
+        "status": 404,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "trailing_separator",
+        "status": 404,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "private_sibling",
+        "status": 200,
+        "content_type": [
+          "text/html; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 4122,
+        "validated": true
+      },
+      {
+        "case": "private_url",
+        "status": 403,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "symlink",
+        "status": 403,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "directory_index",
+        "status": 200,
+        "content_type": [
+          "text/markdown; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 41,
+        "validated": true
+      },
+      {
+        "case": "malformed_quality",
+        "status": 400,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "policy",
+        "status": 200,
+        "content_type": [
+          "text/plain; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 279,
+        "validated": true
+      },
+      {
+        "case": "policy_alias",
+        "status": 200,
+        "content_type": [
+          "text/plain; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 279,
+        "validated": true
+      },
+      {
+        "case": "policy_post",
+        "status": 405,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "plaintext_policy",
+        "status": 421,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "protected_other_path",
+        "status": 403,
+        "content_type": [],
+        "vary": [
+          "Accept-Encoding",
+          "Accept"
+        ],
+        "body_bytes": 0,
+        "validated": true
+      },
+      {
+        "case": "policy_over_http",
+        "status": 200,
+        "content_type": [
+          "text/plain; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding"
+        ],
+        "body_bytes": 279,
+        "validated": true
+      },
+      {
+        "case": "policy_over_fpm",
+        "status": 200,
+        "content_type": [
+          "text/plain; charset=utf-8"
+        ],
+        "vary": [
+          "Accept-Encoding"
+        ],
+        "body_bytes": 279,
+        "validated": true
+      }
+    ],
+    "status_after": {
+      "ready": true,
+      "frontend_workers": 1,
+      "tarpit": {
+        "active": 0,
+        "capacity": 0,
+        "buffer_reserved_bytes": 0,
+        "buffer_capacity_bytes": 4194304,
+        "per_stream_buffer_bytes": 258048,
+        "admitted": 0,
+        "rejected": 0,
+        "canary_hits": 0,
+        "reputation_hits": 0,
+        "reputation_entries": 0,
+        "reputation_generation": 0
+      },
+      "workers": [
+        {
+          "id": 0,
+          "queued": 0,
+          "active": 0,
+          "accepted": 23
+        }
+      ],
+      "worker_failed": false,
+      "handoff_rejected": 0,
+      "accept_errors": 0,
+      "accept_resource_errors": 0,
+      "control_accept_errors": 0,
+      "listeners_under_pressure": 0,
+      "generation": 3,
+      "connections": 0,
+      "active_requests": 0,
+      "upstream_connections": 0,
+      "buffer_reserved_bytes": 0,
+      "spool_reserved_bytes": 0,
+      "spool_uploads_active": 0,
+      "blocking_tasks_active": 0,
+      "handshakes_active": 0,
+      "accepted": 23,
+      "rejected": 4,
+      "requests": 19,
+      "completed": 19,
+      "partial": 0,
+      "dropped_logs": 0,
+      "tls_expiry_unix": 1793742587,
+      "tls_expiring_within_30_days": true,
+      "pools_total": 3,
+      "pools": [
+        {
+          "site": 0,
+          "route": 0,
+          "connections": 0,
+          "idle": 0,
+          "waiting": 0,
+          "connects": 0,
+          "connect_attempts": 0,
+          "connect_failures": {
+            "not_found": 0,
+            "permission_denied": 0,
+            "refused": 0,
+            "backlog": 0,
+            "resource": 0,
+            "timeout": 0,
+            "invalid_path": 0,
+            "other": 0
+          },
+          "reuses": 0,
+          "responses_complete": 0,
+          "queue": {
+            "waits": 0,
+            "completed": 0,
+            "timed_out": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "total_wait_ns": 0,
+            "max_wait_ns": 0
+          }
+        },
+        {
+          "site": 0,
+          "route": 2,
+          "connections": 0,
+          "idle": 0,
+          "waiting": 0,
+          "connects": 0,
+          "connect_attempts": 0,
+          "connect_failures": {
+            "not_found": 0,
+            "permission_denied": 0,
+            "refused": 0,
+            "backlog": 0,
+            "resource": 0,
+            "timeout": 0,
+            "invalid_path": 0,
+            "other": 0
+          },
+          "reuses": 0,
+          "responses_complete": 0,
+          "queue": {
+            "waits": 0,
+            "completed": 0,
+            "timed_out": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "total_wait_ns": 0,
+            "max_wait_ns": 0
+          }
+        },
+        {
+          "site": 0,
+          "route": 3,
+          "connections": 0,
+          "idle": 0,
+          "waiting": 0,
+          "connects": 0,
+          "connect_attempts": 0,
+          "connect_failures": {
+            "not_found": 0,
+            "permission_denied": 0,
+            "refused": 0,
+            "backlog": 0,
+            "resource": 0,
+            "timeout": 0,
+            "invalid_path": 0,
+            "other": 0
+          },
+          "reuses": 0,
+          "responses_complete": 0,
+          "queue": {
+            "waits": 0,
+            "completed": 0,
+            "timed_out": 0,
+            "cancelled": 0,
+            "rejected": 0,
+            "total_wait_ns": 0,
+            "max_wait_ns": 0
+          }
+        }
+      ]
+    },
+    "upstream_contacted": false,
+    "resources_released": true,
+    "html_body_bytes": 4122,
+    "markdown_body_bytes": 41
+  }
+}

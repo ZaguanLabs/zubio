@@ -6,12 +6,56 @@
 
 use std::{
     io,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
-use bytes::Bytes;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use bytes::{Bytes, BytesMut};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    time::Instant,
+};
+
+/// Lock-free monotonic activity tracker shared between async I/O and stall timers.
+pub(crate) struct ActivityClock {
+    epoch: Instant,
+    last_ns: AtomicU64,
+}
+
+impl ActivityClock {
+    pub(crate) fn new() -> Self {
+        Self {
+            epoch: Instant::now(),
+            last_ns: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn touch(&self) {
+        let elapsed = self.epoch.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        self.last_ns.store(elapsed, Ordering::Relaxed);
+    }
+
+    pub(crate) fn elapsed_ns(&self, instant: Instant) -> u64 {
+        instant
+            .saturating_duration_since(self.epoch)
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64
+    }
+
+    #[inline]
+    pub(crate) fn instant_from_ns(&self, ns: u64) -> Instant {
+        self.epoch + Duration::from_nanos(ns)
+    }
+
+    #[inline]
+    pub(crate) fn last_instant(&self) -> Instant {
+        self.epoch + Duration::from_nanos(self.last_ns.load(Ordering::Relaxed))
+    }
+}
 
 const BEGIN: u8 = 1;
 const END: u8 = 3;
@@ -87,11 +131,16 @@ impl<W: AsyncWrite + Unpin> RequestWriter<W> {
         }) {
             return Err(invalid("FastCGI CONTENT_LENGTH differs from counted input"));
         }
-        self.record(BEGIN, &[0, 1, 0, 0, 0, 0, 0, 0]).await?;
-        for chunk in encoded.chunks(self.options.capacity.min(u16::MAX as usize)) {
-            self.record(PARAMS, chunk).await?;
+        // Coalesce BEGIN_REQUEST + PARAMS chunks + empty PARAMS into one write buffer.
+        let chunk_max = self.options.capacity.min(u16::MAX as usize);
+        let param_chunks = encoded.len().div_ceil(chunk_max.max(1));
+        let mut frame = Vec::with_capacity(16 + encoded.len() + (param_chunks + 1) * 8);
+        append_record(&mut frame, BEGIN, &[0, 1, 0, 0, 0, 0, 0, 0])?;
+        for chunk in encoded.chunks(chunk_max) {
+            append_record(&mut frame, PARAMS, chunk)?;
         }
-        self.record(PARAMS, &[]).await?;
+        append_record(&mut frame, PARAMS, &[])?;
+        self.write_all(&frame).await?;
         self.state = InputState::Body(length);
         Ok(())
     }
@@ -104,7 +153,8 @@ impl<W: AsyncWrite + Unpin> RequestWriter<W> {
         let remaining = remaining
             .checked_sub(bytes.len() as u64)
             .ok_or_else(|| invalid("FastCGI input exceeds declared length"))?;
-        for chunk in bytes.chunks(self.options.capacity.min(u16::MAX as usize)) {
+        let chunk_max = self.options.capacity.min(u16::MAX as usize);
+        for chunk in bytes.chunks(chunk_max) {
             self.record(STDIN, chunk).await?;
         }
         self.state = InputState::Body(remaining);
@@ -128,7 +178,17 @@ impl<W: AsyncWrite + Unpin> RequestWriter<W> {
         let length =
             u16::try_from(content.len()).map_err(|_| invalid("FastCGI record too large"))?;
         let [hi, lo] = length.to_be_bytes();
-        self.write_all(&[1, kind, 0, 1, hi, lo, 0, 0]).await?;
+        let header = [1, kind, 0, 1, hi, lo, 0, 0];
+        if content.is_empty() {
+            return self.write_all(&header).await;
+        }
+        if content.len() <= 8192 {
+            let mut combined = Vec::with_capacity(8 + content.len());
+            combined.extend_from_slice(&header);
+            combined.extend_from_slice(content);
+            return self.write_all(&combined).await;
+        }
+        self.write_all(&header).await?;
         self.write_all(content).await
     }
 
@@ -148,6 +208,14 @@ impl<W: AsyncWrite + Unpin> RequestWriter<W> {
         }
         Ok(())
     }
+}
+
+fn append_record(out: &mut Vec<u8>, kind: u8, content: &[u8]) -> io::Result<()> {
+    let length = u16::try_from(content.len()).map_err(|_| invalid("FastCGI record too large"))?;
+    let [hi, lo] = length.to_be_bytes();
+    out.extend_from_slice(&[1, kind, 0, 1, hi, lo, 0, 0]);
+    out.extend_from_slice(content);
+    Ok(())
 }
 
 fn encode_params(params: &[(&str, &[u8])]) -> io::Result<Vec<u8>> {
@@ -241,7 +309,8 @@ pub struct ResponseReader<R> {
     stderr_limit: usize,
     finished: bool,
     failed: bool,
-    activity: Option<Arc<Mutex<tokio::time::Instant>>>,
+    activity: Option<Arc<ActivityClock>>,
+    read_buf: BytesMut,
 }
 
 impl<R: AsyncRead + Unpin> ResponseReader<R> {
@@ -260,11 +329,12 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
             finished: false,
             failed: false,
             activity: None,
+            read_buf: BytesMut::new(),
         })
     }
 
     // Share physical I/O progress only while the application can wait for input.
-    pub(crate) fn share_progress(&mut self, activity: Option<Arc<Mutex<tokio::time::Instant>>>) {
+    pub(crate) fn share_progress(&mut self, activity: Option<Arc<ActivityClock>>) {
         self.activity = activity;
     }
 
@@ -285,23 +355,33 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
         loop {
             if let Some(mut record) = self.record.take() {
                 if record.remaining > 0 {
-                    let mut bytes = vec![0; record.remaining.min(self.options.capacity)];
-                    let count = self.read_some(&mut bytes).await?;
+                    let kind = record.kind;
+                    let limit = record.remaining.min(self.options.capacity);
+                    if kind == STDERR {
+                        let mut scratch = [0u8; 4096];
+                        let want = limit.min(scratch.len());
+                        let count = self.read_some(&mut scratch[..want]).await?;
+                        if count == 0 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "FastCGI content truncated",
+                            ));
+                        }
+                        record.remaining -= count;
+                        self.record = Some(record);
+                        return Ok(Event::StderrBytes(count));
+                    }
+                    let count = self.read_into_buf(limit).await?;
                     if count == 0 {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
                             "FastCGI content truncated",
                         ));
                     }
-                    bytes.truncate(count);
+                    let chunk = self.read_buf.split_to(count).freeze();
                     record.remaining -= count;
-                    let kind = record.kind;
                     self.record = Some(record);
-                    return Ok(if kind == STDOUT {
-                        Event::Stdout(Bytes::from(bytes))
-                    } else {
-                        Event::StderrBytes(count)
-                    });
+                    return Ok(Event::Stdout(chunk));
                 }
                 self.padding(record.padding).await?;
                 if record.empty {
@@ -364,6 +444,34 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
         }
     }
 
+    async fn read_into_buf(&mut self, limit: usize) -> io::Result<usize> {
+        let chunk = limit.min(8192);
+        if self.read_buf.capacity().saturating_sub(self.read_buf.len()) < chunk {
+            self.read_buf.reserve(limit);
+        }
+        let mut limited = (&mut self.io).take(limit as u64);
+        let Some(activity) = self.activity.clone() else {
+            return tokio::time::timeout(
+                self.options.progress,
+                limited.read_buf(&mut self.read_buf),
+            )
+            .await?;
+        };
+        let reading = limited.read_buf(&mut self.read_buf);
+        tokio::pin!(reading);
+        loop {
+            let last = activity.last_instant();
+            tokio::select! {
+                result = &mut reading => return result,
+                _ = tokio::time::sleep_until(last + self.options.progress) => {
+                    if activity.last_instant() == last {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "FastCGI made no progress"));
+                    }
+                }
+            }
+        }
+    }
+
     async fn read_some(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         let Some(activity) = self.activity.clone() else {
             return tokio::time::timeout(self.options.progress, self.io.read(bytes)).await?;
@@ -371,11 +479,11 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
         let reading = self.io.read(bytes);
         tokio::pin!(reading);
         loop {
-            let last = *activity.lock().unwrap_or_else(|p| p.into_inner());
+            let last = activity.last_instant();
             tokio::select! {
                 result = &mut reading => return result,
                 _ = tokio::time::sleep_until(last + self.options.progress) => {
-                    if *activity.lock().unwrap_or_else(|p| p.into_inner()) == last {
+                    if activity.last_instant() == last {
                         return Err(io::Error::new(io::ErrorKind::TimedOut, "FastCGI made no progress"));
                     }
                 }

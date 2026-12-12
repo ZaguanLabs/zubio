@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[allow(dead_code)]
+pub mod tls_chain;
+
 use std::{
     fs, io,
     net::{SocketAddr, TcpListener},
@@ -139,4 +142,18 @@ pub fn tool_binary(name: &str) -> PathBuf {
         binary.display()
     );
     binary
+}
+
+/// Select a whole-process worker variant without mutating the test environment.
+#[allow(dead_code)]
+pub fn frontend_workers() -> io::Result<u32> {
+    match std::env::var("ZUBIO_TEST_FRONTEND_WORKERS") {
+        Err(std::env::VarError::NotPresent) => Ok(1),
+        Ok(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=64).contains(n))
+            .ok_or_else(|| io::Error::other("test frontend worker override must be 1..64")),
+        Err(error) => Err(io::Error::other(error)),
+    }
 }

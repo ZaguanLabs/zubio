@@ -2,6 +2,7 @@
 
 mod headers;
 mod params;
+mod response;
 mod spool;
 
 pub(super) use params::parameters;
@@ -36,10 +37,15 @@ pub(super) struct Mapping {
     script_name: String,
     document_root: PathBuf,
     path_info: bool,
+    front_controller: bool,
     authorization: bool,
+    pub environment: Arc<crate::config::FastcgiEnvironment>,
     request_buffering: bool,
+    response_buffering: Option<crate::config::FastcgiResponseBuffering>,
     root: Arc<ReadRoot>,
     filename: PathBuf,
+    pub approved_scripts: Arc<std::collections::BTreeSet<String>>,
+    script_root: Option<Arc<ReadRoot>>,
 }
 impl Mapping {
     pub fn prepare(
@@ -48,7 +54,8 @@ impl Mapping {
         document_root: Option<&Path>,
         path_info: bool,
         authorization: bool,
-        request_buffering: bool,
+        buffering: (bool, Option<crate::config::FastcgiResponseBuffering>),
+        front_controller: bool,
     ) -> io::Result<Self> {
         let parent = script
             .parent()
@@ -68,14 +75,26 @@ impl Mapping {
             script_name: script_name.into(),
             document_root: document_root.into(),
             path_info,
+            front_controller,
             authorization,
-            request_buffering,
+            environment: Arc::default(),
+            request_buffering: buffering.0,
+            response_buffering: buffering.1,
             root,
             filename,
+            approved_scripts: Arc::default(),
+            script_root: None,
         })
     }
+    pub fn approve_scripts(&mut self, names: &[String], root: Arc<ReadRoot>) {
+        self.script_root = Some(root);
+        self.approved_scripts = Arc::new(names.iter().cloned().collect());
+    }
+    pub fn set_environment(&mut self, environment: &crate::config::FastcgiEnvironment) {
+        self.environment = Arc::new(environment.clone());
+    }
     fn path_info<'a>(&self, target: &'a str) -> Result<&'a str, StatusCode> {
-        if target == self.script_name {
+        if self.front_controller || target == self.script_name {
             return Ok("");
         }
         target
@@ -108,12 +127,13 @@ fn status(error: &io::Error) -> StatusCode {
 }
 
 enum Input {
+    Empty,
     Live(proxy::Upload),
     Spool(spool::Spool),
 }
 
 struct Writing {
-    abort: tokio::task::AbortHandle,
+    task: tokio::task::JoinHandle<()>,
     error: Arc<AtomicU16>,
     failed: CancellationToken,
     ended: CancellationToken,
@@ -122,7 +142,7 @@ struct Writing {
 }
 impl Drop for Writing {
     fn drop(&mut self) {
-        self.abort.abort();
+        self.task.abort();
         let bytes = self.stderr.load(Ordering::Relaxed);
         if bytes > 0 {
             tracing::warn!(target: "zubio", event = "fpm_stderr", request_id = self.request_id, bytes);
@@ -143,6 +163,7 @@ async fn write_input<W: AsyncWrite + Unpin>(
         .collect();
     writer.start(&pairs, length).await?;
     match input {
+        Input::Empty => {}
         Input::Live(mut input) => {
             while let Some(frame) = tokio::time::timeout(
                 seconds(state.limits.progress_timeout_seconds),
@@ -244,18 +265,26 @@ impl Output {
     }
 }
 
-pub(super) async fn respond(
-    context: &RequestContext,
-    upload: proxy::Upload,
-) -> Result<Representation, StatusCode> {
+async fn verify_script(context: &RequestContext, mapping: &Mapping) -> Result<(), StatusCode> {
     let state = &context.lease.state;
-    let mapping = context
-        .generation
-        .fpm
-        .get(&(context.site, context.route))
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
-    let root = mapping.root.clone();
-    let filename = mapping.filename.clone();
+    let selected = context
+        .resolved_script
+        .as_deref()
+        .or_else(|| (!mapping.approved_scripts.is_empty()).then_some(mapping.script_name.as_str()));
+    let (root, filename) = if let Some(name) = selected {
+        if !mapping.approved_scripts.contains(name) {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        (
+            mapping
+                .script_root
+                .clone()
+                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?,
+            PathBuf::from(name.trim_start_matches('/')),
+        )
+    } else {
+        (mapping.root.clone(), mapping.filename.clone())
+    };
     let check = state
         .blocking
         .clone()
@@ -278,7 +307,36 @@ pub(super) async fn respond(
     .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::NOT_FOUND)?;
-    let (length, input) = if let Some(length) = upload
+    Ok(())
+}
+
+pub(super) async fn respond(
+    context: &RequestContext,
+    mut upload: proxy::Upload,
+) -> Result<Representation, StatusCode> {
+    let state = &context.lease.state;
+    let mapping = context
+        .generation
+        .fpm
+        .get(&context.route_key()?)
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    verify_script(context, mapping).await?;
+    let (length, input) = if mapping.request_buffering && upload.size_hint().exact() == Some(0) {
+        // A length hint does not terminate an HTTP/2 stream. Validate actual
+        // EOF before acquiring PHP, without allocating an empty disk spool.
+        let deadline = tokio::time::Instant::now()
+            + seconds(
+                state
+                    .limits
+                    .spool_timeout_seconds
+                    .min(context.upload_policy.max_duration_seconds),
+            );
+        tokio::time::timeout_at(deadline, upload.validate_buffered_end())
+            .await
+            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        (0, Input::Empty)
+    } else if let Some(length) = upload
         .size_hint()
         .exact()
         .filter(|_| !mapping.request_buffering)
@@ -288,14 +346,31 @@ pub(super) async fn respond(
         let spool = spool::Spool::collect(context, upload).await?;
         (spool.length, Input::Spool(spool))
     };
+    if mapping.request_buffering {
+        // The upload can outlive the initial metadata check. Re-open through
+        // the same pinned root immediately before PHP admission.
+        verify_script(context, mapping).await?;
+    }
     let params = parameters(context, length)?;
     let pool = context
         .generation
         .pools
-        .get(&(context.site, context.route))
+        .get(&context.route_key()?)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
         .clone();
-    let io = pool.acquire_raw(state).await?;
+    let buffered = mapping
+        .response_buffering
+        .map(|options| response::Buffer::new(context, options))
+        .transpose()?;
+    let deadline = buffered.as_ref().map(response::Buffer::deadline);
+    let acquire = pool.acquire_raw(state);
+    let io = if let Some(deadline) = deadline {
+        tokio::time::timeout_at(deadline, acquire)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??
+    } else {
+        acquire.await?
+    };
     let activity = io.activity();
     let (reader, writer) = tokio::io::split(io);
     let options = Options::new(
@@ -329,10 +404,9 @@ pub(super) async fn respond(
             }
             ended.cancel();
         })
-        .abort_handle()
     };
     let writing = Writing {
-        abort: writing,
+        task: writing,
         error,
         failed: failed_upload,
         ended,
@@ -367,7 +441,16 @@ pub(super) async fn respond(
         writing.ended.cancelled().await;
         tokio::time::sleep(seconds(state.limits.header_timeout_seconds)).await;
     };
-    let (mut head, initial) = tokio::select! { biased; head = first_head => head?, _ = deadline => return Err(StatusCode::GATEWAY_TIMEOUT) };
+    let header = async {
+        tokio::select! { biased; head = first_head => head, _ = deadline => Err(StatusCode::GATEWAY_TIMEOUT) }
+    };
+    let (mut head, initial) = if let Some(buffer) = &buffered {
+        tokio::time::timeout_at(buffer.deadline(), header)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??
+    } else {
+        header.await?
+    };
     reader.share_progress(None);
     let zero_body = matches!(
         head.status,
@@ -393,7 +476,12 @@ pub(super) async fn respond(
         pool,
     };
     if no_body {
-        tokio::time::timeout(seconds(state.limits.header_timeout_seconds), async {
+        let drain_deadline =
+            tokio::time::Instant::now() + seconds(state.limits.header_timeout_seconds);
+        let drain_deadline = buffered.as_ref().map_or(drain_deadline, |buffer| {
+            buffer.deadline().min(drain_deadline)
+        });
+        tokio::time::timeout_at(drain_deadline, async {
             while let Some(bytes) = output.chunk().await? {
                 if !discard_head || output.received > state.limits.body_bytes {
                     return Err(super::failure("FastCGI bodyless response has output"));
@@ -405,6 +493,11 @@ pub(super) async fn respond(
         .await
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
         .map_err(|error| status(&error))?;
+        if buffered.is_some() {
+            output.writing.task.abort();
+            let _ = (&mut output.writing.task).await;
+            drop(output);
+        }
         if metadata_only && let Some(length) = head.length {
             head.headers
                 .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
@@ -414,9 +507,39 @@ pub(super) async fn respond(
                 .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
         }
         return Ok(Representation {
+            local_error: false,
             status: head.status,
             headers: head.headers,
             payload: Payload::Empty,
+            close: false,
+        });
+    }
+    if let Some(buffer) = buffered {
+        if head.length.is_some_and(|length| length > buffer.maximum()) {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        let deadline = buffer.deadline();
+        let collected = async {
+            let mut buffer = buffer;
+            while let Some(bytes) = output.chunk().await.map_err(|error| status(&error))? {
+                buffer = buffer.append(state, bytes).await?;
+            }
+            // End both physical halves before handing the response to the slow reader.
+            output.writing.task.abort();
+            let _ = (&mut output.writing.task).await;
+            drop(output);
+            buffer.finish(state).await
+        };
+        let (length, payload) = tokio::time::timeout_at(deadline, collected)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??;
+        head.headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        return Ok(Representation {
+            local_error: false,
+            status: head.status,
+            headers: head.headers,
+            payload,
             close: false,
         });
     }
@@ -431,6 +554,7 @@ pub(super) async fn respond(
     ))
     .boxed_unsync();
     Ok(Representation {
+        local_error: false,
         status: head.status,
         headers: head.headers,
         payload: Payload::Stream(body),

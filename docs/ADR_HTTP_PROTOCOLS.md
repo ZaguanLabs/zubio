@@ -11,7 +11,7 @@ therefore cannot distinguish this request from an ordinary chunked request.
 The header-case/order extensions are private and do not provide a supported
 application hook for this policy. Disabling keep-alive would not meet the plan.
 
-Use the maintained **actix-http 3.20 HTTP/1 codec** as the sole HTTP/1 parser and
+Use the maintained **actix-http 3.21 HTTP/1 codec** as the sole HTTP/1 parser and
 encoder, driven by Tokio I/O. Its request decoder rejects duplicate lengths,
 duplicate Host/Transfer-Encoding, missing HTTP/1.1 Host and CL+TE; see
 `src/h1/decoder.rs` and the crate's framing regression tests. Disable optional

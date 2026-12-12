@@ -9,7 +9,7 @@ default-run = "zubio"
 publish = false
 
 [workspace]
-members = ["crates/zubioctl", "crates/zubio-migrate", "crates/zubio-verify"]
+members = ["crates/zubioctl", "crates/zubio-migrate", "crates/zubio-verify", "crates/zubio-phpd", "crates/zubio-php-protocol"]
 default-members = [".", "crates/zubioctl", "crates/zubio-migrate", "crates/zubio-verify"]
 resolver = "3"
 
@@ -32,46 +32,58 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+zubio-php-protocol = { path = "crates/zubio-php-protocol", version = "=0.1.0" }
 zubio = { path = ".", version = "=0.1.0" }
 zubioctl = { path = "crates/zubioctl", version = "=0.1.0" }
 zubio-migrate = { path = "crates/zubio-migrate", version = "=0.1.0" }
 zubio-verify = { path = "crates/zubio-verify", version = "=0.1.0" }
-actix-http = { version = "3.20.0", default-features = false }
+actix-http = { version = "3.22.5", default-features = false }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
-bytes = "1.12.1"
-clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+bcrypt = { version = "0.19.3", default-features = false, features = ["alloc", "zeroize"] }
+bytes = "1.12.2"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 glob = "0.3.4"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 headers = "0.4"
-h2 = "0.4.20"
-http = "1.5.0"
+h2 = "0.4.21"
+http = "1.6.0"
 httpdate = "1.0.3"
 httparse = "1.10.1"
 http-body = "1.1"
 http-body-util = "0.1.5"
-hyper = { version = "1.12.0", default-features = false, features = ["client", "http1"] }
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
-ipnet = { version = "2.12.2", default-features = false, features = ["std", "serde"] }
-mime_guess = "2"
-rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-sha2 = { version = "0.11.1", default-features = false }
-socket2 = { version = "0.6.5", default-features = false }
-tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "signal", "sync", "time"] }
+# Pinned below 1.13 because hyper 1.13 silently removes Content-Length when
+# Transfer-Encoding is present on client responses, hiding ambiguous framing
+# from zubio::framing::response().
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+ipnet = { version = "2.12.3", default-features = false, features = ["std", "serde"] }
+mime_guess = { version = "2", default-features = false }
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "ring", "tls12"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process", "net"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+socket2 = { version = "0.6.5", default-features = false, features = ["all"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
-tokio-util = { version = "0.7.20", default-features = false, features = ["codec", "io", "rt"] }
-tracing = { version = "0.1.44", default-features = false, features = ["std", "attributes"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["codec"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "json", "registry"] }
-toml = { version = "1.1.8", default-features = false, features = ["std", "parse", "serde"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 x509-parser = { version = "0.18.1", default-features = false }
-zeroize = { version = "1.9.1", default-features = false, features = ["alloc"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[features]
+default = []
+experimental-phpd = ["dep:zubio-php-protocol"]
 
 [dependencies]
+zubio-php-protocol = { workspace = true, optional = true }
 actix-http.workspace = true
 base64.workspace = true
+bcrypt.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 headers.workspace = true
@@ -85,6 +97,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 ipnet.workspace = true
 mime_guess.workspace = true
+pulldown-cmark.workspace = true
 rustls.workspace = true
 rustix.workspace = true
 serde.workspace = true
@@ -96,7 +109,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
-toml.workspace = true
 x509-parser.workspace = true
 zeroize.workspace = true
 
@@ -106,9 +118,31 @@ zubioctl.workspace = true
 zubio-migrate.workspace = true
 zubio-verify.workspace = true
 sha2.workspace = true
-hyper = { version = "1.12.0", default-features = false, features = ["server", "http1"] }
+hyper = { version = "=1.12.0", default-features = false, features = ["server", "http1"] }
 
 [profile.release]
+opt-level = 2
 overflow-checks = true
-lto = "thin"
-strip = "debuginfo"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Optimize all non-hot dependencies for minimum binary size, while keeping
+# hot runtime/protocol/parsing kernels at opt-level 3.
+[profile.release.package."*"]
+opt-level = "z"
+[profile.release.package.actix-http]
+opt-level = 3
+[profile.release.package.http]
+opt-level = 3
+[profile.release.package.tokio]
+opt-level = 3
+[profile.release.package.hyper]
+opt-level = 3
+[profile.release.package.httparse]
+opt-level = 3
+[profile.release.package.bytes]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3

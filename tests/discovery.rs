@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 
+#[path = "discovery_access/mod.rs"]
+mod access_inventory;
+#[path = "discovery_alias_targets/mod.rs"]
+mod alias_target_types;
 mod common;
+#[path = "discovery_directives/mod.rs"]
+mod directive_checks;
 
 fn observed_modules(source: &discovery::Report, loaded: &[&str]) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&serde_json::json!({
@@ -25,6 +31,128 @@ fn alias_evidence(
     Ok(evidence)
 }
 
+fn absence_evidence(source: &discovery::Report) -> serde_json::Result<serde_json::Value> {
+    let mut evidence: serde_json::Value =
+        serde_json::from_slice(&observed_modules(source, &["fixture_module"])?)?;
+    evidence["schema_version"] = 3.into();
+    evidence["module_aliases"] = serde_json::json!([]);
+    evidence["absent_modules"] = serde_json::json!([{
+        "source_name":"missing_module", "server_sha256":"b".repeat(64),
+        "observation_sha256":"d".repeat(64), "module_inventory_sha256":"e".repeat(64),
+    }]);
+    Ok(evidence)
+}
+
+#[test]
+fn explicit_module_absence_prunes_only_bound_identities_and_preserves_witnesses()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    s.write("input.conf","<IfModule !missing_module>\nInclude child.conf\n</IfModule>\n<IfModule missing_module>\nInclude must-not-read.conf\n</IfModule>\n<IfModule !other_module>\nInclude still-unknown.conf\n</IfModule>\n<IfDefine UNKNOWN>\n<IfModule !missing_module>\nInclude still-unknown.conf\n</IfModule>\n</IfDefine>\n")?;
+    s.write("child.conf", "Require valid-user\n")?;
+    let opts = options(&s, "input.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts.clone())?;
+    let evidence = absence_evidence(&base)?;
+    let resolved = discovery::inspect_with_modules(opts.clone(), &serde_json::to_vec(&evidence)?)?;
+    assert!(resolved.diagnostics.is_empty());
+    assert_eq!(resolved.files.len(), 2);
+    let proof = resolved.module_resolution.as_ref().ok_or("missing proof")?;
+    assert_eq!(proof.observed_absence_count, Some(1));
+    assert_eq!(
+        proof
+            .conditions
+            .iter()
+            .map(|c| (c.result, c.loaded_by, c.alias, c.absence))
+            .collect::<Vec<_>>(),
+        [(true, None, None, Some(1)), (false, None, None, Some(1))]
+    );
+    let json = serde_json::to_string(&resolved)?;
+    assert!(
+        !json.contains("missing_module") && !format!("{resolved:?}").contains("missing_module")
+    );
+    for key in ["observation_sha256", "module_inventory_sha256"] {
+        let mut changed = evidence.clone();
+        changed["absent_modules"][0][key] = "f".repeat(64).into();
+        assert_ne!(
+            resolved.source_sha256,
+            discovery::inspect_with_modules(opts.clone(), &serde_json::to_vec(&changed)?)?
+                .source_sha256
+        );
+    }
+    s.write("input.conf","LoadModule missing_module observed.so\n<IfModule !missing_module>\nInclude must-not-read.conf\n</IfModule>\n")?;
+    let base = discovery::inspect(opts.clone())?;
+    let evidence = absence_evidence(&base)?;
+    let unresolved = discovery::inspect_with_modules(opts, &serde_json::to_vec(&evidence)?)?;
+    assert!(
+        unresolved
+            .module_resolution
+            .as_ref()
+            .ok_or("missing proof")?
+            .conditions
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn module_absence_schema_rejects_conflicts_unbound_observations_and_version_confusion()
+-> Result<(), Box<dyn std::error::Error>> {
+    let s = common::Scratch::new()?;
+    s.write("input.conf","LoadModule fixture_module observed.so\n<IfModule !missing_module>\nRequire valid-user\n</IfModule>\n")?;
+    let opts = options(&s, "input.conf", SourceKind::Apache);
+    let base = discovery::inspect(opts.clone())?;
+    let valid = absence_evidence(&base)?;
+    let mut bad = vec![];
+    for (field, value) in [
+        ("source_name", serde_json::json!("../missing_module")),
+        ("source_name", serde_json::json!("!missing_module")),
+        ("source_name", serde_json::json!("MISSING")),
+        ("source_name", serde_json::json!("fixture_module")),
+        ("server_sha256", serde_json::json!("a".repeat(64))),
+        ("observation_sha256", serde_json::json!("bad")),
+        ("module_inventory_sha256", serde_json::json!("bad")),
+        ("condition_override", serde_json::json!(true)),
+    ] {
+        let mut value_object = valid.clone();
+        value_object["absent_modules"][0][field] = value;
+        bad.push(value_object);
+    }
+    for version in [1, 2, 4] {
+        let mut v = valid.clone();
+        v["schema_version"] = version.into();
+        bad.push(v);
+    }
+    for value in [serde_json::Value::Null, serde_json::json!([])] {
+        let mut v = valid.clone();
+        v["absent_modules"] = value;
+        bad.push(v);
+    }
+    let mut v = valid.clone();
+    v["absent_modules"] =
+        serde_json::json!([valid["absent_modules"][0], valid["absent_modules"][0]]);
+    bad.push(v);
+    let mut v = valid.clone();
+    let mut other = valid["absent_modules"][0].clone();
+    other["source_name"] = "mod_other.c".into();
+    other["module_inventory_sha256"] = "a".repeat(64).into();
+    v["absent_modules"] = serde_json::json!([valid["absent_modules"][0], other]);
+    bad.push(v);
+    let mut v = valid.clone();
+    v["module_aliases"] = alias_evidence(&base, "observed.so")?["module_aliases"].clone();
+    v["absent_modules"][0]["source_name"] = "mod_fixture.c".into();
+    bad.push(v);
+    for value in bad {
+        assert!(
+            discovery::inspect_with_modules(opts.clone(), &serde_json::to_vec(&value)?).is_err()
+        );
+    }
+    for identity in ["prefork.c", "mod_php.c", "php_module"] {
+        let mut v = valid.clone();
+        v["absent_modules"][0]["source_name"] = identity.into();
+        assert!(discovery::inspect_with_modules(opts.clone(), &serde_json::to_vec(&v)?).is_ok());
+    }
+    Ok(())
+}
+
 #[test]
 fn bound_source_aliases_preserve_order_provenance_and_active_policy()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -47,7 +175,12 @@ fn bound_source_aliases_preserve_order_provenance_and_active_policy()
             .collect::<Vec<_>>(),
         [(true, Some(1)), (false, Some(1))]
     );
-    assert!(proof.conditions.iter().all(|c| c.loaded_by < c.rule));
+    assert!(
+        proof
+            .conditions
+            .iter()
+            .all(|c| c.loaded_by.is_some_and(|id| id < c.rule))
+    );
     assert_eq!(
         resolved
             .rules
@@ -217,7 +350,12 @@ fn observed_module_conditions_bind_assets_and_keep_original_provenance()
                 .collect::<Vec<_>>(),
             [true, false]
         );
-        assert!(resolution.conditions.iter().all(|c| c.loaded_by < c.rule));
+        assert!(
+            resolution
+                .conditions
+                .iter()
+                .all(|c| c.loaded_by.is_some_and(|id| id < c.rule))
+        );
         let condition = resolution.conditions[0].rule;
         let header = resolved
             .rules
@@ -417,6 +555,74 @@ fn apache_mime_assets_bind_snapshot_bytes_without_disclosing_or_executing_data()
     assert!(nginx.rules.iter().any(|r| r.directive == "mime_type"));
     assert!(!serde_json::to_string(&nginx)?.contains("application/x-private-mime-fixture"));
     assert!(!format!("{nginx:?}").contains("application/x-private-mime-fixture"));
+    Ok(())
+}
+
+#[test]
+fn trusted_proxy_assets_bind_snapshots_and_cannot_escape_or_exceed_discovery_budgets()
+-> Result<(), Box<dyn std::error::Error>> {
+    let first = common::Scratch::new()?;
+    let second = common::Scratch::new()?;
+    for s in [&first, &second] {
+        s.write(
+            "etc/httpd/httpd.conf",
+            "RemoteIPTrustedProxyList trusted.txt\nServerRoot /etc/httpd\n",
+        )?;
+        s.write(
+            "etc/httpd/trusted.txt",
+            "203.0.113.0/24 # private fixture text\n",
+        )?;
+    }
+    let opts = |s: &common::Scratch| snapshot(s, "etc/httpd/httpd.conf", SourceKind::Apache);
+    let original = discovery::inspect(opts(&first))?;
+    assert_eq!(original.proxy_files.len(), 1);
+    assert_eq!(
+        original.proxy_files[0].source.path,
+        "/etc/httpd/trusted.txt"
+    );
+    assert_eq!(
+        original.source_sha256,
+        discovery::inspect(opts(&second))?.source_sha256
+    );
+    assert!(!format!("{original:?}").contains("private fixture text"));
+    assert!(!serde_json::to_string(&original)?.contains("203.0.113.0/24"));
+    second.write("etc/httpd/trusted.txt", "198.51.100.0/24\n")?;
+    assert_ne!(
+        original.source_sha256,
+        discovery::inspect(opts(&second))?.source_sha256
+    );
+    for budget in ["files", "bytes"] {
+        let mut limited = opts(&first);
+        if budget == "files" {
+            limited.budgets.files = 1;
+        } else {
+            limited.budgets.total_bytes =
+                std::fs::metadata(first.path().join("etc/httpd/httpd.conf"))?.len() + 1;
+        }
+        assert!(
+            discovery::inspect(limited)?
+                .rules
+                .iter()
+                .any(|r| r.code == "E_REMOTEIP_SOURCE")
+        );
+    }
+    std::fs::remove_file(first.path().join("etc/httpd/trusted.txt"))?;
+    assert!(
+        discovery::inspect(opts(&first))?
+            .rules
+            .iter()
+            .any(|r| r.code == "E_REMOTEIP_SOURCE")
+    );
+    std::os::unix::fs::symlink(
+        second.path().join("etc/httpd/trusted.txt"),
+        first.path().join("etc/httpd/trusted.txt"),
+    )?;
+    assert!(
+        discovery::inspect(opts(&first))?
+            .rules
+            .iter()
+            .any(|r| r.code == "E_REMOTEIP_SOURCE")
+    );
     Ok(())
 }
 

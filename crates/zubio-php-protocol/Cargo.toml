@@ -1,0 +1,18 @@
+[package]
+name = "zubio-php-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bounded experimental PHP companion wire protocol and client"
+
+[lints]
+workspace = true
+
+[dependencies]
+http.workspace = true
+httparse.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

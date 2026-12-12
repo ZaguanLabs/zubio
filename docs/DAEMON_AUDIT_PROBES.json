@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "binary_sha256": "15c29221883936e6ca0a42881040e9bcf32bf68621650dd5de8464f0a2b9e16b",
+  "observations": {
+    "header_timeout_seconds": 1,
+    "progress_timeout_seconds": 2,
+    "idle_timeout_seconds": 3,
+    "https_origin_over_plain_http": "HTTP/1.1 200 OK",
+    "progressing_upload": {
+      "elapsed_before_final_byte_seconds": 3.151,
+      "active_requests_before_final_byte": 1,
+      "response": "HTTP/1.1 200 OK"
+    },
+    "delayed_h2_headers": {
+      "elapsed_seconds": 1.5,
+      "status_200": true
+    }
+  }
+}

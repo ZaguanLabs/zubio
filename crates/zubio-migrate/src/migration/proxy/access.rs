@@ -14,7 +14,7 @@ use std::{
 const MAX_RULES: usize = 256;
 const MAX_SEGMENTS: usize = 1024;
 
-fn network(text: &str) -> Option<IpNet> {
+pub(super) fn network(text: &str) -> Option<IpNet> {
     if let Some((_, prefix)) = text.split_once('/')
         && (prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_digit()))
     {

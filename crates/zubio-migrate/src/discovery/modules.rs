@@ -20,12 +20,58 @@ struct Evidence {
     loaded_modules: Vec<String>,
     #[serde(default, deserialize_with = "alias_records")]
     module_aliases: Option<Vec<Alias>>,
+    #[serde(default, deserialize_with = "absence_records")]
+    absent_modules: Option<Vec<Absence>>,
+    #[serde(default, deserialize_with = "directive_records")]
+    directive_checks: Option<Vec<Directive>>,
+}
+
+fn directive_records<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Vec<Directive>>, D::Error> {
+    Vec::<Directive>::deserialize(value).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Directive {
+    name: String,
+    present: bool,
+    server_sha256: String,
+    observation_sha256: String,
+    module_inventory_sha256: String,
+    /// Complete ordered, eligible LoadModule prefix at the condition, not the final inventory.
+    module_loads: Vec<ModuleLoad>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleLoad {
+    symbol: String,
+    load_path: String,
+    module_sha256: String,
 }
 
 fn alias_records<'de, D: serde::Deserializer<'de>>(
     value: D,
 ) -> Result<Option<Vec<Alias>>, D::Error> {
     Vec::<Alias>::deserialize(value).map(Some)
+}
+
+fn absence_records<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<Vec<Absence>>, D::Error> {
+    Vec::<Absence>::deserialize(value).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Absence {
+    source_name: String,
+    server_sha256: String,
+    observation_sha256: String,
+    /// Digest of the complete module-file identity inventory used for the probe.
+    module_inventory_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +90,17 @@ pub(super) struct Facts {
     pub loaded: BTreeSet<String>,
     pub resolution: Resolution,
     aliases: BTreeMap<String, (usize, Alias)>,
+    absent: BTreeMap<String, (usize, Absence)>,
+    directives: Vec<Directive>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Proof {
+    pub present: bool,
+    pub loaded_by: Option<usize>,
+    pub alias: Option<usize>,
+    pub absence: Option<usize>,
+    pub directive: Option<usize>,
 }
 
 impl Facts {
@@ -51,15 +108,67 @@ impl Facts {
         &self,
         operand: &str,
         loaded_before: &BTreeMap<String, (usize, String)>,
-    ) -> Option<(usize, Option<usize>)> {
+    ) -> Option<Proof> {
+        if let Some((index, _)) = self.absent.get(operand) {
+            if loaded_before.contains_key(operand) {
+                return None;
+            }
+            return Some(Proof {
+                present: false,
+                loaded_by: None,
+                alias: None,
+                absence: Some(*index),
+                directive: None,
+            });
+        }
         if self.loaded.contains(operand) {
-            return loaded_before.get(operand).map(|(rule, _)| (*rule, None));
+            return loaded_before.get(operand).map(|(rule, _)| Proof {
+                present: true,
+                loaded_by: Some(*rule),
+                alias: None,
+                absence: None,
+                directive: None,
+            });
         }
         let (index, alias) = self.aliases.get(operand)?;
         loaded_before
             .get(&alias.symbol)
             .filter(|(_, path)| *path == alias.load_path)
-            .map(|(rule, _)| (*rule, Some(*index)))
+            .map(|(rule, _)| Proof {
+                present: true,
+                loaded_by: Some(*rule),
+                alias: Some(*index),
+                absence: None,
+                directive: None,
+            })
+    }
+
+    pub fn directive_proof(
+        &self,
+        operand: &str,
+        loaded_before: &BTreeMap<String, (usize, String)>,
+    ) -> Option<Proof> {
+        let mut prefix: Vec<_> = loaded_before.iter().collect();
+        prefix.sort_unstable_by_key(|(_, (rule, _))| rule);
+        self.directives
+            .iter()
+            .enumerate()
+            .find_map(|(index, fact)| {
+                (fact.name == operand
+                    && fact.module_loads.len() == prefix.len()
+                    && fact.module_loads.iter().zip(&prefix).all(
+                        |(observed, (symbol, (_, path)))| {
+                            observed.symbol == **symbol && observed.load_path == *path
+                        },
+                    ))
+                .then_some(Proof {
+                    present: fact.present,
+                    loaded_by: None,
+                    alias: None,
+                    absence: None,
+                    directive: Some(index + 1),
+                })
+            })
     }
 }
 
@@ -71,22 +180,31 @@ pub struct Resolution {
     pub observed_module_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_alias_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_absence_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_directive_count: Option<usize>,
     pub conditions: Vec<Condition>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Condition {
     pub rule: usize,
-    pub loaded_by: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loaded_by: Option<usize>,
     pub result: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absence: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directive: Option<usize>,
 }
 
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "require bounded source-bound Apache module evidence; aliases need explicit bound identity facts; absence and arbitrary condition overrides are not accepted",
+        "require bounded source-bound Apache module evidence; aliases and explicit absence need bound observations; arbitrary condition overrides are not accepted",
     )
 }
 
@@ -104,8 +222,16 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<Facts> {
     let data: Evidence = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let loaded: BTreeSet<_> = data.loaded_modules.iter().cloned().collect();
     if !matches!(
-        (data.schema_version, &data.module_aliases),
-        (1, None) | (2, Some(_))
+        (
+            data.schema_version,
+            &data.module_aliases,
+            &data.absent_modules,
+            &data.directive_checks
+        ),
+        (1, None, None, None)
+            | (2, Some(_), None, None)
+            | (3, Some(_), Some(_), None)
+            | (4, Some(_), Some(_), Some(_))
     ) || !digest(&data.source_sha256)
         || !digest(&data.server_sha256)
         || !digest(&data.observation_sha256)
@@ -120,10 +246,12 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<Facts> {
         return Err(invalid());
     }
     let observed_alias_count = data.module_aliases.as_ref().map(Vec::len);
+    let observed_absence_count = data.absent_modules.as_ref().map(Vec::len);
+    let observed_directive_count = data.directive_checks.as_ref().map(Vec::len);
     let mut aliases = BTreeMap::new();
     let mut alias_symbols = BTreeSet::new();
     if let Some(entries) = data.module_aliases {
-        if entries.is_empty() || entries.len() > 256 {
+        if (entries.is_empty() && data.schema_version == 2) || entries.len() > 256 {
             return Err(invalid());
         }
         for (index, alias) in entries.into_iter().enumerate() {
@@ -153,6 +281,96 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<Facts> {
             }
         }
     }
+    let mut absent = BTreeMap::new();
+    let mut inventory = None;
+    if let Some(entries) = data.absent_modules {
+        if (entries.is_empty() && data.schema_version == 3) || entries.len() > 256 {
+            return Err(invalid());
+        }
+        for (index, entry) in entries.into_iter().enumerate() {
+            let identifier = entry
+                .source_name
+                .strip_suffix("_module")
+                .or_else(|| entry.source_name.strip_suffix(".c"));
+            if entry.source_name.len() > 128
+                || identifier.is_none_or(|s| {
+                    s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+                || loaded.contains(&entry.source_name)
+                || aliases.contains_key(&entry.source_name)
+                || entry.server_sha256 != data.server_sha256
+                || !digest(&entry.observation_sha256)
+                || !digest(&entry.module_inventory_sha256)
+                || inventory
+                    .as_ref()
+                    .is_some_and(|digest| digest != &entry.module_inventory_sha256)
+            {
+                return Err(invalid());
+            }
+            inventory = Some(entry.module_inventory_sha256.clone());
+            if absent
+                .insert(entry.source_name.clone(), (index + 1, entry))
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    let directives = data.directive_checks.unwrap_or_default();
+    if data.schema_version == 4 && (directives.is_empty() || directives.len() > 64) {
+        return Err(invalid());
+    }
+    let mut identities = BTreeSet::new();
+    let mut components = BTreeMap::new();
+    let mut total_loads = 0usize;
+    for fact in &directives {
+        total_loads += fact.module_loads.len();
+        if fact.name.is_empty()
+            || fact.name.len() > 128
+            || !fact
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || fact.server_sha256 != data.server_sha256
+            || !digest(&fact.observation_sha256)
+            || !digest(&fact.module_inventory_sha256)
+            || fact.module_loads.len() > 256
+            || total_loads > 4096
+        {
+            return Err(invalid());
+        }
+        let mut seen = BTreeSet::new();
+        let mut prefix = Vec::new();
+        for entry in &fact.module_loads {
+            if !loaded.contains(&entry.symbol)
+                || !seen.insert(&entry.symbol)
+                || entry.load_path.is_empty()
+                || entry.load_path.len() > 4096
+                || entry.load_path.chars().any(char::is_control)
+                || entry.load_path.contains("${")
+                || entry.load_path.contains("%{")
+                || !digest(&entry.module_sha256)
+            {
+                return Err(invalid());
+            }
+            let identity = (&entry.load_path, &entry.module_sha256);
+            if components
+                .insert(&entry.symbol, identity)
+                .is_some_and(|old| old != identity)
+                || aliases.values().any(|(_, alias)| {
+                    alias.symbol == entry.symbol
+                        && (alias.load_path != entry.load_path
+                            || alias.module_sha256 != entry.module_sha256)
+                })
+            {
+                return Err(invalid());
+            }
+            prefix.push((&entry.symbol, &entry.load_path));
+        }
+        if !identities.insert((&fact.name, prefix)) {
+            return Err(invalid());
+        }
+    }
     Ok(Facts {
         source_sha256: data.source_sha256,
         resolution: Resolution {
@@ -164,10 +382,14 @@ pub(super) fn parse(bytes: &[u8]) -> io::Result<Facts> {
             observation_sha256: data.observation_sha256,
             observed_module_count: loaded.len(),
             observed_alias_count,
+            observed_absence_count,
+            observed_directive_count,
             conditions: vec![],
         },
         loaded,
         aliases,
+        absent,
+        directives,
     })
 }
 
@@ -198,12 +420,14 @@ pub fn inspect(options: Options, bytes: &[u8]) -> io::Result<Report> {
     let before = baseline
         .files
         .iter()
-        .chain(baseline.mime_files.iter().map(|m| &m.source));
+        .chain(baseline.mime_files.iter().map(|m| &m.source))
+        .chain(baseline.proxy_files.iter().map(|m| &m.source));
     if before.into_iter().any(|before| {
         !resolved
             .files
             .iter()
             .chain(resolved.mime_files.iter().map(|m| &m.source))
+            .chain(resolved.proxy_files.iter().map(|m| &m.source))
             .any(|after| {
                 after.resolved_path == before.resolved_path && after.sha256 == before.sha256
             })

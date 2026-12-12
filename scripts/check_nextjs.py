@@ -403,25 +403,30 @@ def run(specification, output):
             lifetime.callback(reserved.close)
             port = reserved.getsockname()[1]
             q = json.dumps
-            configuration = (f'schema_version = 1\n[runtime]\ndirectory = {q(str(root))}\n'
-                             f'[limits]\nshutdown_timeout_seconds = 3\n'
-                             f'[[listeners]]\nname = "owned"\naddress = "127.0.0.1:{port}"\nhttps = true\n'
-                             f'[[upstreams]]\nname = "app"\nprotocol = "http"\nauthority = {q(host)}\n'
-                             f'[upstreams.endpoint]\ntransport = "unix"\npath = {q(str(backend))}\n'
-                             f'[upstreams.pool]\nconnections = 1\nidle_connections = 1\nmax_requests = 1000\n'
-                             f'[[sites]]\nnames = [{q(host)}]\npublic_origin = {q("https://" + host)}\n')
+            configuration = (
+                f'schema 1\n'
+                f'runtime {{\n    directory {q(str(root))}\n}}\n'
+                f'limits {{\n    shutdown_timeout_seconds 3\n}}\n'
+                f'listener owned 127.0.0.1:{port} https\n'
+                f'upstream app http {{\n    authority {q(host)}\n    unix {q(str(backend))}\n'
+                f'    pool {{\n        connections 1\n        idle_connections 1\n        max_requests 1000\n    }}\n}}\n'
+                f'site {q(host)} {{\n    origin {q("https://" + host)}\n'
+            )
             hsts = [value for name, value in receipt["requests"][0]["headers"] if name.lower() == "strict-transport-security"]
             if len(hsts) > 1:
                 raise ValueError("ambiguous source HSTS baseline")
             if hsts:
-                configuration += f'response_headers = [{{name = "strict-transport-security", operation = "set", value = {q(hsts[0])}}}]\n'
-            configuration += f'[sites.tls]\ncertificate = {q(str(cert))}\nkey = {q(str(key))}\n'
+                configuration += f'    header set "strict-transport-security" {q(hsts[0])}\n'
+            configuration += f'    tls {{\n        certificate {q(str(cert))}\n        key {q(str(key))}\n    }}\n'
             for row, _body in public_requests(receipt):
-                configuration += f'[[sites.routes]]\nexact = {q(urlsplit(row["path"]).path)}\n[sites.routes.handler]\nkind = "proxy"\nupstream = "app"\nauthority_policy = "validated_request"\n'
-            configuration += '[[sites.routes]]\nprefix = "/"\n[sites.routes.handler]\nkind = "deny"\n'
-            config = root / "zubio.toml"
+                configuration += (
+                    f'    exact {q(urlsplit(row["path"]).path)} {{\n'
+                    f'        proxy app {{\n            authority_policy validated_request\n        }}\n    }}\n'
+                )
+            configuration += '    route / {\n        deny\n    }\n}\n'
+            config = root / "zubio.conf"
             write(config, configuration)
-            write(output / "runtime-config.toml", configuration)
+            write(output / "runtime-config.conf", configuration)
             run_command([str(administrator), "check", "--config", str(config)], output / "check.log")
             reserved.close()
             with private_file(output / "zubio.log") as log:

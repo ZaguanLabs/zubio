@@ -1,4 +1,8 @@
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, atomic::Ordering},
+};
+mod deadline;
 
 use bytes::Bytes;
 use futures_util::future::poll_fn;
@@ -10,12 +14,18 @@ use tokio::{
     task::JoinSet,
 };
 
-use super::{Generation, RequestContext, SocketIdentity, State, empty, failure, seconds};
+use super::{
+    Generation, Peer, RequestContext, SocketIdentity, State, cached_http_date, empty, failure,
+    seconds,
+};
+use crate::streaming::Payload;
 
 pub(super) async fn serve<T>(
     io: T,
     state: Arc<State>,
+    worker_id: u16,
     peer: SocketIdentity,
+    peer_slot: Arc<Peer>,
     sni: String,
     generation: Arc<Generation>,
 ) -> io::Result<()>
@@ -36,7 +46,10 @@ where
         .max_pending_accept_reset_streams(32);
     let mut connection = tokio::time::timeout(
         seconds(limits.header_timeout_seconds),
-        builder.handshake::<_, Bytes>(io),
+        builder.handshake::<_, Bytes>(deadline::DeadlineIo::new(
+            io,
+            seconds(limits.header_timeout_seconds),
+        )),
     )
     .await?
     .map_err(io::Error::other)?;
@@ -61,18 +74,38 @@ where
                 let (request, mut response) = accepted;
                 let (head, body) = request.into_parts();
                 let mut response_policy = None;
-                let context = if draining || state.generation().id != generation.id { Err(StatusCode::MISDIRECTED_REQUEST) }
-                    else { RequestContext::begin(&state, (peer, Some(&sni)), head.method, head.uri, head.version, head.headers, &mut response_policy) };
+                let context = if draining || state.generation_id.0.load(Ordering::Acquire) != generation.id {
+                    Err(StatusCode::MISDIRECTED_REQUEST)
+                } else {
+                    RequestContext::begin(
+                        &state,
+                        &generation,
+                        &peer_slot,
+                        worker_id,
+                        (peer, Some(&sni)),
+                        head.method,
+                        head.uri,
+                        head.version,
+                        head.headers,
+                        &mut response_policy,
+                    )
+                };
                 match context {
                     Ok(context) => { tasks.spawn_local(stream(context, body, response, state.clone())); }
                     Err(status) => {
                         state.reject_request(status, "http2");
                         let mut representation = empty(status);
                         if let Some(policy) = &response_policy { let _ = policy.apply(&mut representation); }
+                        // Only immutable local pages are available before admission.
+                        // One shared <=16 KiB frame fits the configured H2 send bound;
+                        // no task or upstream/file/buffer admission is acquired here.
+                        let data = response_policy.as_ref().and_then(|policy| policy.generation.local_errors.body(policy.site, policy.head, &representation));
                         let mut head = Response::new(());
                         *head.status_mut() = representation.status;
                         *head.headers_mut() = representation.headers;
-                        let _ = response.send_response(head, true);
+                        if let Ok(mut send) = response.send_response(head, data.is_none())
+                            && let Some(data) = data
+                        { let _ = send.send_data(data, true); }
                         // Dropping the receive stream cancels unread request data.
                     }
                 }
@@ -90,6 +123,36 @@ async fn stream(
     mut response: ::h2::server::SendResponse<Bytes>,
     state: Arc<State>,
 ) -> io::Result<()> {
+    if context.needs_prepare_handler()
+        && let Some(denial) = Box::pin(context.prepare_handler()).await
+    {
+        send_response(&mut context, &mut response, &state, denial).await?;
+        context.lease.complete = true;
+        return Ok(());
+    }
+    if let Some(deadline) = context.tarpit_deadline() {
+        let generation = context.generation.clone();
+        let mut representation = context.representation(None).await.unwrap_or_else(empty);
+        if !body.is_end_stream() {
+            representation.payload = Payload::Empty;
+            representation
+                .headers
+                .insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("0"));
+        }
+        let result = tokio::select! {
+            biased;
+            _ = state.stop.cancelled() => return Ok(()),
+            _ = generation.retired.cancelled() => return Ok(()),
+            result = tokio::time::timeout_at(deadline, send_response(&mut context, &mut response, &state, representation)) => result,
+        };
+        context.lease.complete = matches!(result, Ok(Ok(())));
+        // Dropping an unfinished h2 send handle resets the stream; the receive
+        // stream is dropped on return without granting more input capacity.
+        return match result {
+            Ok(result) => result,
+            Err(error) => Err(error.into()),
+        };
+    }
     if context.headers.contains_key(header::EXPECT) {
         let mut head = Response::new(());
         *head.status_mut() = StatusCode::CONTINUE;
@@ -98,47 +161,70 @@ async fn stream(
             .map_err(io::Error::other)?;
     }
     if context.is_streaming() {
-        let length = context
-            .headers
-            .get(header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
-            .or_else(|| body.is_end_stream().then_some(0));
-        let (sender, upload) = super::proxy::Upload::channel(length);
-        let committed = context.lease.committed.clone();
-        let body_limit = context.body_limit;
-        let outcome = {
-            let output = async {
-                let representation = tokio::select! {
-                    _ = poll_fn(|cx| response.poll_reset(cx)) => {
-                        return Err(failure("HTTP/2 stream closed"));
-                    }
-                    representation = context.representation(Some(upload)) => representation.unwrap_or_else(empty),
-                };
-                send_response(&mut context, &mut response, &state, representation).await
-            };
-            let input = read_payload(&mut body, &state, body_limit, Some(sender));
-            tokio::pin!(output);
-            tokio::pin!(input);
-            tokio::select! {
-                result = &mut input => match result {
-                    Ok(_) => Ok(output.await),
-                    Err(status) => Err(status),
-                },
-                result = &mut output => Ok(result),
-            }
-        };
-        match outcome {
-            Ok(result) => result?,
-            Err(status) => {
-                if committed.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(failure("request body failed after response commitment"));
+        let end_stream = body.is_end_stream();
+        if end_stream {
+            let representation = tokio::select! {
+                _ = poll_fn(|cx| response.poll_reset(cx)) => {
+                    return Err(failure("HTTP/2 stream closed"));
                 }
-                send_response(&mut context, &mut response, &state, empty(status)).await?;
+                representation = context.representation(Some(super::proxy::Upload::empty())) => representation.unwrap_or_else(empty),
+            };
+            send_response(&mut context, &mut response, &state, representation).await?;
+        } else {
+            let length = context
+                .headers
+                .get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok());
+            let (sender, upload) = super::proxy::Upload::channel(length);
+            let body_limit = context.body_limit;
+            let upload_policy = context.upload_policy;
+            let outcome = {
+                let output = async {
+                    let representation = tokio::select! {
+                        _ = poll_fn(|cx| response.poll_reset(cx)) => {
+                            return Err(failure("HTTP/2 stream closed"));
+                        }
+                        representation = context.representation(Some(upload)) => representation.unwrap_or_else(empty),
+                    };
+                    send_response(&mut context, &mut response, &state, representation).await
+                };
+                let input =
+                    read_payload(&mut body, &state, body_limit, upload_policy, Some(sender));
+                tokio::pin!(output);
+                tokio::pin!(input);
+                tokio::select! {
+                    result = &mut input => match result {
+                        Ok(_) => Ok(output.await),
+                        Err(status) => Err(status),
+                    },
+                    result = &mut output => Ok(result),
+                }
+            };
+            match outcome {
+                Ok(result) => result?,
+                Err(status) => {
+                    if context.lease.is_committed() {
+                        return Err(failure("request body failed after response commitment"));
+                    }
+                    send_response(&mut context, &mut response, &state, empty(status)).await?;
+                }
             }
         }
     } else {
-        let representation = match read_payload(&mut body, &state, context.body_limit, None).await {
+        let read_result = if body.is_end_stream() {
+            Ok(true)
+        } else {
+            read_payload(
+                &mut body,
+                &state,
+                context.body_limit,
+                context.upload_policy,
+                None,
+            )
+            .await
+        };
+        let representation = match read_result {
             Ok(_) => tokio::select! {
                 _ = poll_fn(|cx| response.poll_reset(cx)) => {
                     return Err(failure("HTTP/2 stream closed"));
@@ -157,12 +243,16 @@ async fn read_payload(
     body: &mut ::h2::RecvStream,
     state: &State,
     body_limit: u64,
+    policy: crate::config::UploadPolicy,
     sender: Option<super::proxy::UploadSender>,
 ) -> Result<bool, StatusCode> {
     let mut total = 0u64;
-    let mut progress = tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
+    let mut guard = super::upload::BodyAdmissionGuard::new(
+        policy,
+        seconds(state.limits.progress_timeout_seconds),
+    );
     loop {
-        match tokio::time::timeout_at(progress, body.data()).await {
+        match tokio::time::timeout_at(guard.deadline()?, body.data()).await {
             Ok(Some(Ok(data))) => {
                 if data.is_empty() {
                     continue;
@@ -174,26 +264,31 @@ async fn read_payload(
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 let count = data.len();
-                if let Some(sender) = &sender
-                    && tokio::time::timeout_at(progress, sender.send(Ok(data)))
-                        .await
-                        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
-                        .is_err()
-                {
-                    return Ok(false);
+                guard.record(count)?;
+                if let Some(sender) = &sender {
+                    let blocked = tokio::time::Instant::now();
+                    let result = tokio::time::timeout_at(
+                        guard.backpressure_deadline(),
+                        sender.send(Ok(data)),
+                    )
+                    .await;
+                    guard.resume(blocked.elapsed());
+                    if result.map_err(|_| StatusCode::REQUEST_TIMEOUT)?.is_err() {
+                        return Ok(false);
+                    }
                 }
                 body.flow_control()
                     .release_capacity(count)
                     .map_err(|_| StatusCode::BAD_REQUEST)?;
-                progress =
-                    tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
             }
             Ok(None) => break,
             Ok(Some(Err(_))) => return Err(StatusCode::BAD_REQUEST),
-            Err(_) => return Err(StatusCode::REQUEST_TIMEOUT),
+            Err(_) => {
+                let _ = guard.deadline()?;
+            }
         }
     }
-    match tokio::time::timeout_at(progress, body.trailers()).await {
+    match tokio::time::timeout_at(guard.backpressure_deadline(), body.trailers()).await {
         Ok(Ok(Some(trailers))) if trailers.len() > state.limits.header_count as usize => {
             Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)
         }
@@ -207,16 +302,84 @@ async fn read_payload(
     }
 }
 
+async fn send_bytes_h2(
+    send: &mut ::h2::SendStream<Bytes>,
+    mut data: Bytes,
+    end_stream: bool,
+    state: &State,
+    context: &mut RequestContext,
+) -> io::Result<()> {
+    // Tiny positive WINDOW_UPDATEs must not renew the chunk write budget.
+    let write_deadline =
+        tokio::time::Instant::now() + seconds(state.limits.progress_timeout_seconds);
+    while !data.is_empty() {
+        if tokio::time::Instant::now() >= write_deadline {
+            return Err(failure("HTTP/2 body write deadline exceeded"));
+        }
+        send.reserve_capacity(data.len());
+        let capacity =
+            tokio::time::timeout_at(write_deadline, poll_fn(|cx| send.poll_capacity(cx)))
+                .await?
+                .ok_or_else(|| failure("HTTP/2 stream closed"))?
+                .map_err(io::Error::other)?;
+        if capacity == 0 {
+            continue;
+        }
+        let count = capacity.min(data.len());
+        let chunk = data.split_to(count);
+        let is_final = end_stream && data.is_empty();
+        send.send_data(chunk, is_final).map_err(io::Error::other)?;
+        context.lease.add_bytes(count as u64);
+    }
+    Ok(())
+}
+
 async fn send_response(
     context: &mut RequestContext,
     response: &mut ::h2::server::SendResponse<Bytes>,
     state: &State,
     mut representation: crate::static_files::Representation,
 ) -> io::Result<()> {
-    let payload = std::mem::replace(
-        &mut representation.payload,
-        crate::streaming::Payload::Empty,
-    );
+    let _ = context.apply_response_headers(&mut representation);
+    let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
+    let inline = match payload {
+        Payload::Empty => Some(None),
+        Payload::Bytes(data) => {
+            if data.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(data))
+            }
+        }
+        other => {
+            representation.payload = other;
+            None
+        }
+    };
+
+    if let Some(mut inline_data) = inline {
+        if context.apply_response_headers(&mut representation) {
+            inline_data = None;
+        }
+        context.lease.status = representation.status.as_u16();
+        let mut head = Response::new(());
+        *head.status_mut() = representation.status;
+        *head.headers_mut() = representation.headers;
+        head.headers_mut()
+            .entry(header::DATE)
+            .or_insert_with(cached_http_date);
+        let no_body = inline_data.is_none();
+        context.lease.mark_committed();
+        let mut send = response
+            .send_response(head, no_body)
+            .map_err(io::Error::other)?;
+        if let Some(data) = inline_data {
+            send_bytes_h2(&mut send, data, true, state, context).await?;
+        }
+        return Ok(());
+    }
+
+    let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
     let prepared = tokio::select! {
         _ = poll_fn(|cx| response.poll_reset(cx)) => {
             return Err(failure("HTTP/2 stream closed"));
@@ -224,6 +387,7 @@ async fn send_response(
         prepared = payload.prepare(
             state.limits.stream_buffer_bytes as usize,
             seconds(state.limits.progress_timeout_seconds),
+            state.blocking.clone(), state.buffers.clone(),
         ) => prepared,
     };
     let mut body = match prepared {
@@ -241,25 +405,22 @@ async fn send_response(
     let mut head = Response::new(());
     *head.status_mut() = representation.status;
     *head.headers_mut() = representation.headers;
-    head.headers_mut().entry(header::DATE).or_insert(
-        http::HeaderValue::from_str(&httpdate::fmt_http_date(std::time::SystemTime::now()))
-            .map_err(io::Error::other)?,
-    );
+    head.headers_mut()
+        .entry(header::DATE)
+        .or_insert_with(cached_http_date);
     let no_body = body.is_end_stream();
-    context
-        .lease
-        .committed
-        .store(true, std::sync::atomic::Ordering::Release);
+    context.lease.mark_committed();
     let mut send = response
         .send_response(head, no_body)
         .map_err(io::Error::other)?;
     if !no_body {
+        let frame_timeout = context.response_timeout();
         loop {
             let frame = tokio::select! {
                 _ = poll_fn(|cx| send.poll_reset(cx)) => {
                     return Err(failure("HTTP/2 stream closed"));
                 }
-                frame = tokio::time::timeout(seconds(state.limits.progress_timeout_seconds), body.frame()) => frame?,
+                frame = tokio::time::timeout(frame_timeout, body.frame()) => frame?,
             };
             let Some(frame) = frame else { break };
             let frame = match frame {
@@ -269,30 +430,10 @@ async fn send_response(
                     return Err(error);
                 }
             };
-            let Ok(mut data) = frame.into_data() else {
+            let Ok(data) = frame.into_data() else {
                 continue;
             };
-            while !data.is_empty() {
-                send.reserve_capacity(data.len());
-                let capacity = tokio::time::timeout(
-                    seconds(state.limits.progress_timeout_seconds),
-                    poll_fn(|cx| send.poll_capacity(cx)),
-                )
-                .await?
-                .ok_or_else(|| failure("HTTP/2 stream closed"))?
-                .map_err(io::Error::other)?;
-                if capacity == 0 {
-                    continue;
-                }
-                let count = capacity.min(data.len());
-                send.send_data(data.split_to(count), false)
-                    .map_err(io::Error::other)?;
-                let _ = context.lease.bytes.fetch_update(
-                    std::sync::atomic::Ordering::Relaxed,
-                    std::sync::atomic::Ordering::Relaxed,
-                    |bytes| Some(bytes.saturating_add(count as u64)),
-                );
-            }
+            send_bytes_h2(&mut send, data, false, state, context).await?;
         }
         send.send_data(Bytes::new(), true)
             .map_err(io::Error::other)?;

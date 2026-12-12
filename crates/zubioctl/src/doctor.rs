@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    collections::BTreeSet,
     fmt,
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
@@ -45,10 +46,23 @@ pub struct Resources {
     pub fd_planning_estimate: u64,
     pub runtime_available_bytes: Option<u64>,
     pub runtime_available_inodes: Option<u64>,
+    pub spool_available_bytes: Option<u64>,
+    pub spool_available_inodes: Option<u64>,
     pub blocking_tasks: u32,
+    pub frontend_workers: u32,
+    pub wireguard_upstreams: usize,
+    pub tunnel_check_capacity: usize,
+    pub tunnel_probe_reserved_ceiling_bytes: u64,
+    pub tarpit_buffer_reservation_per_stream: Option<u32>,
+    pub worker_queue_capacity: u32,
+    pub thread_planning_estimate: u32,
     pub http_routes: u64,
     pub fastcgi_routes: u64,
+    pub static_roots: u64,
+    pub static_fallback_routes: u64,
     pub configured_route_pool_connections: u64,
+    pub balancer_routes: u64,
+    pub configured_balancer_pool_connections: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,7 +130,7 @@ pub fn inspect(path: &Path) -> Report {
         .and_then(|d| i64::try_from(d.as_secs()).ok());
     for (site, configured) in config.sites().enumerate() {
         if let Some(tls) = &configured.tls {
-            match certificate_window(&tls.certificate) {
+            match certificate_window(&tls.certificate, tls.chain_certificate.as_deref()) {
                 Some((not_before_unix, not_after_unix)) => {
                     report.certificates.push(Certificate {
                         site,
@@ -173,9 +187,20 @@ pub fn inspect(path: &Path) -> Report {
     let limits = config.limits();
     let mut http_routes = 0u64;
     let mut fastcgi_routes = 0u64;
+    let mut static_roots = 0u64;
+    let mut static_fallback_routes = 0u64;
     let mut configured_route_pool_connections = 0u64;
+    let mut balancer_routes = 0u64;
     for site in config.sites() {
         for route in &site.routes {
+            static_roots += u64::from(route.get_ref().handler.static_root().is_some());
+            static_fallback_routes += u64::from(matches!(
+                route.get_ref().handler,
+                Handler::Fastcgi {
+                    static_fallback: Some(_),
+                    ..
+                }
+            ));
             let upstream = match &route.get_ref().handler {
                 Handler::Proxy { upstream, .. } | Handler::ApacheFallback { upstream, .. } => {
                     http_routes += 1;
@@ -187,19 +212,47 @@ pub fn inspect(path: &Path) -> Report {
                 }
                 _ => None,
             };
-            if let Some(upstream) =
-                upstream.and_then(|name| config.upstreams().find(|u| u.name == *name))
-            {
-                configured_route_pool_connections += u64::from(upstream.pool.connections);
+            let websocket_upstream = match &route.get_ref().handler {
+                Handler::Proxy {
+                    websocket_upstream, ..
+                } => websocket_upstream.as_ref(),
+                _ => None,
+            };
+            for name in upstream.into_iter().chain(websocket_upstream) {
+                if config.balancers().any(|group| group.name == *name) {
+                    balancer_routes += 1;
+                }
+                if let Some(upstream) = config.upstreams().find(|u| u.name == *name) {
+                    configured_route_pool_connections += u64::from(upstream.pool.connections);
+                }
             }
         }
     }
+    let member_names: BTreeSet<_> = config
+        .balancers()
+        .flat_map(|group| group.members.iter().map(|member| member.upstream.as_str()))
+        .collect();
+    let configured_balancer_pool_connections = config
+        .upstreams()
+        .filter(|upstream| member_names.contains(upstream.name.as_str()))
+        .map(|upstream| u64::from(upstream.pool.connections))
+        .sum();
     // Validated counts/scalars and the 1 MiB input bound keep these sums finite.
     // Include a file per active request, spool files and fixed runtime overhead.
+    let wireguard_upstreams = config.upstreams().filter(|u| u.tunnel.is_some()).count();
+    let tunnel_check_capacity = if wireguard_upstreams == 0 {
+        0
+    } else {
+        zubio::config::UpstreamTunnel::check_capacity(config.runtime().blocking_tasks)
+    };
     let fd_planning_estimate = u64::from(limits.connections)
+        + tunnel_check_capacity as u64
         + u64::from(limits.upstream_connections)
         + u64::from(limits.active_requests)
         + u64::from(limits.spool_uploads)
+        + u64::from(limits.fpm_buffered_responses)
+        + static_roots
+        + fastcgi_routes
         + config.listeners().count() as u64
         + 64;
     let nofile = rustix::process::getrlimit(rustix::process::Resource::Nofile);
@@ -220,11 +273,16 @@ pub fn inspect(path: &Path) -> Report {
     if runtime_available_bytes.is_none() {
         report.note("W_RUNTIME_CAPACITY", "runtime filesystem capacity is unavailable; inspect the runtime mount as the service user", None);
     }
+    let spool_filesystem = rustix::fs::statvfs(config.runtime().spool_directory()).ok();
+    let spool_available_bytes = spool_filesystem
+        .as_ref()
+        .and_then(|s| s.f_bavail.checked_mul(s.f_frsize));
+    let spool_available_inodes = spool_filesystem.as_ref().map(|s| s.f_favail);
     if fastcgi_routes != 0 {
-        if runtime_available_bytes.is_some_and(|bytes| bytes < limits.spool_bytes)
-            || runtime_available_inodes == Some(0)
+        if spool_available_bytes.is_some_and(|bytes| bytes < limits.spool_bytes)
+            || spool_available_inodes == Some(0)
         {
-            report.note("W_SPOOL_CAPACITY", "runtime filesystem has less available space than the configured spool quota or no free inodes; capacity is shared and can change", None);
+            report.note("W_SPOOL_CAPACITY", "spool filesystem has less available space than the configured shared upload/response quota or no free inodes; capacity is shared and can change", None);
         }
         report.note("I_SPOOL_STARTUP_CHECK", "anonymous temporary-file support is tested at server startup; doctor creates no files and cannot prove that operation will succeed", None);
     }
@@ -234,28 +292,55 @@ pub fn inspect(path: &Path) -> Report {
         fd_planning_estimate,
         runtime_available_bytes,
         runtime_available_inodes,
+        spool_available_bytes,
+        spool_available_inodes,
         blocking_tasks: config.runtime().blocking_tasks,
+        frontend_workers: config.runtime().frontend_workers,
+        wireguard_upstreams,
+        tunnel_check_capacity,
+        tunnel_probe_reserved_ceiling_bytes: tunnel_check_capacity as u64
+            * u64::from(zubio::config::UpstreamTunnel::probe_buffer_bytes()),
+        tarpit_buffer_reservation_per_stream: (config.limits().tarpit.concurrency != 0)
+            .then(|| zubio::config::TarpitLimits::reservation(config.limits()))
+            .flatten(),
+        worker_queue_capacity: config.runtime().worker_queue_capacity,
+        thread_planning_estimate: config.runtime().frontend_workers * 2
+            + config.runtime().blocking_tasks
+            + 4,
         http_routes,
         fastcgi_routes,
+        static_roots,
+        static_fallback_routes,
         configured_route_pool_connections,
+        balancer_routes,
+        configured_balancer_pool_connections,
     });
     report
 }
 
-fn certificate_window(path: &Path) -> Option<(i64, i64)> {
+fn certificate_window(path: &Path, chain: Option<&Path>) -> Option<(i64, i64)> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     use x509_parser::prelude::{FromDer, X509Certificate};
-    let pem = crate::source::read_bounded(path, 1_048_576).ok()?;
     let mut window: Option<(i64, i64)> = None;
-    for cert in CertificateDer::pem_slice_iter(&pem) {
-        let cert = cert.ok()?;
-        let (rest, cert) = X509Certificate::from_der(cert.as_ref()).ok()?;
-        if !rest.is_empty() {
+    let mut remaining = 1_048_576u64;
+    for path in std::iter::once(path).chain(chain) {
+        let pem = crate::source::read_bounded(path, remaining).ok()?;
+        remaining = remaining.checked_sub(pem.len() as u64)?;
+        let mut count = 0;
+        for cert in CertificateDer::pem_slice_iter(&pem) {
+            let cert = cert.ok()?;
+            let (rest, cert) = X509Certificate::from_der(cert.as_ref()).ok()?;
+            if !rest.is_empty() {
+                return None;
+            }
+            count += 1;
+            let start = cert.validity().not_before.timestamp();
+            let end = cert.validity().not_after.timestamp();
+            window = Some(window.map_or((start, end), |(a, b)| (a.max(start), b.min(end))));
+        }
+        if count == 0 {
             return None;
         }
-        let start = cert.validity().not_before.timestamp();
-        let end = cert.validity().not_after.timestamp();
-        window = Some(window.map_or((start, end), |(a, b)| (a.max(start), b.min(end))));
     }
     window
 }

@@ -27,16 +27,13 @@ impl RealFpm {
             let path = scratch.path().join("real-fpm.sock");
             (
                 path.to_string_lossy().into_owned(),
-                format!("transport = \"unix\"\npath = {path:?}"),
+                format!("unix {}", zubio::config::quote(&path.to_string_lossy())),
             )
         } else {
             let listener = common::reserve_listener("127.0.0.1:0", &launch)?;
             let address = listener.local_addr()?.to_string();
             reserved = Some(listener);
-            (
-                address.clone(),
-                format!("transport = \"tcp\"\naddress = {address:?}"),
-            )
+            (address.clone(), format!("tcp {address}"))
         };
         for name in ["sessions", "uploads"] {
             std::fs::DirBuilder::new()

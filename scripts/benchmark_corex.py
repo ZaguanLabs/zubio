@@ -180,50 +180,47 @@ Require all granted
                 command.extend(["-C", f'LoadModule {name}_module "{modules / ("mod_" + name + ".so")}"'])
             write(root / "apache.conf", configuration)
         else:
-            endpoint = (f"transport = 'unix'\npath = {json.dumps(str(app.socket))}" if scenario == "zubio-unix"
-                        else f"transport = 'tcp'\naddress = '127.0.0.1:{app.port}'")
-            configuration = f'''schema_version = 1
-[runtime]
-directory = {json.dumps(str(root))}
-[limits]
-progress_timeout_seconds = 30
-idle_timeout_seconds = 60
-shutdown_timeout_seconds = 3
-body_bytes = 4194304
-[[listeners]]
-name = 'benchmark'
-address = '127.0.0.1:{self.port}'
-https = true
-[[upstreams]]
-name = 'corex'
-protocol = 'http'
-authority = '127.0.0.1:{app.port}'
-[upstreams.endpoint]
+            endpoint = (f"    unix {json.dumps(str(app.socket))}" if scenario == "zubio-unix"
+                        else f"    tcp 127.0.0.1:{app.port}")
+            configuration = f'''schema 1
+runtime {{
+    directory {json.dumps(str(root))}
+}}
+limits {{
+    progress_timeout_seconds 30
+    idle_timeout_seconds 60
+    shutdown_timeout_seconds 3
+    body_bytes 4194304
+}}
+listener benchmark 127.0.0.1:{self.port} https
+upstream corex http {{
+    authority "127.0.0.1:{app.port}"
 {endpoint}
-[upstreams.pool]
-connections = {clients}
-idle_connections = {0 if fresh else clients}
-waiting_requests = {clients}
-wait_timeout_seconds = 5
-connect_timeout_seconds = 5
-idle_timeout_seconds = 60
-max_age_seconds = 300
-max_requests = 1000000
-reuse = {'false' if fresh else 'true'}
-[[sites]]
-names = ['public.test']
-public_origin = 'https://public.test'
-[sites.tls]
-certificate = {json.dumps(str(cert))}
-key = {json.dumps(str(key))}
-[[sites.routes]]
-prefix = '/'
-[sites.routes.handler]
-kind = 'proxy'
-upstream = 'corex'
+    pool {{
+        connections {clients}
+        idle_connections {0 if fresh else clients}
+        waiting_requests {clients}
+        wait_timeout_seconds 5
+        connect_timeout_seconds 5
+        idle_timeout_seconds 60
+        max_age_seconds 300
+        max_requests 1000000
+        reuse {'false' if fresh else 'true'}
+    }}
+}}
+site public.test {{
+    origin "https://public.test"
+    tls {{
+        certificate {json.dumps(str(cert))}
+        key {json.dumps(str(key))}
+    }}
+    route / {{
+        proxy corex
+    }}
+}}
 '''
-            write(root / "zubio.toml", configuration)
-            command = [str(binaries["zubio"]), "run", "--config", str(root / "zubio.toml")]
+            write(root / "zubio.conf", configuration)
+            command = [str(binaries["zubio"]), "run", "--config", str(root / "zubio.conf")]
         write(output / "proxy-config.txt", configuration)
         with private_file(output / "proxy.stdout") as stdout:
             reserved.close()

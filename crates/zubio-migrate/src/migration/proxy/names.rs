@@ -141,8 +141,14 @@ fn read(source: &Report, scope: usize) -> Result<Identity, Issue> {
 }
 
 pub(super) fn literal(source: &Report, scope: usize) -> Result<Vec<String>, Issue> {
+    selected(source, scope, false)
+}
+
+pub(super) fn selected(source: &Report, scope: usize, ordered: bool) -> Result<Vec<String>, Issue> {
     read(source,scope)?.patterns.into_iter().map(|pattern| match pattern {
         Pattern::Literal(name)=>Ok(name),
+        Pattern::Suffix(suffix) if ordered && source.source_kind==SourceKind::Apache
+            && config::valid_site_name(&format!("*{suffix}")) => Ok(format!("*{suffix}")),
         Pattern::Suffix(_)=>Err(issue(scope,Some(scope),"E_SITE_NAMES","selected wildcard aliases have no qualified native routing; explicit fallback does not waive name ownership")),
     }).collect()
 }
@@ -203,14 +209,24 @@ fn cohort(address: &str) -> Option<Cohort> {
     Some((address.port(), (!ip.is_unspecified()).then_some(ip)))
 }
 
-fn overlap(conflicts: &mut BTreeSet<usize>, left: usize, right: usize) {
-    if left != right {
+fn overlap(
+    conflicts: &mut BTreeSet<usize>,
+    left: usize,
+    right: usize,
+    ordered: &BTreeSet<usize>,
+    representable: bool,
+) {
+    if left != right && !(representable && ordered.contains(&left) && ordered.contains(&right)) {
         conflicts.insert(left);
         conflicts.insert(right);
     }
 }
 
-pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
+pub(super) fn ownership(
+    source: &Report,
+    scopes: &[usize],
+    ordered: &BTreeSet<usize>,
+) -> Vec<Issue> {
     let mut groups: BTreeMap<Cohort, Group> = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
     let mut issues = vec![];
@@ -278,7 +294,7 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
             match pattern {
                 Pattern::Literal(host) => {
                     if let Some(owner) = group.literals.get(&host) {
-                        overlap(&mut conflicts, *owner, scope);
+                        overlap(&mut conflicts, *owner, scope, ordered, false);
                     }
                     for (suffix, owner) in &group.suffixes {
                         comparisons += 1;
@@ -292,7 +308,7 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                             return issues;
                         }
                         if host.len() > suffix.len() && host.ends_with(suffix) {
-                            overlap(&mut conflicts, *owner, scope);
+                            overlap(&mut conflicts, *owner, scope, ordered, true);
                         }
                     }
                     group.literals.entry(host).or_insert(scope);
@@ -310,7 +326,7 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                             return issues;
                         }
                         if host.len() > suffix.len() && host.ends_with(&suffix) {
-                            overlap(&mut conflicts, *owner, scope);
+                            overlap(&mut conflicts, *owner, scope, ordered, true);
                         }
                     }
                     for (other, owner) in &group.suffixes {
@@ -325,7 +341,7 @@ pub(super) fn ownership(source: &Report, scopes: &[usize]) -> Vec<Issue> {
                             return issues;
                         }
                         if suffix.ends_with(other) || other.ends_with(&suffix) {
-                            overlap(&mut conflicts, *owner, scope);
+                            overlap(&mut conflicts, *owner, scope, ordered, suffix != *other);
                         }
                     }
                     group.suffixes.entry(suffix).or_insert(scope);
