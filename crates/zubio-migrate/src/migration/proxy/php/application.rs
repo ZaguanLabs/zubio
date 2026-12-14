@@ -8,7 +8,7 @@ use crate::{
 use std::{collections::BTreeSet, io, path::Path};
 
 mod environment;
-mod rewrite;
+pub(in crate::migration::proxy) mod rewrite;
 
 pub(in crate::migration::proxy) const POLICY: &str = "zubio_fastcgi_filesmatch_v1";
 
@@ -21,9 +21,12 @@ pub(in crate::migration::proxy) struct Plan {
     authorization: bool,
     response: config::FastcgiResponseBuffering,
     server_name: config::FastcgiServerName,
-    environment: config::FastcgiEnvironment,
+    pub environment: config::FastcgiEnvironment,
     pub guards: Vec<rewrite::Guard>,
-    front_controller: bool,
+    pub front_controller: bool,
+    pub path_info: bool,
+    pub strip_trailing_slash: bool,
+    pub rewrites: Vec<config::FastcgiRewrite>,
 }
 
 pub(in crate::migration::proxy) fn plan(
@@ -47,10 +50,10 @@ pub(in crate::migration::proxy) fn plan(
         || files.php_policy.is_some()
         || files.alias_policy.is_some()
         || !files.aliases.is_empty()
-        || files
-            .access_policy
-            .as_deref()
-            .is_some_and(|p| p != "zubio_php_root_metadata_v1")
+        || files.access_policy.as_deref().is_some_and(|p| {
+            p != "zubio_php_root_metadata_v1"
+                && !super::super::static_files::is_php_htaccess_policy(p)
+        })
         || files.basic_auth.is_some()
     {
         return Err(fail(
@@ -99,7 +102,10 @@ pub(in crate::migration::proxy) fn plan(
     {
         if !levels.contains(&section.parent)
             || !matches!(section.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
-            || !matches!(args(source, section.id), [p] if matches!(p.as_str(), r"\.php$" | r"\.(php|phar)$" | r"\.(php|phtml)$"))
+            || !matches!(args(source, section.id), [p] if matches!(
+                p.as_str(),
+                r"\.php$" | r"\.(php|phar)$" | r"\.(php|phtml)$" | r"\.(?:php|phar)(?:$|/)"
+            ))
         {
             return Err(issue(
                 scope,
@@ -138,7 +144,9 @@ pub(in crate::migration::proxy) fn plan(
             .iter()
             .position(|p| *p == section.parent)
             .ok_or_else(|| fail("unresolved PHP handler scope"))?;
-        sections.push((rank, section.id, socket));
+        let section_path_info =
+            matches!(args(source, section.id), [p] if p == r"\.(?:php|phar)(?:$|/)");
+        sections.push((rank, section.id, socket, section_path_info));
         rules.extend([section.id, handler.id]);
     }
     if sections.is_empty() || sections.len() > 32 {
@@ -146,11 +154,10 @@ pub(in crate::migration::proxy) fn plan(
             "require 1..32 complete ordinary FilesMatch PHP handlers",
         ));
     }
-    sections.sort_by_key(|(rank, id, _)| (*rank, *id));
-    let socket = sections
+    sections.sort_by_key(|(rank, id, _, _)| (*rank, *id));
+    let &(_, _, socket, path_info) = sections
         .last()
-        .ok_or_else(|| fail("missing PHP handler"))?
-        .2;
+        .ok_or_else(|| fail("missing PHP handler"))?;
     let mut projected = rules.clone();
     let mut authorization = value(source, scalar(source, scope, ids, "cgipassauth", &levels)?)
         .is_some_and(|v| v.eq_ignore_ascii_case("on"));
@@ -162,7 +169,7 @@ pub(in crate::migration::proxy) fn plan(
         rules.insert(r.id);
     }
     for r in ids.iter().filter_map(|id| rule(source, *id)) {
-        if super::super::authorization_environment::capture(source, r) {
+        if super::super::authorization_environment::php_capture(source, r) {
             authorization = true;
             rules.insert(r.id);
             projected.insert(r.id);
@@ -254,6 +261,9 @@ pub(in crate::migration::proxy) fn plan(
         environment,
         guards: rewrite.guards,
         front_controller: rewrite.front_controller,
+        path_info,
+        strip_trailing_slash: false,
+        rewrites: Vec::new(),
     }))
 }
 
@@ -261,6 +271,7 @@ pub(in crate::migration::proxy) fn emit(
     plan: &Plan,
     files: &super::static_files::Plan,
     upstream: &str,
+    shared_static_mime: bool,
 ) -> io::Result<String> {
     let filename = files.root.join(plan.primary.trim_start_matches('/'));
     let script = filename
@@ -277,12 +288,13 @@ pub(in crate::migration::proxy) fn emit(
         .collect::<Vec<_>>()
         .join(" ");
     let mut text = format!(
-        "        fastcgi {} {{\n            script {}\n            script_name {}\n            document_root {}\n            front_controller {}\n            path_info false\n            request_buffering true\n            authorization {}\n            authority_policy validated_request\n            server_name_policy {}\n",
+        "        fastcgi {} {{\n            script {}\n            script_name {}\n            document_root {}\n            front_controller {}\n            path_info {}\n            request_buffering true\n            authorization {}\n            authority_policy validated_request\n            server_name_policy {}\n",
         config::quote(upstream),
         config::quote(script),
         config::quote(&plan.primary),
         config::quote(root),
         plan.front_controller,
+        plan.path_info,
         plan.authorization,
         if plan.server_name == config::FastcgiServerName::Configured {
             "configured"
@@ -290,6 +302,27 @@ pub(in crate::migration::proxy) fn emit(
             "validated_name"
         }
     );
+    if plan.strip_trailing_slash {
+        text.push_str("            strip_trailing_slash true\n");
+    }
+    for rw in &plan.rewrites {
+        text.push_str(&format!(
+            "            rewrite {} {} {{\n                optional_slash {}\n                if_missing {}\n                qsa {}\n",
+            config::quote(&rw.pattern),
+            config::quote(&rw.script),
+            rw.optional_slash,
+            rw.if_missing,
+            rw.qsa,
+        ));
+        for (k, v) in &rw.query {
+            text.push_str(&format!(
+                "                query {} {}\n",
+                config::quote(k),
+                config::quote(v),
+            ));
+        }
+        text.push_str("            }\n");
+    }
     if approved.is_empty() {
         text.push_str("            approved_scripts\n");
     } else {
@@ -310,7 +343,10 @@ pub(in crate::migration::proxy) fn emit(
         }
         text.push_str("            }\n");
     }
-    text.push_str(&super::static_files::emit_fallback(files)?);
+    text.push_str(&super::static_files::emit_fallback(
+        files,
+        shared_static_mime,
+    )?);
     text.push_str("        }\n");
     Ok(text)
 }

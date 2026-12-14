@@ -116,7 +116,13 @@ impl Spool {
         let capacity = state.limits.stream_buffer_bytes as usize;
         disk(state, self.deadline, move || {
             let mut bytes = vec![0; capacity];
-            let count = self.file.read(&mut bytes)?;
+            let count = loop {
+                match self.file.read(&mut bytes) {
+                    Ok(count) => break count,
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err),
+                }
+            };
             bytes.truncate(count);
             Ok((self, Bytes::from(bytes)))
         })

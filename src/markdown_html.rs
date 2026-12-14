@@ -5,7 +5,7 @@ use crate::{
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, Full};
-use pulldown_cmark::{Event, Options, Parser};
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag};
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -20,12 +20,62 @@ pub(crate) const CONTENT_TYPE: &str = "text/html; charset=utf-8";
 const HEADER: &str = "<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body>\n";
 const FOOTER: &str = "\n</body></html>\n";
 
+const CSP_NO_RAW_HTML: &str =
+    "default-src 'none'; img-src 'self' https: http:; base-uri 'none'; form-action 'none'";
+
 pub(crate) fn workspace(options: &MarkdownHtml) -> Option<u32> {
     options
         .max_input_bytes
         .checked_mul(64)?
         .checked_add(2 * (TEMPLATE_BYTES + 1))
         .and_then(|work| work.checked_add(options.max_output_bytes))
+}
+
+fn workspace_for_input(options: &MarkdownHtml, input_bytes: u32) -> Option<u32> {
+    let bounded_input = input_bytes.min(options.max_input_bytes);
+    let templates = u32::from(options.header.is_some()) + u32::from(options.footer.is_some());
+    let template_work = templates.checked_mul(TEMPLATE_BYTES + 1)?;
+    let output_est = bounded_input
+        .saturating_mul(16)
+        .saturating_add(template_work)
+        .max(4096)
+        .min(options.max_output_bytes);
+    bounded_input
+        .checked_mul(64)?
+        .checked_add(template_work)?
+        .checked_add(output_est)
+}
+
+fn safe_url(raw: &str, allow_mailto: bool) -> bool {
+    let trimmed = raw.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c'));
+    let mut colon = None;
+    for (idx, b) in trimmed.bytes().enumerate() {
+        if b <= 0x1f || b == 0x7f {
+            return false;
+        }
+        match b {
+            b':' => {
+                colon = Some(idx);
+                break;
+            }
+            b'/' | b'?' | b'#' => break,
+            _ => {}
+        }
+    }
+    let Some(idx) = colon else {
+        return true;
+    };
+    let scheme = &trimmed[..idx];
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    scheme.eq_ignore_ascii_case("http")
+        || scheme.eq_ignore_ascii_case("https")
+        || (allow_mailto && scheme.eq_ignore_ascii_case("mailto"))
 }
 pub(crate) fn valid(options: &MarkdownHtml, budget: u64) -> bool {
     (1..=1048576).contains(&options.max_input_bytes)
@@ -106,6 +156,7 @@ impl Write for Output {
 struct Held {
     bytes: Vec<u8>,
     _memory: OwnedSemaphorePermit,
+    _auxiliary: Option<OwnedSemaphorePermit>,
 }
 impl AsRef<[u8]> for Held {
     fn as_ref(&self) -> &[u8] {
@@ -186,6 +237,28 @@ fn transform(file: File, root: &ReadRoot, options: &MarkdownHtml) -> Result<Vec<
         }
         Some(match event {
             Event::Html(text) | Event::InlineHtml(text) if !options.raw_html => Event::Text(text),
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) if !options.raw_html && !safe_url(&dest_url, true) => Event::Start(Tag::Link {
+                link_type,
+                dest_url: CowStr::Borrowed(""),
+                title,
+                id,
+            }),
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) if !options.raw_html && !safe_url(&dest_url, false) => Event::Start(Tag::Image {
+                link_type,
+                dest_url: CowStr::Borrowed(""),
+                title,
+                id,
+            }),
             other => other,
         })
     });
@@ -207,11 +280,28 @@ pub(crate) async fn prepare(
     method: &Method,
     blocking: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
+    auxiliary_buffers: Arc<Semaphore>,
 ) -> Result<Representation, StatusCode> {
+    let meta = file
+        .metadata()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !meta.is_file() {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    if meta.len() > u64::from(options.max_input_bytes) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let input_len = u32::try_from(meta.len()).unwrap_or(options.max_input_bytes);
     let policy = options.clone();
-    let bytes = render_job(&policy, blocking, buffers, move || {
-        transform(file, &root, &options)
-    })
+    let emit_csp = !options.raw_html && options.header.is_none() && options.footer.is_none();
+    let bytes = render_job(
+        &policy,
+        input_len,
+        blocking,
+        buffers,
+        Some(auxiliary_buffers),
+        move || transform(file, &root, &options),
+    )
     .await?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
@@ -222,6 +312,12 @@ pub(crate) async fn prepare(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
+    if emit_csp {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP_NO_RAW_HTML),
+        );
+    }
     Ok(Representation {
         local_error: false,
         status: StatusCode::OK,
@@ -241,31 +337,57 @@ pub(crate) async fn prepare(
 
 async fn render_job(
     options: &MarkdownHtml,
+    input_bytes: u32,
     blocking: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
+    auxiliary_buffers: Option<Arc<Semaphore>>,
     job: impl FnOnce() -> Result<Vec<u8>, StatusCode> + Send + 'static,
 ) -> Result<Bytes, StatusCode> {
     let block = blocking
         .try_acquire_owned()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let work_bytes =
+        workspace_for_input(options, input_bytes).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let aux_work = match &auxiliary_buffers {
+        Some(aux) => Some(
+            aux.clone()
+                .try_acquire_many_owned(work_bytes)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+        ),
+        None => None,
+    };
     let work = buffers
         .clone()
-        .try_acquire_many_owned(workspace(options).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?)
+        .try_acquire_many_owned(work_bytes)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let memory = buffers
+    let aux_memory = match &auxiliary_buffers {
+        Some(aux) => Some(
+            aux.clone()
+                .try_acquire_many_owned(options.max_output_bytes)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+        ),
+        None => None,
+    };
+    let mut memory = buffers
         .try_acquire_many_owned(options.max_output_bytes)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let maximum = options.max_output_bytes as usize;
     tokio::task::spawn_blocking(move || {
         let _block = block;
         let _work = work;
+        let _aux_work = aux_work;
         let bytes = job()?;
         if bytes.len() > maximum {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
+        // Release unused headroom past the actual allocated output capacity.
+        let retained = bytes.capacity().clamp(1, maximum);
+        let retained_memory = memory.split(retained).unwrap_or(memory);
+        let retained_aux = aux_memory.map(|mut permit| permit.split(retained).unwrap_or(permit));
         Ok::<_, StatusCode>(Bytes::from_owner(Held {
             bytes,
-            _memory: memory,
+            _memory: retained_memory,
+            _auxiliary: retained_aux,
         }))
     })
     .await
@@ -351,7 +473,8 @@ mod tests {
             max_output_bytes: 4096,
             ..MarkdownHtml::default()
         };
-        let total = workspace(&options).ok_or("workspace")? + options.max_output_bytes;
+        let total = workspace_for_input(&options, options.max_input_bytes).ok_or("workspace")?
+            + options.max_output_bytes;
         let blocking = Arc::new(Semaphore::new(1));
         let buffers = Arc::new(Semaphore::new(total as usize));
         let (release, wait) = std::sync::mpsc::channel();
@@ -359,11 +482,18 @@ mod tests {
         let work = blocking.clone();
         let memory = buffers.clone();
         let waiter = tokio::spawn(async move {
-            render_job(&options, work, memory, move || {
-                let _ = started.send(());
-                let _ = wait.recv();
-                Ok(vec![1])
-            })
+            render_job(
+                &options,
+                options.max_input_bytes,
+                work,
+                memory,
+                None,
+                move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                    Ok(vec![1])
+                },
+            )
             .await
         });
         tokio::time::timeout(Duration::from_secs(2), ready).await??;
@@ -387,22 +517,60 @@ mod tests {
             max_output_bytes: 4096,
             ..MarkdownHtml::default()
         };
-        let work = workspace(&options).ok_or("workspace")?;
+        let work = workspace_for_input(&options, 32).ok_or("workspace")?;
         let total = work + options.max_output_bytes;
         let blocking = Arc::new(Semaphore::new(1));
         let buffers = Arc::new(Semaphore::new(total as usize));
-        let bytes = render_job(&options, blocking.clone(), buffers.clone(), || {
-            Ok(vec![1, 2, 3])
-        })
+        let payload = vec![1, 2, 3];
+        let retained = payload.capacity();
+        let bytes = render_job(
+            &options,
+            32,
+            blocking.clone(),
+            buffers.clone(),
+            None,
+            move || Ok(payload),
+        )
         .await
         .map_err(|s| s.to_string())?;
         assert_eq!(blocking.available_permits(), 1);
-        assert_eq!(buffers.available_permits(), work as usize);
+        assert_eq!(buffers.available_permits(), total as usize - retained);
         let copy = bytes.clone();
         drop(bytes);
-        assert_eq!(buffers.available_permits(), work as usize);
+        assert_eq!(buffers.available_permits(), total as usize - retained);
         drop(copy);
         assert_eq!(buffers.available_permits(), total as usize);
+        Ok(())
+    }
+
+    #[test]
+    fn raw_html_false_sanitizes_dangerous_link_and_image_schemes() -> Result {
+        let scratch = crate::fixtures::Scratch::new()?;
+        let md = concat!(
+            "[js](javascript:alert(1))\n",
+            "[JS](JaVaScRiPt:alert(2))\n",
+            "[data](data:text/html,<script>alert(3)</script>)\n",
+            "[vbs](vbscript:msgbox(1))\n",
+            "![img](javascript:alert(4))\n",
+            "![imgdata](data:image/svg+xml,<svg/>)\n",
+            "![imgmail](mailto:user@example.test)\n",
+            "[safe-https](https://example.test/docs)\n",
+            "[safe-rel](/docs/page#top)\n",
+            "[safe-mail](mailto:user@example.test)\n",
+        );
+        let path = scratch.write("links.md", md)?;
+        let root = ReadRoot::new(scratch.path())?;
+        let options = MarkdownHtml::default();
+        let html = String::from_utf8(
+            transform(File::open(&path)?, &root, &options).map_err(|s| s.to_string())?,
+        )?;
+        assert!(!html.to_ascii_lowercase().contains("javascript:"));
+        assert!(!html.to_ascii_lowercase().contains("vbscript:"));
+        assert!(!html.to_ascii_lowercase().contains("data:"));
+        assert!(html.contains("href=\"https://example.test/docs\""));
+        assert!(html.contains("href=\"/docs/page#top\""));
+        assert!(html.contains("href=\"mailto:user@example.test\""));
+        assert!(!html.contains("src=\"mailto:"));
         Ok(())
     }
 }

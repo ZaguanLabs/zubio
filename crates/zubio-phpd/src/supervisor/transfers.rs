@@ -229,7 +229,8 @@ pub(super) async fn serve(
         },
     };
     if result.is_err() || worker.requests >= config.max_requests {
-        worker.stop(result.is_err()).await;
+        let backoff = matches!(result, Err(502 | 504));
+        worker.stop(backoff).await;
     }
     if let Ok(mut pool) = pool.lock() {
         pool.push(worker);

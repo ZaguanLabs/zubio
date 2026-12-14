@@ -94,6 +94,7 @@ pub(super) fn plan(
     ids: &[usize],
     policy: Option<&str>,
     site_names: &[String],
+    v2_headers: bool,
 ) -> Result<Option<redirects::Plan>, Issue> {
     let interested = ids
         .iter()
@@ -222,7 +223,8 @@ pub(super) fn plan(
     let mut rules: BTreeSet<_> = nodes.iter().map(|r| r.id).collect();
     rules.extend(canonical.map(|r| r.id));
     rules.extend(ssl.map(|r| r.id));
-    let (response_headers, header_rules) = response_headers::plan(source, scope, ids, &levels)?;
+    let (response_headers, header_rules) =
+        response_headers::plan_with_policy(source, scope, ids, &levels, v2_headers)?;
     Ok(Some(redirects::Plan {
         hosts: Vec::new(),
         exact: false,
@@ -230,6 +232,7 @@ pub(super) fn plan(
         location,
         authority_policy,
         status,
+        status_only: false,
         append_path: true,
         query: config::RedirectQuery::PreserveIfAbsent,
         rules,

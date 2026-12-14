@@ -34,6 +34,7 @@ pub(super) fn plan(
     scope: usize,
     ids: &[usize],
     policy: Option<&str>,
+    site_body_bytes: Option<u64>,
 ) -> Result<Option<Plan>, Issue> {
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let declarations = ids
@@ -48,12 +49,27 @@ pub(super) fn plan(
                 "source request-body limits require an explicit native body admission contract",
             ));
         }
+        if site_body_bytes.is_some() {
+            return Err(fail(
+                "E_BODY_LIMIT_CONTRACT",
+                "site_body_bytes requires explicit body_policy = zubio_body_limit_cap_v1",
+            ));
+        }
         return Ok(None);
     };
-    if policy != "zubio_body_limit_v1" || source.source_kind != SourceKind::Apache {
+    let cap_unlimited = policy == "zubio_body_limit_cap_v1";
+    if !(policy == "zubio_body_limit_v1" || cap_unlimited)
+        || source.source_kind != SourceKind::Apache
+    {
         return Err(fail(
             "E_BODY_LIMIT_CONTRACT",
             "body conversion requires the explicit Apache-only zubio_body_limit_v1 contract",
+        ));
+    }
+    if !cap_unlimited && site_body_bytes.is_some() {
+        return Err(fail(
+            "E_BODY_LIMIT_CONTRACT",
+            "site_body_bytes is only permitted with zubio_body_limit_cap_v1",
         ));
     }
     if declarations.is_empty() || declarations.iter().any(|r| !supports(source, r)) {
@@ -82,7 +98,34 @@ pub(super) fn plan(
                 "require an explicit effective source body limit",
             )
         })?;
-    let bytes=bytes(source,selected).filter(|n|*n!=0).ok_or_else(||fail("E_BODY_LIMIT_UNLIMITED","an effective unlimited source body cannot be represented by finite native admission; choose and qualify an explicit source limit first"))?;
+    let source_bytes = bytes(source, selected).ok_or_else(|| {
+        fail(
+            "E_BODY_LIMIT_SCOPE",
+            "require an explicit effective source body limit",
+        )
+    })?;
+    let bytes = if source_bytes == 0 && cap_unlimited {
+        site_body_bytes
+            .filter(|n| *n > 0 && i64::try_from(*n).is_ok())
+            .ok_or_else(|| {
+                fail(
+                    "E_BODY_LIMIT_UNLIMITED",
+                    "zubio_body_limit_cap_v1 requires an explicit finite positive site_body_bytes replacement for LimitRequestBody 0",
+                )
+            })?
+    } else if source_bytes == 0 {
+        return Err(fail(
+            "E_BODY_LIMIT_UNLIMITED",
+            "an effective unlimited source body cannot be represented by finite native admission; choose and qualify an explicit source limit first",
+        ));
+    } else if cap_unlimited {
+        return Err(fail(
+            "E_BODY_LIMIT_CONTRACT",
+            "zubio_body_limit_cap_v1 is only for LimitRequestBody 0; use zubio_body_limit_v1 for finite source limits",
+        ));
+    } else {
+        source_bytes
+    };
     Ok(Some(Plan {
         bytes,
         rules: declarations.iter().map(|r| r.id).collect(),

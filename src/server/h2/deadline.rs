@@ -92,7 +92,10 @@ impl<T> DeadlineIo<T> {
                     self.block = true;
                 } // HEADERS
                 self.finishes_block = matches!(kind, 1 | 9) && self.header[4] & 4 != 0;
-                if !self.block {
+                // DATA payloads are governed by BodyAdmissionGuard / upload policy.
+                // All control, unknown, and rogue CONTINUATION frames keep the
+                // frame-envelope deadline active until their payload finishes.
+                if !self.block && kind == 0 {
                     self.deadline = None;
                 }
                 if self.payload == 0 {
@@ -190,7 +193,11 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_partial_frame_and_header_payload_wake_without_more_io() -> io::Result<()> {
-        for wire in [vec![0], vec![0, 0, 5, 1, 4, 0, 0, 0, 1, b'x']] {
+        for wire in [
+            vec![0],
+            vec![0, 0, 5, 1, 4, 0, 0, 0, 1, b'x'],
+            vec![0, 0, 16, 0xfe, 0, 0, 0, 0, 0, b'x'],
+        ] {
             let (inner, mut peer) = tokio::io::duplex(64);
             let mut guard = DeadlineIo::new(inner, Duration::from_millis(40));
             guard.preface = 0;

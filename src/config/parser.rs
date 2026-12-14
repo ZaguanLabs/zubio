@@ -8,14 +8,15 @@ use std::{
 
 use super::{
     Access, AgentPolicy, Balancer, BalancerMember, BasicAuth, ClientIp, ClientIpHeader, Document,
-    Endpoint, FastcgiEnvironment, FastcgiResponseBuffering, FastcgiServerName, Handler,
-    HeaderOperation, HealthCheck, HealthMethod, HttpProtocols, Limits, Listener, LocalError,
-    Logging, MarkdownHtml, MimeMode, Pool, PrefixMatch, ProxyAuthority, ProxyMimeTable,
-    ProxyReverse, ProxyTarget, ReadOnly, RedirectAuthority, RedirectQuery, ResponseHeader, Route,
-    Runtime, Site, SiteLimits, Spanned, StaticFallback, StaticRepresentation, TarpitLimits, Tls,
-    TlsCipher, TlsCrypto, TlsSessions, TlsVersions, TunnelKind, UploadOverrides, UploadPolicy,
-    Upstream, UpstreamProtocol, UpstreamTls, UpstreamTunnel, UrlAccess, UrlMatch, UrlRequirement,
-    blocking_tasks, cache_control, frontend_workers, index_files, redirect_status,
+    Endpoint, ErrorDocument, FastcgiEnvironment, FastcgiResponseBuffering, FastcgiRewrite,
+    FastcgiServerName, Handler, HeaderOperation, HealthCheck, HealthMethod, HttpProtocols, Limits,
+    Listener, LocalError, Logging, MarkdownHtml, MimeMode, Pool, PrefixMatch, ProxyAuthority,
+    ProxyMimeTable, ProxyReverse, ProxyTarget, QueryGuard, ReadOnly, RedirectAuthority,
+    RedirectQuery, ResponseHeader, Route, Runtime, Site, SiteLimits, Spanned, StaticFallback,
+    StaticRepresentation, TarpitLimits, Tls, TlsCipher, TlsCrypto, TlsSessions, TlsVersions,
+    TunnelKind, UploadOverrides, UploadPolicy, Upstream, UpstreamProtocol, UpstreamTls,
+    UpstreamTunnel, UrlAccess, UrlMatch, UrlRequirement, blocking_tasks, cache_control,
+    frontend_workers, index_files, redirect_status,
     syntax::{Stmt, SyntaxError, Word, parse_ast},
     worker_queue_capacity,
 };
@@ -389,6 +390,7 @@ fn parse_limits(stmts: &[Stmt]) -> PResult<Limits> {
                     "upstream_connections" => limits.upstream_connections = parse_u32(arg)?,
                     "per_peer_connections" => limits.per_peer_connections = parse_u32(arg)?,
                     "per_peer_requests" => limits.per_peer_requests = parse_u32(arg)?,
+                    "per_peer_handshakes" => limits.per_peer_handshakes = parse_u32(arg)?,
                     "handshakes" => limits.handshakes = parse_u32(arg)?,
                     "http2_streams_per_connection" => {
                         limits.http2_streams_per_connection = parse_u32(arg)?
@@ -420,6 +422,15 @@ fn parse_limits(stmts: &[Stmt]) -> PResult<Limits> {
                 }
             }
         }
+    }
+    if !seen.contains("per_peer_handshakes")
+        && limits.handshakes > 0
+        && limits.per_peer_connections > 0
+    {
+        limits.per_peer_handshakes = limits
+            .per_peer_handshakes
+            .min(limits.handshakes)
+            .min(limits.per_peer_connections);
     }
     Ok(limits)
 }
@@ -556,6 +567,18 @@ fn parse_upstream(stmt: &Stmt) -> PResult<Upstream> {
                 let path = PathBuf::from(&one_arg(child)?.value);
                 set_once(&mut endpoint, Endpoint::Unix { path }, child)?;
             }
+            "host" => {
+                no_block(child)?;
+                let (host_w, port_w) = two_args(child)?;
+                set_once(
+                    &mut endpoint,
+                    Endpoint::Host {
+                        host: host_w.value.clone(),
+                        port: parse_u16(port_w)?,
+                    },
+                    child,
+                )?;
+            }
             "authority" => {
                 no_block(child)?;
                 set_once(&mut authority, one_arg(child)?.value.clone(), child)?;
@@ -672,6 +695,7 @@ fn parse_balancer(stmt: &Stmt) -> PResult<Balancer> {
     let mut members = Vec::new();
     let mut failure_statuses = None;
     let mut retry_seconds = None;
+    let mut passive_fails = None;
     let mut health = None;
 
     for child in body {
@@ -705,6 +729,10 @@ fn parse_balancer(stmt: &Stmt) -> PResult<Balancer> {
                 no_block(child)?;
                 set_once(&mut retry_seconds, parse_u32(one_arg(child)?)?, child)?;
             }
+            "passive_fails" => {
+                no_block(child)?;
+                set_once(&mut passive_fails, parse_u16(one_arg(child)?)?, child)?;
+            }
             "health" => {
                 let path = one_arg(child)?.value.clone();
                 let hc = parse_health_check(path, child.block.as_deref().unwrap_or(&[]))?;
@@ -724,6 +752,7 @@ fn parse_balancer(stmt: &Stmt) -> PResult<Balancer> {
         members,
         failure_statuses: failure_statuses.unwrap_or_default(),
         retry_seconds: retry_seconds.unwrap_or(60),
+        passive_fails: passive_fails.unwrap_or(3),
         health,
     })
 }
@@ -784,6 +813,8 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
     let mut agent_policy = None;
     let mut basic_auth = None;
     let mut local_errors = Vec::new();
+    let mut error_documents = Vec::new();
+    let mut query_guards = Vec::new();
     let mut read_only = None;
     let mut client_ip = None;
     let mut well_known = None;
@@ -861,6 +892,34 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
                     status: parse_u16(&child.args[0])?,
                     content_type: child.args[1].value.clone(),
                     body: child.args[2].value.clone(),
+                });
+            }
+            "error_document" => {
+                no_block(child)?;
+                let (status_w, path_w) = two_args(child)?;
+                error_documents.push(ErrorDocument {
+                    status: parse_u16(status_w)?,
+                    path: path_w.value.clone(),
+                });
+            }
+            "query_guard" => {
+                no_block(child)?;
+                if child.args.len() < 3 {
+                    return Err(SyntaxError::new(
+                        "query_guard expects `<status> <exact_path> <param...>`",
+                        child.span.clone(),
+                    ));
+                }
+                let status = parse_u16(&child.args[0])?;
+                let exact_path = child.args[1].value.clone();
+                let require_all_params = child.args[2..]
+                    .iter()
+                    .map(|w| w.value.clone())
+                    .collect();
+                query_guards.push(QueryGuard {
+                    exact_path,
+                    require_all_params,
+                    status,
                 });
             }
             "read_only" => {
@@ -960,6 +1019,8 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
         agent_policy,
         basic_auth,
         local_errors,
+        error_documents,
+        query_guards,
         read_only,
         client_ip,
         well_known: well_known.unwrap_or_default(),
@@ -1364,6 +1425,8 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
     };
     let body = require_block(stmt)?;
     let mut hosts = None;
+    let mut methods = None;
+    let mut body_bytes = None;
     let mut upload = None;
     let mut access = None;
     let mut response_headers = Vec::new();
@@ -1373,6 +1436,11 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
         let ckw = directive_name(child)?;
         match ckw {
             "hosts" => set_once(&mut hosts, parse_string_list(child)?, child)?,
+            "methods" => set_once(&mut methods, parse_string_list(child)?, child)?,
+            "body_bytes" => {
+                no_block(child)?;
+                set_once(&mut body_bytes, parse_u64(one_arg(child)?)?, child)?;
+            }
             "upload" => {
                 no_args(child)?;
                 set_once(
@@ -1400,6 +1468,11 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
                 no_block(child)?;
                 set_once(&mut handler, Handler::Deny, child)?;
             }
+            "status" => {
+                no_block(child)?;
+                let code = parse_u16(one_arg(child)?)?;
+                set_once(&mut handler, Handler::Status { status: code }, child)?;
+            }
             "server_status" => {
                 no_args(child)?;
                 no_block(child)?;
@@ -1425,6 +1498,8 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
         exact,
         prefix,
         hosts: hosts.unwrap_or_default(),
+        methods: methods.unwrap_or_default(),
+        body_bytes,
         prefix_match,
         upload: upload.unwrap_or_default(),
         access: access.unwrap_or_default(),
@@ -1435,8 +1510,10 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
 
 fn parse_static_handler(stmt: &Stmt) -> PResult<Handler> {
     let root = PathBuf::from(&one_arg(stmt)?.value);
+    let mut file = None;
     let mut strip_prefix = None;
     let mut index = None;
+    let mut mime_table = None;
     let mut mime_types = None;
     let mut cache_control_val = None;
     let mut utf8_text = None;
@@ -1446,11 +1523,19 @@ fn parse_static_handler(stmt: &Stmt) -> PResult<Handler> {
         for child in sub {
             let kw = directive_name(child)?;
             match kw {
+                "file" => {
+                    no_block(child)?;
+                    set_once(&mut file, one_arg(child)?.value.clone(), child)?;
+                }
                 "strip_prefix" => {
                     no_block(child)?;
                     set_once(&mut strip_prefix, parse_bool(one_arg(child)?)?, child)?;
                 }
                 "index" => set_once(&mut index, parse_string_list(child)?, child)?,
+                "mime_table" => {
+                    no_block(child)?;
+                    set_once(&mut mime_table, one_arg(child)?.value.clone(), child)?;
+                }
                 "mime_types" => {
                     no_args(child)?;
                     set_once(
@@ -1487,8 +1572,10 @@ fn parse_static_handler(stmt: &Stmt) -> PResult<Handler> {
 
     Ok(Handler::Static {
         root,
+        file,
         strip_prefix: strip_prefix.unwrap_or(false),
         index: index.unwrap_or_else(index_files),
+        mime_table,
         mime_types: mime_types.unwrap_or_default(),
         cache_control: cache_control_val.unwrap_or_else(cache_control),
         utf8_text: utf8_text.unwrap_or(false),
@@ -1611,11 +1698,13 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
     let mut authority_policy = None;
     let mut forwarded_port_header = None;
     let mut client_ip_header = None;
+    let mut strip_request_headers = None;
     let mut default_charset = None;
     let mut mime_table = None;
     let mut omit_etag_extensions = None;
     let mut websocket = None;
     let mut websocket_upstream = None;
+    let mut authorization = None;
     let mut request_target = None;
     let mut path_prefix = None;
     let mut reverse = Vec::new();
@@ -1642,6 +1731,13 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
                 "client_ip_header" => {
                     set_once(&mut client_ip_header, one_arg(child)?.value.clone(), child)?;
                 }
+                "strip_request_headers" => {
+                    set_once(
+                        &mut strip_request_headers,
+                        parse_string_list(child)?,
+                        child,
+                    )?;
+                }
                 "default_charset" => {
                     set_once(&mut default_charset, one_arg(child)?.value.clone(), child)?;
                 }
@@ -1660,6 +1756,9 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
                         one_arg(child)?.value.clone(),
                         child,
                     )?;
+                }
+                "authorization" => {
+                    set_once(&mut authorization, parse_bool(one_arg(child)?)?, child)?;
                 }
                 "request_target" => {
                     let arg = one_arg(child)?;
@@ -1701,11 +1800,13 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
         authority_policy: authority_policy.unwrap_or_default(),
         forwarded_port_header: forwarded_port_header.unwrap_or(false),
         client_ip_header,
+        strip_request_headers: strip_request_headers.unwrap_or_default(),
         default_charset,
         mime_table,
         omit_etag_extensions: omit_etag_extensions.unwrap_or_default(),
         websocket: websocket.unwrap_or(false),
         websocket_upstream,
+        authorization,
         request_target: request_target.unwrap_or_default(),
         path_prefix,
         reverse,
@@ -1743,6 +1844,8 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
     let mut authority_policy = None;
     let mut server_name_policy = None;
     let mut front_controller = None;
+    let mut strip_trailing_slash = None;
+    let mut rewrites = Vec::new();
     let mut static_fallback = None;
     let mut approved_scripts = None;
     let mut script = None;
@@ -1787,6 +1890,17 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
             "front_controller" => {
                 no_block(child)?;
                 set_once(&mut front_controller, parse_bool(one_arg(child)?)?, child)?;
+            }
+            "strip_trailing_slash" => {
+                no_block(child)?;
+                set_once(
+                    &mut strip_trailing_slash,
+                    parse_bool(one_arg(child)?)?,
+                    child,
+                )?;
+            }
+            "rewrite" => {
+                rewrites.push(parse_fastcgi_rewrite(child)?);
             }
             "static_fallback" => {
                 no_args(child)?;
@@ -1850,6 +1964,8 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
         authority_policy: authority_policy.unwrap_or_default(),
         server_name_policy: server_name_policy.unwrap_or_default(),
         front_controller: front_controller.unwrap_or(false),
+        strip_trailing_slash: strip_trailing_slash.unwrap_or(false),
+        rewrites,
         static_fallback,
         approved_scripts: approved_scripts.unwrap_or_default(),
         script: script.ok_or_else(|| {
@@ -1866,8 +1982,52 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
     })
 }
 
+fn parse_fastcgi_rewrite(stmt: &Stmt) -> PResult<FastcgiRewrite> {
+    let (pattern_w, script_w) = two_args(stmt)?;
+    let mut optional_slash = None;
+    let mut if_missing = None;
+    let mut qsa = None;
+    let mut query = Vec::new();
+    if let Some(sub) = &stmt.block {
+        for child in sub {
+            let kw = directive_name(child)?;
+            no_block(child)?;
+            match kw {
+                "optional_slash" => {
+                    set_once(&mut optional_slash, parse_bool(one_arg(child)?)?, child)?;
+                }
+                "if_missing" => {
+                    set_once(&mut if_missing, parse_bool(one_arg(child)?)?, child)?;
+                }
+                "qsa" => {
+                    set_once(&mut qsa, parse_bool(one_arg(child)?)?, child)?;
+                }
+                "query" => {
+                    let (k, v) = two_args(child)?;
+                    query.push((k.value.clone(), v.value.clone()));
+                }
+                _ => {
+                    return Err(SyntaxError::new(
+                        "unknown directive in fastcgi rewrite block",
+                        child.keyword.span.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(FastcgiRewrite {
+        pattern: pattern_w.value.clone(),
+        optional_slash: optional_slash.unwrap_or(false),
+        if_missing: if_missing.unwrap_or(false),
+        script: script_w.value.clone(),
+        query,
+        qsa: qsa.unwrap_or(false),
+    })
+}
+
 fn parse_static_fallback(stmts: &[Stmt]) -> PResult<StaticFallback> {
     let mut index = None;
+    let mut mime_table = None;
     let mut mime_types = None;
     let mut cache_control_val = None;
     let mut utf8_text = None;
@@ -1876,6 +2036,10 @@ fn parse_static_fallback(stmts: &[Stmt]) -> PResult<StaticFallback> {
         let kw = directive_name(stmt)?;
         match kw {
             "index" => set_once(&mut index, parse_string_list(stmt)?, stmt)?,
+            "mime_table" => {
+                no_block(stmt)?;
+                set_once(&mut mime_table, one_arg(stmt)?.value.clone(), stmt)?;
+            }
             "mime_types" => {
                 no_args(stmt)?;
                 set_once(
@@ -1910,6 +2074,7 @@ fn parse_static_fallback(stmts: &[Stmt]) -> PResult<StaticFallback> {
     }
     Ok(StaticFallback {
         index: index.ok_or_else(|| SyntaxError::new("static_fallback requires `index`", 0..0))?,
+        mime_table,
         mime_types: mime_types.unwrap_or_default(),
         cache_control: cache_control_val.unwrap_or_else(cache_control),
         utf8_text: utf8_text.unwrap_or(false),

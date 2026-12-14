@@ -2,6 +2,7 @@
 
 mod balancer;
 mod fastcgi_environment;
+mod fastcgi_rewrite;
 mod parser;
 mod syntax;
 mod tls_crypto;
@@ -10,6 +11,8 @@ mod tunnel;
 mod url_access;
 pub use balancer::{Balancer, BalancerMember, HealthCheck, HealthMethod};
 pub use fastcgi_environment::FastcgiEnvironment;
+pub(crate) use fastcgi_rewrite::CompiledRewrite;
+pub use fastcgi_rewrite::FastcgiRewrite;
 pub use syntax::{format_token, quote};
 pub use tls_crypto::{TlsCipher, TlsCrypto, TlsVersions};
 pub use tls_sessions::TlsSessions;
@@ -99,6 +102,7 @@ pub struct Limits {
     pub upstream_connections: u32,
     pub per_peer_connections: u32,
     pub per_peer_requests: u32,
+    pub per_peer_handshakes: u32,
     pub handshakes: u32,
     pub http2_streams_per_connection: u32,
     pub header_bytes: u32,
@@ -130,7 +134,8 @@ impl Default for Limits {
             upstream_connections: 256,
             per_peer_connections: 32,
             per_peer_requests: 32,
-            handshakes: 32,
+            per_peer_handshakes: 4,
+            handshakes: 128,
             http2_streams_per_connection: 16,
             header_bytes: 32768,
             header_count: 96,
@@ -341,6 +346,8 @@ pub struct UpstreamTls {
 pub enum Endpoint {
     Tcp { address: SocketAddr },
     Unix { path: PathBuf },
+    /// Public DNS HTTPS upstream; strictly requires verified UpstreamTls and refuses private/loopback IPs at dial time.
+    Host { host: String, port: u16 },
 }
 
 impl<'de> Deserialize<'de> for Endpoint {
@@ -430,6 +437,8 @@ pub struct Site {
     pub agent_policy: Option<AgentPolicy>,
     pub basic_auth: Option<BasicAuth>,
     pub local_errors: Vec<LocalError>,
+    pub error_documents: Vec<ErrorDocument>,
+    pub query_guards: Vec<QueryGuard>,
     pub read_only: Option<ReadOnly>,
     pub client_ip: Option<ClientIp>,
     pub well_known: Vec<String>,
@@ -439,12 +448,27 @@ pub struct Site {
     pub routes: Vec<Spanned<Route>>,
 }
 
-/// Bounded, trusted configuration data for locally generated service-unavailable errors.
+/// Bounded, trusted configuration data for locally generated error responses.
 #[derive(Clone, Debug)]
 pub struct LocalError {
     pub status: u16,
     pub content_type: String,
     pub body: String,
+}
+
+/// Internal single-hop error page mapped from a locally generated 4xx/5xx status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorDocument {
+    pub status: u16,
+    pub path: String,
+}
+
+/// Bounded linear-time query-parameter guard for exact URL paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryGuard {
+    pub exact_path: String,
+    pub require_all_params: Vec<String>,
+    pub status: u16,
 }
 
 /// Write admission controlled by a regular marker in a trusted directory.
@@ -536,6 +560,10 @@ pub struct Route {
     pub prefix: Option<String>,
     /// Optional literal names owned explicitly by this site.
     pub hosts: Vec<String>,
+    /// Optional HTTP method allowlist selector; empty matches any allowed method.
+    pub methods: Vec<String>,
+    /// Optional per-route request body cap (0 forbids bodies and Transfer-Encoding).
+    pub body_bytes: Option<u64>,
     pub prefix_match: PrefixMatch,
     pub upload: UploadOverrides,
     pub access: Access,
@@ -728,9 +756,12 @@ pub enum Handler {
     },
     Static {
         root: PathBuf,
+        /// Optional single regular filename inside `root` served directly for exact routes.
+        file: Option<String>,
         /// Map the matched URL prefix to the opened root directory.
         strip_prefix: bool,
         index: Vec<String>,
+        mime_table: Option<String>,
         mime_types: BTreeMap<String, String>,
         cache_control: String,
         utf8_text: bool,
@@ -743,6 +774,8 @@ pub enum Handler {
         forwarded_port_header: bool,
         /// Reconstruct one application-specific client IP field from trusted identity.
         client_ip_header: Option<String>,
+        /// Optional lowercase request header names stripped before upstream forwarding.
+        strip_request_headers: Vec<String>,
         /// Append this bounded label using Apache's default-charset matching.
         default_charset: Option<String>,
         /// Named, bounded filename MIME fallback; never selects a handler.
@@ -752,6 +785,9 @@ pub enum Handler {
         websocket: bool,
         /// Optional distinct HTTP upstream/group used only after valid WS negotiation.
         websocket_upstream: Option<String>,
+        /// Optional override for forwarding Authorization upstream.
+        /// Defaults to stripping Authorization when site basic_auth is active.
+        authorization: Option<bool>,
         request_target: ProxyTarget,
         /// Replace the matched route prefix with this upstream path prefix.
         path_prefix: Option<String>,
@@ -768,6 +804,10 @@ pub enum Handler {
         authority_policy: ProxyAuthority,
         server_name_policy: FastcgiServerName,
         front_controller: bool,
+        /// Redirect non-directory trailing slashes with 301 (e.g. Laravel public/.htaccess).
+        strip_trailing_slash: bool,
+        /// Bounded zero-regex segment rewrites targeting approved scripts.
+        rewrites: Vec<FastcgiRewrite>,
         /// Serve confined existing files before dispatching missing paths to the fixed script.
         static_fallback: Option<StaticFallback>,
         /// Explicit URL names executable through the confined fallback root.
@@ -781,6 +821,10 @@ pub enum Handler {
         authorization: bool,
     },
     Deny,
+    /// Fixed bounded local status response (200, 204, 403, 404, 410, 413, 503).
+    Status {
+        status: u16,
+    },
     /// Explicit, access-restricted native operational pages.
     ServerStatus,
     BalancerManager {
@@ -801,6 +845,7 @@ pub enum Handler {
 #[derive(Clone, Debug)]
 pub struct StaticFallback {
     pub index: Vec<String>,
+    pub mime_table: Option<String>,
     pub mime_types: BTreeMap<String, String>,
     pub cache_control: String,
     pub utf8_text: bool,
@@ -1401,6 +1446,7 @@ impl ValidatedConfig {
             l.upstream_connections,
             l.per_peer_connections,
             l.per_peer_requests,
+            l.per_peer_handshakes,
             l.handshakes,
             l.http2_streams_per_connection,
             l.header_bytes,
@@ -1425,6 +1471,8 @@ impl ValidatedConfig {
         }
         if l.per_peer_connections > l.connections
             || l.per_peer_requests > l.active_requests
+            || l.per_peer_handshakes > l.per_peer_connections
+            || l.per_peer_handshakes > l.handshakes
             || l.handshakes > l.connections
             || l.http2_streams_per_connection > l.per_peer_requests
             || l.header_bytes > l.stream_buffer_bytes
@@ -1438,7 +1486,7 @@ impl ValidatedConfig {
             );
         }
         if l.header_bytes < 1024
-            || l.header_bytes > 65536
+            || l.header_bytes > 524288
             || l.header_count > 96
             || l.stream_buffer_bytes < 16384
             || l.stream_buffer_bytes > 1048576
@@ -1449,7 +1497,7 @@ impl ValidatedConfig {
         {
             add(
                 "E_LIMIT_RANGE",
-                "protocol limits exceed supported ranges (headers 1..64 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1 TiB buffer budget)",
+                "protocol limits exceed supported ranges (headers 1..512 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1 TiB buffer budget)",
                 0..0,
             );
         }
@@ -1488,16 +1536,25 @@ impl ValidatedConfig {
             let endpoint_ok = match &u.endpoint {
                 Endpoint::Tcp { address } => private_ip(address.ip()) && address.port() != 0,
                 Endpoint::Unix { path } => valid_socket_path(path),
+                Endpoint::Host { host, port } => {
+                    u.protocol == UpstreamProtocol::Http
+                        && u.tls.is_some()
+                        && u.tunnel.is_none()
+                        && *port != 0
+                        && valid_hostname(host)
+                        && !host.eq_ignore_ascii_case("localhost")
+                        && host.parse::<IpAddr>().is_err()
+                }
             };
             if let Some(tls) = &u.tls
-                && (!matches!(u.endpoint, Endpoint::Tcp { .. })
+                && (!matches!(u.endpoint, Endpoint::Tcp { .. } | Endpoint::Host { .. })
                     || !normal_absolute(&tls.ca_certificate)
                     || !valid_hostname(&tls.server_name)
                     || rustls::pki_types::ServerName::try_from(tls.server_name.clone()).is_err())
             {
                 add(
                     "E_UPSTREAM_TLS",
-                    "upstream TLS requires TCP, an absolute CA certificate path and an explicit server identity",
+                    "upstream TLS requires TCP or Host, an absolute CA certificate path and an explicit server identity",
                     entry.span(),
                 );
             }
@@ -1547,6 +1604,7 @@ impl ValidatedConfig {
                             || (listener.ip().is_unspecified() && target.is_loopback()))
                 }),
                 Endpoint::Unix { path } => path == &d.runtime.directory.join("control.sock"),
+                Endpoint::Host { .. } => false,
             };
             if loops_back {
                 add(
@@ -1609,10 +1667,11 @@ impl ValidatedConfig {
                     entry.span(),
                 );
             }
-            if p.tcp_keepalive && !matches!(u.endpoint, Endpoint::Tcp { .. }) {
+            if p.tcp_keepalive && !matches!(u.endpoint, Endpoint::Tcp { .. } | Endpoint::Host { .. })
+            {
                 add(
                     "E_POOL_TRANSPORT",
-                    "TCP keepalive is supported only on TCP upstreams",
+                    "TCP keepalive is supported only on TCP/Host upstreams",
                     entry.span(),
                 );
             }
@@ -1661,6 +1720,7 @@ impl ValidatedConfig {
                 );
             }
             if !(1..=3600).contains(&group.retry_seconds)
+                || !(1..=1000).contains(&group.passive_fails)
                 || group.failure_statuses.len() > 16
                 || !all_unique(&group.failure_statuses)
                 || group
@@ -1670,7 +1730,7 @@ impl ValidatedConfig {
             {
                 add(
                     "E_BALANCER_FAILURE",
-                    "balancer retry must be 1..3600 seconds with at most 16 unique error status codes",
+                    "balancer retry must be 1..3600 seconds, passive_fails 1..1000, with at most 16 unique error status codes",
                     entry.span(),
                 );
             }
@@ -1736,6 +1796,44 @@ impl ValidatedConfig {
                 add(
                     "E_LOCAL_ERROR",
                     "local_errors accepts one status 503 page with 1..16384 UTF-8 bytes and an explicit supported text content type; upstream responses are never replaced",
+                    entry.span(),
+                );
+            }
+            let mut error_doc_statuses = BTreeSet::new();
+            if site.error_documents.len() > 8
+                || site.error_documents.iter().any(|doc| {
+                    !(400..=599).contains(&doc.status)
+                        || !error_doc_statuses.insert(doc.status)
+                        || site.local_errors.iter().any(|p| p.status == doc.status)
+                        || !valid_route_path(&doc.path)
+                        || doc.path == "/"
+                })
+            {
+                add(
+                    "E_ERROR_DOCUMENT",
+                    "error_documents accepts up to eight unique 4xx/5xx statuses not duplicated by local_errors with canonical non-root local paths",
+                    entry.span(),
+                );
+            }
+            if site.query_guards.len() > 16
+                || site.query_guards.iter().any(|guard| {
+                    !valid_route_path(&guard.exact_path)
+                        || !matches!(guard.status, 403 | 404)
+                        || guard.require_all_params.is_empty()
+                        || guard.require_all_params.len() > 4
+                        || !all_unique(&guard.require_all_params)
+                        || guard.require_all_params.iter().any(|p| {
+                            p.is_empty()
+                                || p.len() > 64
+                                || !p
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                        })
+                })
+            {
+                add(
+                    "E_QUERY_GUARD",
+                    "query_guards accepts up to 16 exact-path guards with status 403/404 and 1..4 unique ASCII parameter names",
                     entry.span(),
                 );
             }
@@ -1953,14 +2051,27 @@ impl ValidatedConfig {
             }
             if site.preserve_encoded_slashes
                 && (site.agent_policy.is_some()
-                    || site.routes.len()!=1
+                    || site.routes.len() != 1
                     || site.routes.first().is_none_or(|r| {
-                        let r=r.get_ref();
-                        r.prefix.as_deref()!=Some("/") || r.exact.is_some() || !r.hosts.is_empty()
-                            || !matches!(&r.handler,Handler::Proxy{upstream,request_target:ProxyTarget::Canonical,websocket:false,path_prefix,websocket_upstream:None,..} if physical_upstreams.contains_key(upstream.as_str()) && path_prefix.as_deref().is_none_or(|p|p=="/"))
+                        let r = r.get_ref();
+                        r.prefix.as_deref() != Some("/")
+                            || r.exact.is_some()
+                            || !r.hosts.is_empty()
+                            || !matches!(
+                                &r.handler,
+                                Handler::Proxy {
+                                    request_target: ProxyTarget::Canonical | ProxyTarget::Original,
+                                    path_prefix,
+                                    ..
+                                } if path_prefix.as_deref().is_none_or(|p| p == "/")
+                            )
                     }))
             {
-                add("E_ENCODED_SLASH_POLICY","encoded slashes require one unchanged canonical root HTTP proxy without groups, upgrades, mixed handlers or agent endpoints",entry.span());
+                add(
+                    "E_ENCODED_SLASH_POLICY",
+                    "encoded slashes require one unchanged root HTTP proxy without mixed handlers or agent endpoints",
+                    entry.span(),
+                );
             }
             if let Some(tls) = &site.tls
                 && !tls.crypto.valid()
@@ -2096,19 +2207,72 @@ impl ValidatedConfig {
                         route_entry.span(),
                     );
                 }
+                let methods: BTreeSet<_> = route
+                    .methods
+                    .iter()
+                    .map(|m| m.to_ascii_uppercase())
+                    .collect();
+                if route.methods.len() > 8
+                    || methods.len() != route.methods.len()
+                    || methods.iter().any(|m| {
+                        !matches!(
+                            m.as_str(),
+                            "GET"
+                                | "HEAD"
+                                | "POST"
+                                | "PUT"
+                                | "PATCH"
+                                | "DELETE"
+                                | "OPTIONS"
+                                | "PROPFIND"
+                                | "PROPPATCH"
+                                | "MKCOL"
+                                | "COPY"
+                                | "MOVE"
+                                | "LOCK"
+                                | "UNLOCK"
+                                | "REPORT"
+                        )
+                    })
+                {
+                    add(
+                        "E_ROUTE_METHOD",
+                        "route methods need at most 8 unique standard HTTP methods",
+                        route_entry.span(),
+                    );
+                }
+                if route.body_bytes.is_some_and(|b| b > l.body_bytes) {
+                    add(
+                        "E_BODY_LIMIT",
+                        "route body_bytes must not exceed global limits.body_bytes",
+                        route_entry.span(),
+                    );
+                }
+                let method_keys: Vec<Option<String>> = if methods.is_empty() {
+                    vec![None]
+                } else {
+                    methods.iter().cloned().map(Some).collect()
+                };
                 if !matcher.is_some_and(|(exact, path)| {
                     valid_route_path(path)
-                        && if hosts.is_empty() {
-                            matches.insert((exact, path.clone(), None))
-                        } else {
-                            hosts.iter().all(|host| {
-                                matches.insert((exact, path.clone(), Some(host.clone())))
-                            })
-                        }
+                        && method_keys.iter().all(|method| {
+                            if hosts.is_empty() {
+                                matches.insert((exact, path.clone(), None, method.clone()))
+                            } else {
+                                hosts.iter().all(|host| {
+                                    matches.insert((
+                                        exact,
+                                        path.clone(),
+                                        Some(host.clone()),
+                                        method.clone(),
+                                    ))
+                                })
+                            }
+                        })
                 }) {
                     add(
                         "E_ROUTE",
-                        "route requires one exact or prefix path unique within each host selector; percent/query/fragment and dot segments are forbidden",
+                        "route requires one exact or prefix path unique within each host/method selector; percent/query/fragment and dot segments are forbidden",
                         route_entry.span(),
                     );
                 }
@@ -2177,6 +2341,7 @@ impl ValidatedConfig {
                 }
                 if let Handler::Proxy {
                     client_ip_header,
+                    strip_request_headers,
                     path_prefix,
                     request_target,
                     reverse,
@@ -2189,6 +2354,29 @@ impl ValidatedConfig {
                     ..
                 } = &route.handler
                 {
+                    if strip_request_headers.len() > 16
+                        || !all_unique(strip_request_headers)
+                        || strip_request_headers.iter().any(|name| {
+                            name.is_empty()
+                                || name.len() > 64
+                                || name != &name.to_ascii_lowercase()
+                                || http::HeaderName::from_bytes(name.as_bytes()).is_err()
+                                || matches!(
+                                    name.as_str(),
+                                    "host"
+                                        | "content-length"
+                                        | "transfer-encoding"
+                                        | "connection"
+                                        | "upgrade"
+                                )
+                        })
+                    {
+                        add(
+                            "E_PROXY_STRIP_HEADERS",
+                            "strip_request_headers needs at most 16 unique valid lowercase non-framing header names",
+                            route_entry.span(),
+                        );
+                    }
                     if client_ip_header
                         .as_deref()
                         .is_some_and(|name| !valid_proxy_client_ip_header(name))
@@ -2294,13 +2482,38 @@ impl ValidatedConfig {
                 match &route.handler {
                     Handler::Static {
                         root,
+                        file,
                         strip_prefix,
                         index,
+                        mime_table,
                         mime_types,
                         cache_control,
                         representation,
                         ..
                     } => {
+                        if let Some(name) = mime_table {
+                            if !mime_names.contains(name.as_str()) {
+                                add(
+                                    "E_PROXY_MIME",
+                                    "static mime_table must reference a declared mime_table",
+                                    route_entry.span(),
+                                );
+                            } else {
+                                used_mime.insert(name.as_str());
+                            }
+                        }
+                        if let Some(filename) = file
+                            && (route.exact.is_none()
+                                || *strip_prefix
+                                || !valid_index(filename)
+                                || crate::routing::script_source(filename))
+                        {
+                            add(
+                                "E_STATIC_FILE",
+                                "static file requires an exact route, strip_prefix=false and a plain non-script filename inside root",
+                                route_entry.span(),
+                            );
+                        }
                         if *strip_prefix
                             && (route.exact.is_some()
                                 || route.prefix.as_deref().is_none_or(|prefix| {
@@ -2495,6 +2708,36 @@ impl ValidatedConfig {
                             }
                         }
                         if let Handler::Fastcgi {
+                            rewrites,
+                            strip_trailing_slash,
+                            approved_scripts,
+                            static_fallback,
+                            ..
+                        } = &route.handler
+                        {
+                            if *strip_trailing_slash && static_fallback.is_none() {
+                                add(
+                                    "E_FPM_REWRITE",
+                                    "strip_trailing_slash requires static_fallback enabled",
+                                    route_entry.span(),
+                                );
+                            }
+                            if !rewrites.is_empty()
+                                && (rewrites.len() > 64
+                                    || static_fallback.is_none()
+                                    || approved_scripts.is_empty()
+                                    || rewrites.iter().any(|rw| {
+                                        !rw.valid() || !approved_scripts.contains(&rw.script)
+                                    }))
+                            {
+                                add(
+                                    "E_FPM_REWRITE",
+                                    "FastCGI rewrites require 1..64 valid bounded segment templates targeting approved_scripts with static_fallback enabled",
+                                    route_entry.span(),
+                                );
+                            }
+                        }
+                        if let Handler::Fastcgi {
                             static_fallback: Some(files),
                             approved_scripts,
                             front_controller,
@@ -2530,6 +2773,17 @@ impl ValidatedConfig {
                                     "static fallback requires a buffered fixed front controller or explicit script allowlist inside its document_root, at most 16 literal indexes naming only approved scripts, and valid bounded static metadata",
                                     route_entry.span(),
                                 );
+                            }
+                            if let Some(name) = &files.mime_table {
+                                if !mime_names.contains(name.as_str()) {
+                                    add(
+                                        "E_PROXY_MIME",
+                                        "static_fallback mime_table must reference a declared mime_table",
+                                        route_entry.span(),
+                                    );
+                                } else {
+                                    used_mime.insert(name.as_str());
+                                }
                             }
                             if document_root.as_ref().is_some_and(|root| {
                                 d.runtime.directory.starts_with(root)
@@ -2620,6 +2874,15 @@ impl ValidatedConfig {
                             add(
                                 "E_TARPIT",
                                 "tarpit routes require enabled admission; tagging also requires reputation capacity",
+                                route_entry.span(),
+                            );
+                        }
+                    }
+                    Handler::Status { status } => {
+                        if !matches!(status, 200 | 204 | 403 | 404 | 410 | 413 | 503) {
+                            add(
+                                "E_STATUS_HANDLER",
+                                "status handler accepts only 200, 204, 403, 404, 410, 413 or 503",
                                 route_entry.span(),
                             );
                         }

@@ -25,12 +25,14 @@ const INLINE_READ_LIMIT: u64 = 65_536;
 pub(crate) struct StaticFiles {
     root: Arc<ReadRoot>,
     index: Arc<[String]>,
+    mime_table: Option<Arc<BTreeMap<String, HeaderValue>>>,
     mime_headers: BTreeMap<String, HeaderValue>,
     default_type: HeaderValue,
     cache_control: HeaderValue,
     utf8_text: bool,
     representation: crate::config::StaticRepresentation,
     mount: Option<String>,
+    fixed_file: Option<String>,
 }
 
 pub(crate) struct StaticRequest<'a> {
@@ -46,12 +48,14 @@ pub(crate) struct StaticRequest<'a> {
     pub route: usize,
     pub redirect_limit: usize,
     pub buffers: Arc<Semaphore>,
+    pub auxiliary_buffers: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy)]
 /// Frontend-local identity and privacy state; storage jobs receive owned I/O inputs only.
 pub(crate) struct ResourceAccess<'a> {
     pub client_ip: IpAddr,
+    pub forwarded_untrusted_private: bool,
     pub peer: SocketAddr,
     pub local: SocketAddr,
     pub private_response: &'a std::cell::Cell<bool>,
@@ -97,12 +101,157 @@ impl StaticFiles {
         Ok(Self {
             root: Arc::new(ReadRoot::new(root)?),
             index: Arc::from(index),
+            mime_table: None,
             mime_headers,
             default_type,
             cache_control: HeaderValue::from_str(cache).map_err(io::Error::other)?,
             utf8_text,
             representation: representation.clone(),
             mount: mount.map(str::to_owned),
+            fixed_file: None,
+        })
+    }
+
+    pub(crate) fn with_fixed_file(mut self, file: Option<String>) -> Self {
+        self.fixed_file = file;
+        self
+    }
+
+    pub(crate) fn with_mime_table(
+        mut self,
+        table: Option<Arc<BTreeMap<String, HeaderValue>>>,
+    ) -> Self {
+        self.mime_table = table;
+        self
+    }
+
+    pub(crate) async fn is_directory(
+        &self,
+        target: &Target,
+        blocking: Arc<Semaphore>,
+    ) -> Result<bool, StatusCode> {
+        let path = self.relative_path(target)?;
+        let root = self.root.clone();
+        let lease = blocking
+            .try_acquire_owned()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            match root.open(&path) {
+                Ok(file) => Ok(file.metadata().map(|m| m.is_dir()).unwrap_or(false)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(_) => Ok(false),
+            }
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    }
+
+    /// Render a configured local error document (including Markdown HTML if enabled).
+    /// Returns None if the error document cannot be opened or rendered, falling back to empty error.
+    pub(crate) async fn prepare_error_document(
+        &self,
+        doc_path: &str,
+        error_status: StatusCode,
+        method: &Method,
+        blocking: Arc<Semaphore>,
+        buffers: Arc<Semaphore>,
+        auxiliary_buffers: Arc<Semaphore>,
+    ) -> Option<Representation> {
+        let rel = PathBuf::from(doc_path.trim_start_matches('/'));
+        let root = self.root.clone();
+        let has_md_html = self.representation.markdown_html.is_some();
+        let lease = blocking.clone().try_acquire_owned().ok()?;
+        let opened = tokio::task::spawn_blocking(move || -> io::Result<(std::fs::File, std::fs::Metadata)> {
+            let _lease = lease;
+            let file = root.open(&rel)?;
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "error document must be a regular file"));
+            }
+            Ok((file, meta))
+        })
+        .await
+        .ok()?
+        .ok()?;
+        let (file, metadata) = opened;
+        let selected = Path::new(doc_path.trim_start_matches('/'));
+        let head = *method == Method::HEAD;
+        let effective_method = if head { Method::HEAD } else { Method::GET };
+        if has_md_html
+            && selected
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            && let Some(options) = &self.representation.markdown_html
+        {
+            let mut rep = crate::markdown_html::prepare(
+                file,
+                self.root.clone(),
+                options.clone(),
+                &effective_method,
+                blocking,
+                buffers,
+                auxiliary_buffers,
+            )
+            .await
+            .ok()?;
+            rep.status = error_status;
+            rep.local_error = true;
+            return Some(rep);
+        }
+        let len = metadata.len();
+        if len > 256 * 1024 {
+            return None;
+        }
+        let content_type = self.mime_header(selected).ok()?;
+        let mut headers = HeaderMap::with_capacity(4);
+        headers.insert(header::CONTENT_TYPE, content_type);
+        headers.insert(
+            header::CONTENT_LENGTH,
+            HeaderValue::from_str(&len.to_string()).ok()?,
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        let payload = if head || len == 0 {
+            Payload::Empty
+        } else {
+            let count = u32::try_from(len).ok()?;
+            let reservation = buffers.try_acquire_many_owned(count).ok()?;
+            let lease = blocking.try_acquire_owned().ok()?;
+            let bytes = tokio::task::spawn_blocking(move || -> io::Result<Vec<u8>> {
+                let _lease = lease;
+                use std::os::unix::fs::FileExt;
+                let mut buf = vec![0u8; count as usize];
+                let mut filled = 0usize;
+                while filled < buf.len() {
+                    match file.read_at(&mut buf[filled..], filled as u64) {
+                        Ok(0) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "short read on error document",
+                            ));
+                        }
+                        Ok(n) => filled += n,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(buf)
+            })
+            .await
+            .ok()?
+            .ok()?;
+            Payload::Bytes(crate::streaming::reserved_bytes(bytes, reservation))
+        };
+        Some(Representation {
+            local_error: true,
+            status: error_status,
+            headers,
+            payload,
+            close: false,
         })
     }
 
@@ -229,6 +378,7 @@ impl StaticFiles {
             route,
             redirect_limit,
             buffers,
+            auxiliary_buffers,
         } = request;
         if controller.is_none() && !matches!(*method, Method::GET | Method::HEAD) {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
@@ -266,6 +416,12 @@ impl StaticFiles {
             (opened, None)
         } else {
             let inline_buffers = try_inline.then(|| buffers.clone());
+            let deny_cgi_sources = self.representation.deny_cgi_sources;
+            let well_known_owned: Vec<String> = if try_inline {
+                well_known.to_vec()
+            } else {
+                Vec::new()
+            };
             let lease = blocking
                 .clone()
                 .try_acquire_owned()
@@ -293,13 +449,25 @@ impl StaticFiles {
                     (file, metadata, path, false)
                 };
                 let mut inline_body = None;
-                if let Some(buffers) = inline_buffers
-                    && (!directory || directory_url)
+                let is_denied_cgi = deny_cgi_sources
+                    && selected.file_name().is_some_and(|name| {
+                        name.as_encoded_bytes()
+                            .split(|b| *b == b'.')
+                            .skip(1)
+                            .any(|extension| extension.eq_ignore_ascii_case(b"cgi"))
+                    });
+                let is_md_html = has_md_html
+                    && selected
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+                let eligible_inline = (!directory || directory_url)
                     && metadata.is_file()
-                    && (!has_md_html
-                        || !selected
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("md")))
+                    && !is_protected_path(&selected, &well_known_owned)
+                    && !is_denied_cgi
+                    && !routing::script_source(&selected.to_string_lossy())
+                    && !is_md_html;
+                if let Some(buffers) = inline_buffers
+                    && eligible_inline
                 {
                     let len = metadata.len();
                     if len > 0
@@ -411,6 +579,7 @@ impl StaticFiles {
                     method,
                     blocking,
                     buffers,
+                    auxiliary_buffers,
                 )
                 .await
                 .map(Some);
@@ -476,6 +645,24 @@ impl StaticFiles {
     ) -> Result<Option<Representation>, StatusCode> {
         use std::os::unix::fs::MetadataExt;
         let etag: Option<ETag> = if self.representation.etag {
+            let inode_tag = crate::digest::hmac_sha256(
+                crate::digest::process_key(),
+                &[
+                    b"zubio-etag-v1\0",
+                    &metadata.dev().to_be_bytes(),
+                    &metadata.ino().to_be_bytes(),
+                ],
+            );
+            let opaque_id = u64::from_be_bytes([
+                inode_tag[0],
+                inode_tag[1],
+                inode_tag[2],
+                inode_tag[3],
+                inode_tag[4],
+                inode_tag[5],
+                inode_tag[6],
+                inode_tag[7],
+            ]);
             let value: ETag = format!(
                 "W/\"{}{:x}-{:x}-{:x}-{:x}\"",
                 if negotiated || raw_markdown {
@@ -486,7 +673,7 @@ impl StaticFiles {
                 metadata.len(),
                 metadata.mtime(),
                 metadata.mtime_nsec(),
-                metadata.ino()
+                opaque_id
             )
             .parse()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -717,6 +904,9 @@ impl StaticFiles {
     /// Strip only a previously selected, validated URL component prefix. The
     /// filesystem still opens relative to its pinned descriptor with no symlinks.
     fn relative_path(&self, target: &Target) -> Result<PathBuf, StatusCode> {
+        if let Some(fixed) = &self.fixed_file {
+            return Ok(PathBuf::from(fixed));
+        }
         let path = routing::collapse_slashes(target.file_path());
         let path = match &self.mount {
             Some(prefix) if routing::path_prefix(&path, prefix) => path
@@ -751,13 +941,18 @@ impl StaticFiles {
     }
 
     fn lookup_mime_override(&self, ext: &str) -> Option<&HeaderValue> {
-        if self.mime_headers.is_empty() {
+        if self.mime_headers.is_empty() && self.mime_table.is_none() {
             return None;
         }
         if ext.bytes().all(|b| !b.is_ascii_uppercase()) {
-            self.mime_headers.get(ext)
+            self.mime_headers
+                .get(ext)
+                .or_else(|| self.mime_table.as_deref().and_then(|t| t.get(ext)))
         } else {
-            self.mime_headers.get(&ext.to_ascii_lowercase())
+            let lower = ext.to_ascii_lowercase();
+            self.mime_headers
+                .get(&lower)
+                .or_else(|| self.mime_table.as_deref().and_then(|t| t.get(&lower)))
         }
     }
 
@@ -888,6 +1083,7 @@ fn owns_resource(
             &site.url_access,
             &target,
             access.client_ip,
+            access.forwarded_untrusted_private,
             access.peer,
             access.local,
         )

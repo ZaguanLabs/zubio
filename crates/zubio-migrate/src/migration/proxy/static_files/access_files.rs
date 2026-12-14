@@ -7,8 +7,21 @@ pub(in super::super) struct Plan {
     pub root: Access,
     pub directories: Vec<Directory>,
     pub index: Option<Vec<String>>,
-    witnesses: Vec<(String, usize, usize)>,
-    metadata: Vec<(String, usize, bool)>,
+    pub redirects: Vec<super::super::redirects::Plan>,
+    pub query_guards: Vec<crate::config::QueryGuard>,
+    pub url_guards: Vec<super::super::url_local::Guard>,
+    pub strip_trailing_slash: bool,
+    pub front_controller: bool,
+    pub fastcgi_rewrites: Vec<crate::config::FastcgiRewrite>,
+    pub extra_mime_types: std::collections::BTreeMap<String, String>,
+    pub extra_response_headers: Vec<crate::config::ResponseHeader>,
+    pub extra_env: std::collections::BTreeMap<String, String>,
+    pub well_known: Vec<String>,
+    pub static_htaccess: bool,
+    pub php_htaccess: bool,
+    pub(super) witnesses: Vec<(String, usize, usize)>,
+    pub(super) metadata: Vec<(String, usize, bool)>,
+    pub(super) extra_evals: Vec<AccessEvaluation>,
 }
 pub(in super::super) struct Directory {
     pub path: String,
@@ -32,7 +45,7 @@ fn metadata_index(name: &str, approved: &BTreeSet<String>) -> bool {
 
 impl Plan {
     pub(in super::super) fn rule_count(&self) -> usize {
-        self.witnesses.len() + self.metadata.len()
+        self.witnesses.len() + self.metadata.len() + self.extra_evals.len()
     }
     pub(in super::super) fn evaluations(&self, scope: usize, site: usize) -> Vec<AccessEvaluation> {
         self.witnesses
@@ -59,6 +72,13 @@ impl Plan {
                         }],
                     }),
             )
+            .chain(self.extra_evals.iter().map(|ev| AccessEvaluation {
+                scope: ev.scope,
+                file: ev.file.clone(),
+                rule: ev.rule,
+                code: ev.code,
+                generated: ev.generated.clone(),
+            }))
             .collect()
     }
 }
@@ -229,8 +249,21 @@ pub(super) fn plan(
         root: Access::default(),
         directories: vec![],
         index: None,
+        redirects: vec![],
+        query_guards: vec![],
+        url_guards: vec![],
+        strip_trailing_slash: false,
+        front_controller: false,
+        fastcgi_rewrites: vec![],
+        extra_mime_types: std::collections::BTreeMap::new(),
+        extra_response_headers: vec![],
+        extra_env: std::collections::BTreeMap::new(),
+        well_known: vec![],
+        static_htaccess: false,
+        php_htaccess: false,
         witnesses: vec![],
         metadata: vec![],
+        extra_evals: vec![],
     };
     for asset in assets {
         // With both override knobs None the file is not consulted, even if malformed.

@@ -97,9 +97,10 @@ pub(in crate::migration) fn plan(
             "package retirement requires an explicit native static application root",
         ));
     };
+    let v2 = contract.policy == "zubio_retired_package_routes_v2";
     if source.source_kind != SourceKind::Apache
         || selection.mode != super::super::Mode::Native
-        || contract.policy != "zubio_retired_package_routes_v1"
+        || (!v2 && contract.policy != "zubio_retired_package_routes_v1")
         || contract.aliases.is_empty()
         || contract.aliases.len() > 32
     {
@@ -119,24 +120,62 @@ pub(in crate::migration) fn plan(
     )?;
     if selection.php.is_some() && application.is_none()
         || ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
-            !application
+            if application
                 .as_ref()
                 .is_some_and(|p| p.projected.contains(&r.id))
+            {
+                return false;
+            }
+            let n = name(source, r);
+            if v2
                 && matches!(
-                    name(source, r).as_str(),
+                    n.as_str(),
                     "proxypass"
-                        | "proxypassmatch"
                         | "aliasmatch"
-                        | "scriptaliasmatch"
-                        | "rewriteengine"
-                        | "rewritecond"
-                        | "rewriterule"
                         | "redirect"
                         | "redirectmatch"
                         | "redirectpermanent"
                         | "redirecttemp"
-                        | "fallbackresource"
                 )
+            {
+                // Under v2, allow application proxy/aliasmatch/redirect routes only when
+                // strictly URL-disjoint from every retired package prefix.
+                let a = args(source, r.id);
+                let url_path = match (n.as_str(), a) {
+                    ("proxypass", [p, ..]) => Some(p.as_str()),
+                    ("aliasmatch", [pat, _]) => pat.strip_prefix('^').and_then(|s| s.strip_suffix('$')),
+                    ("redirectmatch", [_, pat, _]) => {
+                        pat.strip_prefix('^').and_then(|s| s.strip_suffix('$'))
+                    }
+                    ("redirect", [_, p, _]) | ("redirectpermanent" | "redirecttemp", [p, _]) => {
+                        Some(p.as_str())
+                    }
+                    ("redirect", [p, _]) if p.starts_with('/') => Some(p.as_str()),
+                    _ => None,
+                };
+                if let Some(p) = url_path
+                    && p.starts_with('/')
+                    && p != "/"
+                    && !contract.aliases.iter().any(|e| urls_overlap(p, &e.path))
+                {
+                    return false;
+                }
+            }
+            matches!(
+                n.as_str(),
+                "proxypass"
+                    | "proxypassmatch"
+                    | "aliasmatch"
+                    | "scriptaliasmatch"
+                    | "rewriteengine"
+                    | "rewritecond"
+                    | "rewriterule"
+                    | "redirect"
+                    | "redirectmatch"
+                    | "redirectpermanent"
+                    | "redirecttemp"
+                    | "fallbackresource"
+            )
         })
     {
         return Err(fail(

@@ -8,6 +8,9 @@ pub(super) use client_ip_header::operand as client_ip_operand;
 
 pub(super) const FIXED_HOST_POLICY: &str = "zubio_proxy_fixed_host_v1";
 pub(super) const DERIVED_POLICY: &str = "zubio_proxy_derived_identity_v1";
+pub(super) const IDENTITY_V2_POLICY: &str = "zubio_proxy_identity_v2";
+pub(super) const XFF_POLICY: &str = "zubio_proxy_xff_v1";
+pub(super) const DOCS_IDENTITY_POLICY: &str = "zubio_proxy_docs_identity_v1";
 
 pub(super) struct Plan {
     pub proto_rules: BTreeSet<usize>,
@@ -17,6 +20,64 @@ pub(super) struct Plan {
     pub fixed_host: Option<String>,
     pub derived_rules: BTreeSet<usize>,
     pub client_ip_header: Option<String>,
+    pub strip_request_headers: Vec<String>,
+}
+
+pub(super) fn unset_header_name(source: &Report, r: &Rule) -> Option<String> {
+    if source.source_kind != SourceKind::Apache
+        || r.block
+        || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+        || name(source, r) != "requestheader"
+        || !(r.parent.is_none()
+            || matches!(parent_name(source, r).as_deref(), Some("virtualhost" | "location")))
+    {
+        return None;
+    }
+    let [action, header] = args(source, r.id) else {
+        return None;
+    };
+    if !action.eq_ignore_ascii_case("unset") {
+        return None;
+    }
+    let header = header
+        .strip_suffix(':')
+        .unwrap_or(header)
+        .to_ascii_lowercase();
+    if header.is_empty()
+        || header.len() > 64
+        || matches!(
+            header.as_str(),
+            "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade" | "te"
+        )
+        || header.parse::<http::header::HeaderName>().is_err()
+    {
+        return None;
+    }
+    Some(header)
+}
+
+pub(super) fn xff_or_docs_rule(source: &Report, r: &Rule) -> bool {
+    if unset_header_name(source, r).is_some()
+        || matches!(derived_field(source, r), Some(DerivedField::Client))
+    {
+        return true;
+    }
+    if source.source_kind != SourceKind::Apache
+        || r.block
+        || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED" | "E_VARIABLE")
+        || parent_name(source, r).as_deref() != Some("virtualhost")
+    {
+        return false;
+    }
+    match (name(source, r).as_str(), args(source, r.id)) {
+        ("requestheader", [action, header, val]) if action.eq_ignore_ascii_case("setifempty") => {
+            let header = header.strip_suffix(':').unwrap_or(header);
+            (header.eq_ignore_ascii_case("x-forwarded-proto") && val == "https")
+                || (header.eq_ignore_ascii_case("x-forwarded-host") && val == "%{THE_HOST}e")
+        }
+        ("setenvif", [attr, pat, val]) => attr == "Host" && pat == "^(.*)$" && val == "THE_HOST=$1",
+        _ => false,
+    }
 }
 
 pub(super) enum DerivedField {
@@ -117,9 +178,156 @@ pub(super) fn plan(
     if policy == CLIENT_IP_POLICY {
         return client_ip_header::plan(source, scope, &declarations, origin, root_proxy).map(Some);
     }
+    if policy == XFF_POLICY {
+        if source.source_kind != SourceKind::Apache || !root_proxy || declarations.is_empty() {
+            return Err(fail(
+                "E_REQUEST_HEADER_CONTRACT",
+                "zubio_proxy_xff_v1 requires an Apache proxy site with X-Forwarded-For REMOTE_ADDR and optional RequestHeader unset directives",
+            ));
+        }
+        let mut derived_rules = BTreeSet::new();
+        let mut strip_set = BTreeSet::new();
+        let mut xff_seen = false;
+        for r in &declarations {
+            if r.parent != Some(scope) {
+                return Err(fail(
+                    "E_REQUEST_HEADER_SCOPE",
+                    "zubio_proxy_xff_v1 requires vhost-local RequestHeader directives",
+                ));
+            }
+            if matches!(derived_field(source, r), Some(DerivedField::Client)) {
+                xff_seen = true;
+                derived_rules.insert(r.id);
+            } else if let Some(header) = unset_header_name(source, r) {
+                strip_set.insert(header);
+                derived_rules.insert(r.id);
+            } else {
+                return Err(fail(
+                    "E_REQUEST_HEADER_SCOPE",
+                    "zubio_proxy_xff_v1 permits only RequestHeader set X-Forwarded-For expr=%{REMOTE_ADDR} and literal RequestHeader unset <header>",
+                ));
+            }
+        }
+        if !xff_seen || strip_set.len() > 16 {
+            return Err(fail(
+                "E_REQUEST_HEADER_SCOPE",
+                "zubio_proxy_xff_v1 requires RequestHeader set X-Forwarded-For expr=%{REMOTE_ADDR} and at most 16 stripped headers",
+            ));
+        }
+        return Ok(Some(Plan {
+            proto_rules: BTreeSet::new(),
+            port_rules: BTreeSet::new(),
+            host_rules: BTreeSet::new(),
+            forwarded_host_rules: BTreeSet::new(),
+            fixed_host: None,
+            derived_rules,
+            client_ip_header: None,
+            strip_request_headers: strip_set.into_iter().collect(),
+        }));
+    }
+    if policy == DOCS_IDENTITY_POLICY {
+        let fail_docs = || {
+            fail(
+                "E_REQUEST_HEADER_IDENTITY",
+                "zubio_proxy_docs_identity_v1 requires SetEnvIf Host \"^(.*)$\" THE_HOST=$1, RequestHeader setifempty X-Forwarded-Proto https, RequestHeader setifempty X-Forwarded-Host %{THE_HOST}e, ProxyAddHeaders Off, ProxyPreserveHost On and SSLEngine On on an HTTPS proxy",
+            )
+        };
+        if source.source_kind != SourceKind::Apache
+            || !root_proxy
+            || origin.scheme_str() != Some("https")
+        {
+            return Err(fail_docs());
+        }
+        let mut derived_rules = BTreeSet::new();
+        let mut proto_seen = false;
+        let mut host_seen = false;
+        for r in &declarations {
+            if r.parent != Some(scope) || r.block {
+                return Err(fail_docs());
+            }
+            match args(source, r.id) {
+                [action, header, val] if action.eq_ignore_ascii_case("setifempty") => {
+                    let header = header.strip_suffix(':').unwrap_or(header);
+                    if header.eq_ignore_ascii_case("x-forwarded-proto") && val == "https" {
+                        proto_seen = true;
+                        derived_rules.insert(r.id);
+                    } else if header.eq_ignore_ascii_case("x-forwarded-host")
+                        && val == "%{THE_HOST}e"
+                    {
+                        host_seen = true;
+                        derived_rules.insert(r.id);
+                    } else {
+                        return Err(fail_docs());
+                    }
+                }
+                _ => return Err(fail_docs()),
+            }
+        }
+        let setenvifs: Vec<_> = ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .filter(|r| name(source, r) == "setenvif")
+            .collect();
+        let [host_env] = setenvifs.as_slice() else {
+            return Err(fail_docs());
+        };
+        if host_env.block
+            || host_env.parent != Some(scope)
+            || !matches!(host_env.code, "R_BEHAVIOR" | "E_UNSUPPORTED" | "E_VARIABLE")
+            || args(source, host_env.id) != ["Host", "^(.*)$", "THE_HOST=$1"]
+        {
+            return Err(fail_docs());
+        }
+        derived_rules.insert(host_env.id);
+        for (key, expected) in [
+            ("proxypreservehost", "on"),
+            ("sslengine", "on"),
+            ("proxyaddheaders", "off"),
+        ] {
+            if value(
+                source,
+                scalar(source, scope, ids, key, &[None, Some(scope)])?,
+            )
+            .is_none_or(|v| !v.eq_ignore_ascii_case(expected))
+            {
+                return Err(fail_docs());
+            }
+        }
+        for r in ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .filter(|r| name(source, r) == "proxyaddheaders")
+        {
+            if r.block
+                || !(r.parent.is_none() || r.parent == Some(scope))
+                || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+                || !matches!(args(source, r.id), [v] if v.eq_ignore_ascii_case("On") || v.eq_ignore_ascii_case("Off"))
+            {
+                return Err(fail_docs());
+            }
+            derived_rules.insert(r.id);
+        }
+        if !proto_seen || !host_seen {
+            return Err(fail_docs());
+        }
+        return Ok(Some(Plan {
+            proto_rules: BTreeSet::new(),
+            port_rules: BTreeSet::new(),
+            host_rules: BTreeSet::new(),
+            forwarded_host_rules: BTreeSet::new(),
+            fixed_host: None,
+            derived_rules,
+            client_ip_header: None,
+            strip_request_headers: Vec::new(),
+        }));
+    }
     let fixed_host_policy = policy == FIXED_HOST_POLICY;
     let derived_policy = policy == DERIVED_POLICY;
-    if !(policy == "zubio_proxy_identity_v1" || fixed_host_policy || derived_policy)
+    let identity_v2 = policy == IDENTITY_V2_POLICY;
+    if !(policy == "zubio_proxy_identity_v1"
+        || identity_v2
+        || fixed_host_policy
+        || derived_policy)
         || source.source_kind != SourceKind::Apache
         || !root_proxy
     {
@@ -154,6 +362,7 @@ pub(super) fn plan(
         fixed_host: None,
         derived_rules: BTreeSet::new(),
         client_ip_header: None,
+        strip_request_headers: Vec::new(),
     };
     let mut proto = None;
     let mut port = None;

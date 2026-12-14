@@ -435,6 +435,7 @@ impl ExactRouteMap {
 /// Pre-compiled per-site route dispatch index matching `select()` precedence
 /// identically while avoiding O(R * H) linear scans on every request.
 pub(crate) struct RouteIndex {
+    has_method_routes: bool,
     exact_hosted: HashMap<Box<str>, Vec<usize>>,
     exact_unrestricted: ExactRouteMap,
     prefix_hosted: Box<[usize]>,
@@ -509,7 +510,12 @@ impl RouteIndex {
             })
             .collect();
 
+        let has_method_routes = site
+            .routes
+            .iter()
+            .any(|entry| !entry.get_ref().methods.is_empty());
         Self {
+            has_method_routes,
             exact_hosted,
             exact_unrestricted: ExactRouteMap::from_map(exact_unrestricted),
             prefix_hosted: prefix_hosted.into_boxed_slice(),
@@ -524,7 +530,11 @@ impl RouteIndex {
         site: &'a Site,
         path: &str,
         host: &str,
+        method: &str,
     ) -> Option<(usize, &'a Route)> {
+        if self.has_method_routes {
+            return select_for_method(site, path, host, Some(method));
+        }
         // 1. Hosted exact routes (highest precedence).
         if !self.exact_hosted.is_empty()
             && let Some(indices) = self.exact_hosted.get(path)
@@ -587,15 +597,21 @@ impl RouteIndex {
         site: &'a Site,
         target: &Target,
         host: &str,
+        method: &str,
     ) -> Result<Option<(usize, &'a Route)>, StatusCode> {
-        let selected = self.select(site, &target.route_path, host);
+        let selected = self.select(site, &target.route_path, host, method);
         let file_path = target.file_path();
         if target.same_paths() && !file_path.contains("//") {
             return Ok(selected);
         }
         let resource_path = collapse_slashes(file_path);
-        let resource = self.select(site, &resource_path, host);
+        let resource = self.select(site, &resource_path, host, method);
         if selected.map(|(index, _)| index) != resource.map(|(index, _)| index) {
+            if let Some((_, route)) = resource
+                && non_ascii_exact_match(&target.route_path, &resource_path, route)
+            {
+                return Ok(resource);
+            }
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(selected)
@@ -617,6 +633,15 @@ fn prefix_matches(route: &Route, path: &str) -> bool {
 /// and longest-path selection retain their usual precedence. Callers pass only
 /// the normalized name whose listener/site ownership has already been checked.
 pub(crate) fn select<'a>(site: &'a Site, path: &str, host: &str) -> Option<(usize, &'a Route)> {
+    select_for_method(site, path, host, None)
+}
+
+pub(crate) fn select_for_method<'a>(
+    site: &'a Site,
+    path: &str,
+    host: &str,
+    method: Option<&str>,
+) -> Option<(usize, &'a Route)> {
     site.routes
         .iter()
         .enumerate()
@@ -626,8 +651,18 @@ pub(crate) fn select<'a>(site: &'a Site, path: &str, host: &str) -> Option<(usiz
             {
                 return None;
             }
+            if !route.methods.is_empty() {
+                let req_method = method?;
+                if !route
+                    .methods
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(req_method))
+                {
+                    return None;
+                }
+            }
             if route.exact.as_deref() == Some(path) {
-                Some((true, path.len(), index, route))
+                Some((true, path.len(), !route.methods.is_empty(), index, route))
             } else if route.prefix.as_deref().is_some_and(|prefix| {
                 if route.prefix_match == crate::config::PrefixMatch::Literal {
                     path.starts_with(prefix)
@@ -638,6 +673,7 @@ pub(crate) fn select<'a>(site: &'a Site, path: &str, host: &str) -> Option<(usiz
                 Some((
                     false,
                     route.prefix.as_ref().map_or(0, String::len),
+                    !route.methods.is_empty(),
                     index,
                     route,
                 ))
@@ -645,8 +681,10 @@ pub(crate) fn select<'a>(site: &'a Site, path: &str, host: &str) -> Option<(usiz
                 None
             }
         })
-        .max_by_key(|(exact, length, _, route)| (!route.hosts.is_empty(), *exact, *length))
-        .map(|(_, _, index, route)| (index, route))
+        .max_by_key(|(exact, length, method_specific, _, route)| {
+            (!route.hosts.is_empty(), *exact, *length, *method_specific)
+        })
+        .map(|(_, _, _, index, route)| (index, route))
 }
 
 /// Every accepted spelling must select the same policy as its once-decoded,
@@ -665,9 +703,46 @@ pub(crate) fn select_target<'a>(
     let resource_path = collapse_slashes(file_path);
     let resource = select(site, &resource_path, host);
     if selected.map(|(index, _)| index) != resource.map(|(index, _)| index) {
+        if let Some((_, route)) = resource
+            && non_ascii_exact_match(&target.route_path, &resource_path, route)
+        {
+            return Ok(resource);
+        }
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(selected)
+}
+
+fn non_ascii_exact_match(route_path: &str, resource_path: &str, route: &Route) -> bool {
+    let Some(exact) = route.exact.as_deref() else {
+        return false;
+    };
+    if exact.is_ascii() || route_path.contains("//") {
+        return false;
+    }
+    let bytes = route_path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(hi) = bytes.get(i + 1).copied().and_then(hex) else {
+                return false;
+            };
+            let Some(lo) = bytes.get(i + 2).copied().and_then(hex) else {
+                return false;
+            };
+            let value = hi * 16 + lo;
+            if value < 0x80 {
+                return false;
+            }
+            decoded.push(value);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::str::from_utf8(&decoded).ok() == Some(resource_path)
 }
 
 pub(crate) fn collapse_slashes(path: &str) -> std::borrow::Cow<'_, str> {

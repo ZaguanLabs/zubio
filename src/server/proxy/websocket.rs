@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use crate::{
-    server::{RequestContext, h1::FrontendIo, seconds},
+    server::{RequestContext, h1::FrontendIo},
     streaming::TunnelIo,
 };
 
@@ -247,7 +247,7 @@ pub(in crate::server) async fn tunnel(
 ) -> io::Result<()> {
     let activity = Arc::new(AtomicClock::new());
     let written = Arc::new(AtomicU64::new(0));
-    let progress = seconds(context.lease.state.limits.progress_timeout_seconds);
+    let progress = context.websocket_timeout();
     let mut frontend = Activity {
         inner: frontend,
         activity: activity.clone(),

@@ -126,6 +126,27 @@ async fn respond_on(
         .routes
         .get(context.route_key()?.1)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let forwards_raw_target = matches!(
+        &route.get_ref().handler,
+        crate::config::Handler::ApacheFallback { .. }
+            | crate::config::Handler::Proxy {
+                request_target: crate::config::ProxyTarget::Original,
+                ..
+            }
+    );
+    // Reject raw dot segments when forwarding verbatim URIs on sites with
+    // multiple routes or URL-level access guards, so an upstream parser cannot
+    // disagree with Zubio's normalized route/ACL decision.
+    if forwards_raw_target
+        && (site.routes.len() > 1 || !site.url_access.is_empty())
+        && context
+            .uri
+            .path()
+            .split('/')
+            .any(|segment| matches!(segment, "." | ".."))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let path_policy = context.generation.proxy_paths.get(&context.route_key()?);
     let can_reuse_uri = path_policy.is_none()
         && context.uri.scheme().is_none()
@@ -134,20 +155,14 @@ async fn respond_on(
             .uri
             .path_and_query()
             .is_some_and(|pq| pq.as_str().len() <= state.limits.request_target_bytes as usize)
-        && (matches!(
-            &route.get_ref().handler,
-            crate::config::Handler::ApacheFallback { .. }
-                | crate::config::Handler::Proxy {
-                    request_target: crate::config::ProxyTarget::Original,
+        && (forwards_raw_target
+            || (!matches!(
+                &route.get_ref().handler,
+                crate::config::Handler::Proxy {
+                    request_target: crate::config::ProxyTarget::Canonical,
                     ..
                 }
-        ) || (!matches!(
-            &route.get_ref().handler,
-            crate::config::Handler::Proxy {
-                request_target: crate::config::ProxyTarget::Canonical,
-                ..
-            }
-        ) && context.target.route_path == context.uri.path()));
+            ) && context.target.route_path == context.uri.path()));
     let target: Uri = if can_reuse_uri {
         context.uri.clone()
     } else {
@@ -205,6 +220,28 @@ async fn respond_on(
         context.secure,
         pool.options.reuse,
     )?;
+    let strip_authorization = match &route.get_ref().handler {
+        crate::config::Handler::Proxy { authorization, .. } => match authorization {
+            Some(forward) => !*forward,
+            None => site.basic_auth.is_some(),
+        },
+        crate::config::Handler::ApacheFallback { .. } => site.basic_auth.is_some(),
+        _ => false,
+    };
+    if strip_authorization {
+        request.headers_mut().remove(header::AUTHORIZATION);
+    }
+    if let crate::config::Handler::Proxy {
+        strip_request_headers,
+        ..
+    } = &route.get_ref().handler
+    {
+        for name in strip_request_headers {
+            if let Ok(header_name) = http::HeaderName::from_bytes(name.as_bytes()) {
+                request.headers_mut().remove(header_name);
+            }
+        }
+    }
     if let crate::config::Handler::Proxy {
         client_ip_header: Some(name),
         ..

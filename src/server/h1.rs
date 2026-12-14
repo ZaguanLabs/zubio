@@ -487,7 +487,20 @@ pub(super) async fn serve(
             Ok(context) => context,
             Err(status) => {
                 state.reject_request(status, "http1");
-                let mut response = empty(status);
+                let mut response = if let Some(policy) = &response_policy {
+                    let method = if policy.head { Method::HEAD } else { Method::GET };
+                    super::render_static_error_document(
+                        &policy.generation,
+                        policy.site,
+                        status,
+                        &method,
+                        &state,
+                    )
+                    .await
+                    .unwrap_or_else(|| empty(status))
+                } else {
+                    empty(status)
+                };
                 if let Some(policy) = &response_policy {
                     let _ = policy.apply(&mut response);
                 }
@@ -499,6 +512,18 @@ pub(super) async fn serve(
         let retire_connection = context
             .http1_keepalive_requests
             .is_some_and(|n| served_requests >= u64::from(n));
+        if let Some(deadline) = context.tarpit_deadline() {
+            return Box::pin(serve_tarpit(
+                &mut io,
+                &codec,
+                &mut output,
+                &state,
+                &generation,
+                &mut context,
+                deadline,
+            ))
+            .await;
+        }
         if context.needs_prepare_handler()
             && let Some(mut denial) = Box::pin(context.prepare_handler()).await
         {
@@ -515,18 +540,6 @@ pub(super) async fn serve(
             .await?;
             context.lease.complete = true;
             break;
-        }
-        if let Some(deadline) = context.tarpit_deadline() {
-            return Box::pin(serve_tarpit(
-                &mut io,
-                &codec,
-                &mut output,
-                &state,
-                &generation,
-                &mut context,
-                deadline,
-            ))
-            .await;
         }
         let message_type = codec.borrow().message_type();
         if context.is_proxy() && super::proxy::websocket::requested(&context.headers) {
@@ -1054,6 +1067,9 @@ async fn read_payload(
     sender: Option<super::proxy::UploadSender>,
 ) -> Result<bool, StatusCode> {
     let mut total = 0u64;
+    let mut wire_consumed = 0u64;
+    let mut chunk_count = 0u64;
+    let framing_budget = u64::from(state.limits.header_bytes);
     let mut guard = super::upload::BodyAdmissionGuard::new(
         policy,
         seconds(state.limits.progress_timeout_seconds),
@@ -1061,10 +1077,13 @@ async fn read_payload(
     let stream_limit = state.limits.stream_buffer_bytes as usize;
     loop {
         let deadline = guard.deadline()?;
+        let before = input.len();
         let decoded = codec
             .borrow_mut()
             .decode(input)
             .map_err(|_| StatusCode::BAD_REQUEST)?;
+        let consumed = before.saturating_sub(input.len()) as u64;
+        wire_consumed = wire_consumed.saturating_add(consumed);
         match decoded {
             Some(Message::Chunk(Some(chunk))) => {
                 total = total
@@ -1072,6 +1091,15 @@ async fn read_payload(
                     .ok_or(StatusCode::PAYLOAD_TOO_LARGE)?;
                 if total > body_limit {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                if !chunk.is_empty() {
+                    chunk_count = chunk_count.saturating_add(1);
+                }
+                let allowed_wire = total
+                    .saturating_add(chunk_count.saturating_mul(16))
+                    .saturating_add(framing_budget);
+                if wire_consumed > allowed_wire {
+                    return Err(StatusCode::BAD_REQUEST);
                 }
                 if !chunk.is_empty() {
                     guard.record(chunk.len())?;
@@ -1090,6 +1118,12 @@ async fn read_payload(
                 }
             }
             Some(Message::Chunk(None)) => {
+                let allowed_wire = total
+                    .saturating_add(chunk_count.saturating_mul(16))
+                    .saturating_add(framing_budget);
+                if wire_consumed > allowed_wire {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
                 if let Some(sender) = &sender {
                     sender.finish();
                 }
@@ -1097,6 +1131,12 @@ async fn read_payload(
             }
             Some(Message::Item(_)) => return Err(StatusCode::BAD_REQUEST),
             None => {
+                let allowed_wire = total
+                    .saturating_add(chunk_count.saturating_mul(16))
+                    .saturating_add(framing_budget);
+                if wire_consumed > allowed_wire {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
                 if input.len() >= stream_limit {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
@@ -1374,6 +1414,7 @@ async fn send_streaming(
         Ok(body) => body,
         Err(_) => {
             representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
+            representation.local_error = false;
             if let Some(context) = context.as_deref_mut() {
                 context.response_headers_applied = false;
                 context.lease.status = 500;

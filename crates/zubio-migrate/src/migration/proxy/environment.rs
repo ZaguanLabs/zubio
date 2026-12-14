@@ -38,6 +38,8 @@ pub(super) fn supports(source: &Report, r: &Rule) -> bool {
         && flag(source, r).is_some()
 }
 
+pub(super) const MODERN_HTTP11_POLICY: &str = "zubio_proxy_environment_modern_http11_v1";
+
 pub(super) fn plan(
     source: &Report,
     scope: usize,
@@ -63,9 +65,10 @@ pub(super) fn plan(
             Ok(None)
         };
     };
+    let modern_http11 = policy == MODERN_HTTP11_POLICY;
     if !matches!(
         policy,
-        "zubio_proxy_environment_v1" | "zubio_web_admin_environment_v1"
+        "zubio_proxy_environment_v1" | "zubio_web_admin_environment_v1" | MODERN_HTTP11_POLICY
     ) || source.source_kind != SourceKind::Apache
         || !root_http
     {
@@ -89,10 +92,17 @@ pub(super) fn plan(
         .filter_map(|r| flag(source, r))
         .collect::<BTreeSet<_>>();
     if flags.contains("force-proxy-request-1.0") {
-        return Err(fail(
-            "E_PROXY_ENV_HTTP10",
-            "force-proxy-request-1.0 is enabled even with value 0; native upstream HTTP/1.1 cannot reproduce it",
-        ));
+        let all_zero = modern_http11
+            && declarations
+                .iter()
+                .filter(|r| flag(source, r).as_deref() == Some("force-proxy-request-1.0"))
+                .all(|r| args(source, r.id).get(1).map(String::as_str) == Some("0"));
+        if !all_zero {
+            return Err(fail(
+                "E_PROXY_ENV_HTTP10",
+                "force-proxy-request-1.0 is enabled even with value 0; native upstream HTTP/1.1 cannot reproduce it",
+            ));
+        }
     }
     if flags.contains("proxy-sendcl")
         && !flags.contains("proxy-sendchunked")

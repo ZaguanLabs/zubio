@@ -64,12 +64,14 @@ impl Guard {
         })
     }
 
+    pub(crate) fn path_exempt(&self, path: &str) -> bool {
+        self.exempt_paths
+            .iter()
+            .any(|template| matches_path(template, path))
+    }
+
     pub(crate) fn exempt(&self, method: &Method, path: &str) -> bool {
-        matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-            || self
-                .exempt_paths
-                .iter()
-                .any(|template| matches_path(template, path))
+        matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) || self.path_exempt(path)
     }
 
     pub(crate) async fn check(self: Arc<Self>, blocking: Arc<Semaphore>) -> Result<(), StatusCode> {

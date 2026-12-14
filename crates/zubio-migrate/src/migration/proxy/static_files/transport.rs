@@ -75,7 +75,12 @@ pub(in crate::migration::proxy) fn inactive_tls(
     }
     let (plan, mut converted) =
         super::plan(source, scope, ids, &[None, Some(scope)], deployment.clone())?;
-    if plan.root != plan.source_root {
+    if !super::root_matches(
+        source,
+        &plan.source_root.to_string_lossy(),
+        &plan.root,
+        super::retires_indexes_multiviews(deployment.directory_policy.as_deref()),
+    ) {
         return Err(fail());
     }
     converted.extend(additional);

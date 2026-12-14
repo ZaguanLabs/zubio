@@ -46,6 +46,8 @@ pub(super) struct Mapping {
     filename: PathBuf,
     pub approved_scripts: Arc<std::collections::BTreeSet<String>>,
     script_root: Option<Arc<ReadRoot>>,
+    pub strip_trailing_slash: bool,
+    pub rewrites: Vec<crate::config::CompiledRewrite>,
 }
 impl Mapping {
     pub fn prepare(
@@ -84,7 +86,24 @@ impl Mapping {
             filename,
             approved_scripts: Arc::default(),
             script_root: None,
+            strip_trailing_slash: false,
+            rewrites: Vec::new(),
         })
+    }
+    pub fn set_rewrites(
+        &mut self,
+        rewrites: &[crate::config::FastcgiRewrite],
+        strip_trailing_slash: bool,
+    ) -> io::Result<()> {
+        self.strip_trailing_slash = strip_trailing_slash;
+        self.rewrites = rewrites
+            .iter()
+            .map(|rw| {
+                rw.compile()
+                    .ok_or_else(|| super::failure("invalid FastCGI rewrite template"))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(())
     }
     pub fn approve_scripts(&mut self, names: &[String], root: Arc<ReadRoot>) {
         self.script_root = Some(root);

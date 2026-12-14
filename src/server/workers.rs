@@ -340,6 +340,11 @@ async fn serve_tls(
     if tokio::time::Instant::now() >= deadline {
         return;
     }
+    let Some(peer_handshake) =
+        peer_slot.try_acquire_handshake(state.limits.per_peer_handshakes)
+    else {
+        return;
+    };
     let Ok(handshake) = state.handshakes.clone().try_acquire_owned() else {
         return;
     };
@@ -355,6 +360,7 @@ async fn serve_tls(
         return;
     };
     drop(handshake);
+    drop(peer_handshake);
     tls.get_mut()
         .1
         .set_buffer_limit(Some(state.limits.stream_buffer_bytes as usize));

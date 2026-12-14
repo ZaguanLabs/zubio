@@ -45,6 +45,7 @@ fn format(mut value: &str) -> bool {
                 ">s",
                 "{Referer}i",
                 "{User-Agent}i",
+                "{User-agent}i",
                 "{BALANCER_WORKER_NAME}e",
                 "%",
                 "a",

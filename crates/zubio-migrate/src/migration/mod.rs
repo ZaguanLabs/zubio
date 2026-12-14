@@ -2,6 +2,7 @@
 
 mod acme_http01;
 mod proxy;
+mod standalone_relay;
 
 use crate::{
     config,
@@ -30,6 +31,8 @@ struct Deployment {
     sni_policy: Option<String>,
     tls_lifecycle_policy: Option<String>,
     http_protocol_policy: Option<String>,
+    mime_table_policy: Option<String>,
+    standalone_relay_policy: Option<String>,
     runtime_directory: PathBuf,
     spool_directory: Option<PathBuf>,
     frontend_workers: Option<u32>,
@@ -79,7 +82,10 @@ struct Selection {
     site_charset_policy: Option<String>,
     proxy_mime_policy: Option<String>,
     body_policy: Option<String>,
+    site_body_bytes: Option<u64>,
+    header_limit_policy: Option<String>,
     request_header_policy: Option<String>,
+    response_header_policy: Option<String>,
     proxy_environment_policy: Option<String>,
     proxy_authorization_policy: Option<String>,
     ssi_metadata_policy: Option<String>,
@@ -88,7 +94,17 @@ struct Selection {
     denial_policy: Option<String>,
     balancer_metadata_policy: Option<String>,
     proxy_transport_policy: Option<String>,
+    options_preflight_policy: Option<String>,
+    proxy_allowlist_policy: Option<String>,
+    log_flag_policy: Option<String>,
+    compression_policy: Option<String>,
+    internal_recursion_policy: Option<String>,
+    location_header_policy: Option<String>,
+    inactive_upstream_tls_policy: Option<String>,
     websocket_policy: Option<String>,
+    proxy_alias_policy: Option<String>,
+    #[serde(default)]
+    proxy_aliases: Vec<StaticAliasDeployment>,
     #[serde(default)]
     proxy_tunnels: Vec<ProxyTunnel>,
     php: Option<PhpDeployment>,
@@ -183,6 +199,8 @@ pub(super) struct StaticDeployment {
 pub(super) struct StaticAliasDeployment {
     path: String,
     root: PathBuf,
+    #[serde(default)]
+    file: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -363,6 +381,14 @@ impl Compilation {
 }
 
 pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
+    compile_inner(source, deployment, false)
+}
+
+pub fn compile_schema_only(source: Source, deployment: &[u8]) -> Compilation {
+    compile_inner(source, deployment, true)
+}
+
+fn compile_inner(source: Source, deployment: &[u8], schema_only: bool) -> Compilation {
     let mut result = Compilation {
         candidate: None,
         report: Report {
@@ -519,6 +545,18 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             scopes.insert(rule.id);
         }
     }
+    if let Some(policy) = deployment.standalone_relay_policy.as_deref() {
+        if policy != standalone_relay::POLICY || !scopes.is_empty() {
+            result.problem(
+                "E_RELAY_CONTRACT",
+                None,
+                None,
+                "standalone_relay_policy requires zubio_standalone_tls_relay_v1 on a zero-VirtualHost Apache source",
+            );
+            return result;
+        }
+        return standalone_relay::compile(result, source, &deployment, schema_only);
+    }
     if scopes.is_empty() || scopes.len() > 1024 {
         result.problem("E_SITE_SCOPES", None, None, "require 1..1024 explicit VirtualHost/server occurrences; main-server-only and non-HTTP sources remain blocked");
         return result;
@@ -604,6 +642,20 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     if http_protocols == Some(proxy::HttpProtocolContract::TlsProjection) {
         result.report.policy_differences.push("explicit Apache-only zubio_tls_http_protocols_v1 projects finite h2/h2c/http/1.1 declarations onto enabled TLS, accepts repeated lists only when their TLS projections agree, and proves direct mode disabled on the complete first-vhost listener cohort including unselected sites; ineffective later H2Direct declarations are recorded without adding prior-knowledge dispatch, while plaintext h2c, effective direct mode, uncertain cohorts, client ordering and all independent TLS/application gates remain blocking");
     }
+    let shared_static_mime =
+        deployment.mime_table_policy.as_deref() == Some("zubio_shared_mime_tables_v1");
+    if deployment.mime_table_policy.is_some() && !shared_static_mime {
+        result.problem(
+            "E_MIME_TABLE_CONTRACT",
+            None,
+            None,
+            "unknown mime_table_policy; require zubio_shared_mime_tables_v1",
+        );
+        return result;
+    }
+    if shared_static_mime {
+        result.report.policy_differences.push("explicit zubio_shared_mime_tables_v1 deduplicates large (>64 entry) plain-media-type static/FastCGI MIME maps into shared top-level mime_table blocks referenced by hash");
+    }
     let mut emission_limits = deployment.limits.clone();
     let default_site_body_bytes = deployment.default_site_body_bytes;
     if default_site_body_bytes.is_some_and(|bytes| {
@@ -683,7 +735,10 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                     || selection.site_charset_policy.is_some()
                     || selection.proxy_mime_policy.is_some()
                     || selection.body_policy.is_some()
+                    || selection.site_body_bytes.is_some()
+                    || selection.header_limit_policy.is_some()
                     || selection.request_header_policy.is_some()
+                    || selection.response_header_policy.is_some()
                     || selection.proxy_environment_policy.is_some()
                     || selection.proxy_authorization_policy.is_some()
                     || selection.ssi_metadata_policy.is_some()
@@ -694,7 +749,16 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                     || selection.web_admin_policy.is_some()
                     || selection.balancer_metadata_policy.is_some()
                     || selection.proxy_transport_policy.is_some()
+                    || selection.options_preflight_policy.is_some()
+                    || selection.proxy_allowlist_policy.is_some()
+                    || selection.log_flag_policy.is_some()
+                    || selection.compression_policy.is_some()
+                    || selection.internal_recursion_policy.is_some()
+                    || selection.location_header_policy.is_some()
+                    || selection.inactive_upstream_tls_policy.is_some()
                     || selection.websocket_policy.is_some()
+                    || selection.proxy_alias_policy.is_some()
+                    || !selection.proxy_aliases.is_empty()
                     || !selection.proxy_tunnels.is_empty()
                     || selection.name_policy.is_some()
                     || selection.php.is_some()))
@@ -952,9 +1016,51 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     {
         result.report.policy_differences.push("explicit zubio_tls13_defaults_v1 retains an explicit effective TLS1.3-only source protocol set while replacing unspecified source cipher/order defaults with the native provider's three fixed TLS1.3 AEAD suites and server preference; explicit cipher/order, system crypto, client authentication and other transport declarations remain independently gated; unsigned Apache protocol operands replace the preceding protocol set rather than accumulating");
     }
+    if selected.values().any(|s| s.header_limit_policy.is_some()) {
+        result.report.policy_differences.push("explicit Apache-only zubio_header_limit_v1 verifies global limits.header_bytes accommodates source LimitRequestFieldSize without silently widening native admission ceilings");
+    }
     if selected
         .values()
-        .any(|s| s.proxy_transport_policy.is_some())
+        .any(|s| s.proxy_transport_policy.as_deref() == Some("zubio_proxy_tuning_v1"))
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_proxy_tuning_v1 maps vhost-local ProxyTimeout into upstream response/WebSocket idle timers and MaxKeepAliveRequests into site http1_keepalive_requests, while replacing Apache buffer and H2 window tuning with bounded native frontend limits");
+    }
+    if selected
+        .values()
+        .any(|s| s.options_preflight_policy.is_some())
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_options_preflight_v1 replaces literal OPTIONS 200 preflight rewrites with a method-scoped native status 200 route preserving vhost response headers");
+    }
+    if selected
+        .values()
+        .any(|s| s.proxy_allowlist_policy.is_some())
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_proxy_allowlist_v1 converts closed URI-allowlist and KeptBodySize/LimitRequestBody vhosts into site body_bytes admission plus only the allowlisted exact/prefix proxy routes, returning native 404 for every other path");
+    }
+    if selected.values().any(|s| s.compression_policy.is_some()) {
+        result.report.policy_differences.push("explicit Apache-only zubio_omit_origin_brotli_v1 omits origin Brotli compression filters; upstream/edge compression handles transfer encoding");
+    }
+    if selected.values().any(|s| s.log_flag_policy.is_some()) {
+        result.report.policy_differences.push("explicit Apache-only zubio_log_uri_flags_v1 marks proven logging-only SetEnvIf Request_URI flags inactive when zubio_journal_v1 replaces file access logs");
+    }
+    if selected
+        .values()
+        .any(|s| s.response_header_policy.is_some())
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_response_headers_v2 adds bounded onsuccess Header set and Header always append rules while preserving mandatory header safety checks");
+    }
+    if selected
+        .values()
+        .any(|s| s.proxy_environment_policy.as_deref() == Some("zubio_proxy_environment_modern_http11_v1"))
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_proxy_environment_modern_http11_v1 interprets SetEnv force-proxy-request-1.0 0 as native HTTP/1.1 rather than Apache's presence-truthy HTTP/1.0 downgrade");
+    }
+    if selected.values().any(|s| s.body_policy.as_deref() == Some("zubio_body_limit_cap_v1")) {
+        result.report.policy_differences.push("explicit Apache-only zubio_body_limit_cap_v1 replaces Apache LimitRequestBody 0 (unlimited) with an operator-declared finite site_body_bytes cap");
+    }
+    if selected
+        .values()
+        .any(|s| s.proxy_transport_policy.as_deref() == Some("zubio_web_admin_transport_v1"))
     {
         result.report.policy_differences.push("explicit zubio_web_admin_transport_v1 retains a finite HTTP/1 connection request cap and inherits the source ProxyTimeout into balanced worker response-progress timers only where workers have no explicit timeout; source long frontend idle/general timers are replaced by configured native header, progress, upload and idle bounds, with header/progress/idle at most 60 seconds and no longer than source; HTTP/2 stream admission remains governed by native limits rather than an HTTP/1 connection request count");
     }
@@ -1045,10 +1151,85 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
     }
     if selected.values().any(|s| {
         s.files.as_ref().is_some_and(|f| {
+            f.protected_directory_policy.as_deref() == Some("zubio_static_protected_directories_v2")
+        })
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_static_protected_directories_v2 extends zubio_static_protected_directories_v1 by compiling bounded root-anchored DirectoryMatch alternation Require-all-denied sections into pre-body native url_access path-prefix guards");
+    }
+    if selected
+        .values()
+        .any(|s| s.location_header_policy.is_some())
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_location_headers_v1 propagates vhost-local <Location> literal response headers and native HTTPS X-Forwarded-Proto onto matching alias and proxy routes");
+    }
+    if selected
+        .values()
+        .any(|s| s.error_response_policy.as_deref() == Some("zubio_static_error_documents_v1"))
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_static_error_documents_v1 compiles ErrorDocument 4xx/5xx local URI mappings into native site error_document static/Markdown pages");
+    }
+    if selected
+        .values()
+        .any(|s| s.redirect_policy.as_deref() == Some("zubio_redirect_v2"))
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_redirect_v2 extends zubio_redirect_v1 with exact literal anchored RedirectMatch rules and site-relative targets alongside disjoint proxy routes");
+    }
+    if selected
+        .values()
+        .any(|s| s.internal_recursion_policy.is_some())
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_omit_internal_recursion_v1 retires LimitInternalRecursion declarations because Zubio routes requests without recursive internal redirects");
+    }
+    if selected.values().any(|s| {
+        s.files
+            .as_ref()
+            .is_some_and(|f| f.access_policy.as_deref() == Some("zubio_static_htaccess_v1"))
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_static_htaccess_v1 compiles bounded static .htaccess exact/prefix redirects, query-parameter deny guards, dead subdirectory leading-slash rules and Matomo deny-only blocks into native Zubio rules; operators must re-verify .htaccess snapshots and completeness on the target host before cutover");
+    }
+    if selected.values().any(|s| {
+        s.files
+            .as_ref()
+            .is_some_and(|f| f.access_policy.as_deref() == Some("zubio_php_laravel_htaccess_v1"))
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_php_laravel_htaccess_v1 compiles standard Laravel public/.htaccess (Authorization pass-through, trailing-slash canonical redirect, front controller to /index.php, and Options -MultiViews -Indexes) into native FastCGI strip_trailing_slash + front_controller");
+    }
+    if selected.values().any(|s| {
+        s.files
+            .as_ref()
+            .is_some_and(|f| f.access_policy.as_deref() == Some("zubio_php_nextcloud_htaccess_v1"))
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_php_nextcloud_htaccess_v1 compiles Nextcloud root, config/, and data/ .htaccess rules into native FastCGI segment rewrites, /.well-known/ pass-through, response headers, modHeadersAvailable=true environment, MIME extensions and url_access denies; operators must re-verify .htaccess completeness and PHP script allowlists on the target host");
+    }
+    if selected.values().any(|s| {
+        s.files
+            .as_ref()
+            .is_some_and(|f| f.access_policy.as_deref() == Some("zubio_php_zrep_htaccess_v1"))
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_php_zrep_htaccess_v1 compiles zrep multi-directory .htaccess rewrite rules into ordered linear-time native FastCGI segment rewrites while superseding the .git/config honeypot redirect with Zubio's mandatory 403 hidden-segment protection");
+    }
+    if selected
+        .values()
+        .any(|s| s.url_local_policy.as_deref() == Some("zubio_php_url_deny_v1"))
+    {
+        result.report.policy_differences.push("explicit Apache-only zubio_php_url_deny_v1 compiles bounded vhost-local LocationMatch Require-all-denied guards alongside global Require-local Location sections into pre-body native url_access rules");
+    }
+    if selected.values().any(|s| s.proxy_alias_policy.is_some()) {
+        result.report.policy_differences.push("explicit Apache-only zubio_proxy_static_aliases_v1 maps ProxyPass <path> ! exclusions paired with trailing-slash Alias and Options-None/AllowOverride-None Directory blocks into static routes alongside a root reverse proxy");
+    }
+    if selected.values().any(|s| {
+        s.files.as_ref().is_some_and(|f| {
             f.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2")
         })
     }) {
         result.report.policy_differences.push("explicit Apache-only zubio_directory_tree_nofollow_v2 evaluates finite literal-directory Options inheritance with FollowSymLinks and disabled override-list defaults, requires Indexes/Includes/ExecCGI/MultiViews disabled at the document root, and adopts mandatory native no-follow resolution even when source links were allowed; complete known disjoint literal/single-component-star method directories may be excluded only in the proven static namespace, while aliases, matching/descendant globs, unknown children, multiple Options per section, access-file coverage/widening and other authorization/handler policy stay gated");
+    }
+    if selected.values().any(|s| {
+        s.files.as_ref().is_some_and(|f| {
+            f.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v3")
+        })
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_directory_tree_nofollow_v3 extends zubio_directory_tree_nofollow_v2 by explicitly retiring Apache Indexes and MultiViews options since Zubio never generates directory listings or negotiates variants, while keeping Includes and ExecCGI strictly gated and retaining mandatory no-follow confinement");
     }
     if selected.values().any(|s| {
         s.files
@@ -1104,6 +1285,13 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         .any(|s| s.retired_package_routes.is_some())
     {
         result.report.policy_differences.push("explicit Apache-only zubio_retired_package_routes_v1 retires exact approved global Alias/ScriptAlias occurrences and their complete finite disjoint physical Directory policy; their URL prefixes return bounded native 403 responses without package assets, CGI execution or filesystem contact; site application roots, remaining aliases, global handlers, unknown children and other policy retain independent gates");
+    }
+    if selected.values().any(|s| {
+        s.retired_package_routes
+            .as_ref()
+            .is_some_and(|r| r.policy == "zubio_retired_package_routes_v2")
+    }) {
+        result.report.policy_differences.push("explicit Apache-only zubio_retired_package_routes_v2 extends zubio_retired_package_routes_v1 to sites that combine a static or PHP document root with URL-disjoint proxy, aliasmatch or redirect routes");
     }
     let mut package_issues = Vec::new();
     for site in &mut result.report.sites {
@@ -1168,6 +1356,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                     selected
                         .get(&site.scope)
                         .and_then(|s| s.redirect_rewrite_policy.as_deref()),
+                    selected
+                        .get(&site.scope)
+                        .is_some_and(|s| s.response_header_policy.as_deref() == Some("zubio_response_headers_v2")),
                 )
             } else {
                 BTreeSet::new()
@@ -1271,6 +1462,13 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 .unwrap_or_default();
             inactive.extend(&proxy_method_directories);
             inactive.extend(&proxy_tls);
+            let log_flags = selected
+                .get(&site.scope)
+                .map(|selection| {
+                    proxy::inactive_log_flag_rules(source, &site.rule_ids, selection, journal_logging)
+                })
+                .unwrap_or_default();
+            inactive.extend(&log_flags);
             let proxy_authorization = selected
                 .get(&site.scope)
                 .map(|selection| {
@@ -1357,6 +1555,8 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                             "qualified_apache_root_proxy_shadows_later_capture_proxy"
                         } else if shadowed_redirects.contains(&evaluation.rule) {
                             "qualified_apache_root_redirect_shadows_later_capture_redirect"
+                        } else if log_flags.contains(&evaluation.rule) {
+                            "qualified_apache_log_only_uri_flag_replaced_by_journal"
                         } else if early_environment.contains(&evaluation.rule) {
                             "qualified_apache_translate_redirect_has_no_environment_flag_consumer"
                         } else if early_captures.contains(&evaluation.rule) {
@@ -1433,13 +1633,19 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             .map(|r| r.rule)
             .collect();
         qualified.extend(&inactive);
-        let upstream_tls = proxy::inactive_static_upstream_tls_rules(
+        let mut upstream_tls = proxy::inactive_static_upstream_tls_rules(
             &effective,
             site.scope,
             &content_view,
             selection,
             &qualified,
         );
+        upstream_tls.extend(proxy::inactive_unused_static_proxy_tls_rules(
+            &effective,
+            site.scope,
+            &content_view,
+            selection,
+        ));
         inactive.extend(&upstream_tls);
         qualified.extend(&upstream_tls);
         let authorization = proxy::inactive_static_authorization_rules(
@@ -1498,13 +1704,32 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
             && selection.read_only_policy.is_none()
             && selection.url_local_policy.is_none()
             && selection.web_admin_policy.is_none()
+            && selection.balancer_metadata_policy.is_none()
+            && selection.header_limit_policy.is_none()
+            && selection.proxy_transport_policy.is_none()
+            && selection.options_preflight_policy.is_none()
+            && selection.proxy_allowlist_policy.is_none()
+            && selection.compression_policy.is_none()
+            && selection.internal_recursion_policy.is_none()
+            && selection.location_header_policy.is_none()
+            && selection.error_response_policy.is_none()
+            && selection.redirect_policy.as_deref() != Some("zubio_redirect_v2")
+            && selection.response_header_policy.is_none()
+            && selection.websocket_policy.is_none()
+            && selection.proxy_alias_policy.is_none()
+            && selection.proxy_aliases.is_empty()
             && selection.ssi_metadata_policy.is_none()
             && selection.tls_security_policy.is_none()
             && selection.encoded_slash_policy.is_none()
             && selection.site_charset_policy.is_none()
             && !matches!(
                 selection.request_header_policy.as_deref(),
-                Some("zubio_proxy_derived_identity_v1" | "zubio_proxy_client_ip_header_v1")
+                Some(
+                    "zubio_proxy_derived_identity_v1"
+                        | "zubio_proxy_client_ip_header_v1"
+                        | "zubio_proxy_xff_v1"
+                        | "zubio_proxy_docs_identity_v1"
+                )
             )
             && selection.files.as_ref().is_none_or(|f| {
                 f.cgi_policy.is_none()
@@ -1513,7 +1738,10 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                     && f.mime_fallback_policy.is_none()
                     && f.ssi_policy.is_none()
                     && f.encoded_slash_policy.is_none()
-                    && f.directory_policy.as_deref() != Some("zubio_directory_tree_nofollow_v2")
+                    && !matches!(
+                        f.directory_policy.as_deref(),
+                        Some("zubio_directory_tree_nofollow_v2" | "zubio_directory_tree_nofollow_v3")
+                    )
             })
         {
             continue;
@@ -1545,6 +1773,45 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 .unwrap_or_default(),
         );
         mapped.extend(proxy::mapped_admin_transport_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_header_limit_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_proxy_tuning_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_options_preflight_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_proxy_allowlist_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_compression_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_internal_recursion_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_error_document_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_location_header_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_v2_redirect_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_standalone_balancer_metadata_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_websocket_location_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_v2_response_header_rules(
+            source, site.scope, &ids, selection,
+        ));
+        mapped.extend(proxy::mapped_proxy_alias_rules(
             source, site.scope, &ids, selection,
         ));
         mapped.extend(proxy::mapped_web_admin_rules(
@@ -1594,13 +1861,14 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
         }
     }
     for (scope, proof) in &http_pool_proofs {
-        if let Some(evaluation) = proof
-            .rule
-            .checked_sub(1)
-            .and_then(|i| result.report.rules.get_mut(i))
-            && !evaluation.mapped_scopes.contains(scope)
-        {
-            evaluation.mapped_scopes.push(*scope);
+        for &rule_id in proof.rules.keys() {
+            if let Some(evaluation) = rule_id
+                .checked_sub(1)
+                .and_then(|i| result.report.rules.get_mut(i))
+                && !evaluation.mapped_scopes.contains(scope)
+            {
+                evaluation.mapped_scopes.push(*scope);
+            }
         }
     }
     let evaluations: Vec<_> = result
@@ -1762,9 +2030,9 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                     );
                     return result;
                 }
-                mime_entries = mime_entries.saturating_add(plan.mime_entries());
-                if let Some((name, types)) = plan.proxy_mime() {
-                    if let Some(previous) = proxy_mime.get(name) {
+                mime_entries = mime_entries.saturating_add(plan.mime_entries(shared_static_mime));
+                for (name, types) in plan.shared_mime_tables(shared_static_mime) {
+                    if let Some(previous) = proxy_mime.get(&name) {
                         if previous != &types {
                             result.problem(
                                 "E_PROXY_MIME_DATA",
@@ -1776,7 +2044,7 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                         }
                     } else {
                         mime_entries = mime_entries.saturating_add(types.len());
-                        proxy_mime.insert(name.to_owned(), types);
+                        proxy_mime.insert(name, types);
                     }
                     if proxy_mime.len() > 32 {
                         result.problem(
@@ -1876,11 +2144,22 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                 explicit_listeners.then_some(&listener_bindings),
                 emission_limits.as_ref(),
                 journal_logging,
+                shared_static_mime,
                 &plans,
             ) {
-                Ok(candidate) => match config::parse(Path::new("zubio.conf"), &candidate)
-                    .and_then(|native| native.preflight())
-                {
+                Ok(candidate) => {
+                    if schema_only {
+                        result.report.policy_differences.push(
+                            "--schema-only validated native configuration schema offline without local filesystem/TLS/socket preflight; run zubioctl check on the target host before activation",
+                        );
+                    }
+                    match config::parse(Path::new("zubio.conf"), &candidate).and_then(|native| {
+                        if schema_only {
+                            Ok(())
+                        } else {
+                            native.preflight()
+                        }
+                    }) {
                     Ok(()) => {
                         result.report.candidate_sha256 = Some(hash(candidate.as_bytes()));
                         result.report.candidate_ready = true;
@@ -1927,7 +2206,8 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
                         result.report.native_diagnostics = diagnostics;
                         result.problem("E_NATIVE_PREFLIGHT", None, None, "generated configuration failed schema or local preflight; no candidate file is emitted");
                     }
-                },
+                    }
+                }
                 Err(_) => result.problem(
                     "E_GENERATE",
                     None,
@@ -1944,6 +2224,13 @@ pub fn compile(source: Source, deployment: &[u8]) -> Compilation {
 
 pub fn compile_file(source: Source, deployment: &Path) -> io::Result<Compilation> {
     Ok(compile(
+        source,
+        &crate::source::read_bounded(deployment, 1_048_576)?,
+    ))
+}
+
+pub fn compile_file_schema_only(source: Source, deployment: &Path) -> io::Result<Compilation> {
+    Ok(compile_schema_only(
         source,
         &crate::source::read_bounded(deployment, 1_048_576)?,
     ))

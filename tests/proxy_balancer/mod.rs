@@ -362,7 +362,7 @@ async fn balanced_requests_use_shared_weights_and_status_failures_are_not_replay
         &server,
         &good,
         [1, 1],
-        "failure_statuses 500\n    retry_seconds 60",
+        "failure_statuses 500\n    retry_seconds 60\n    passive_fails 1",
     )?;
     let response = server.raw(b"POST /write HTTP/1.1\r\nHost: public.test\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture").await?;
     assert!(response.starts_with("HTTP/1.1 500 "));
@@ -478,7 +478,7 @@ async fn balanced_all_failed_members_reject_until_retry_without_fanout() -> Resu
         &server,
         &second,
         [1, 1],
-        "failure_statuses 500\n    retry_seconds 1",
+        "failure_statuses 500\n    retry_seconds 1\n    passive_fails 1",
     )?;
     let request = b"POST /write HTTP/1.1\r\nHost: public.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     for expected in [500, 500, 503] {

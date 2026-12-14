@@ -28,22 +28,37 @@ fn public_client(ip: IpAddr) -> bool {
     }
 }
 
-pub(crate) fn resolve(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Resolved {
+    pub ip: IpAddr,
+    pub forwarded_untrusted_private: bool,
+}
+
+pub(crate) fn resolve_detailed(
     policy: Option<&ClientIp>,
     peer: IpAddr,
     headers: &HeaderMap,
-) -> Result<IpAddr, StatusCode> {
+) -> Result<Resolved, StatusCode> {
     let peer = normalize(peer);
     let Some(policy) = policy else {
-        return Ok(peer);
+        return Ok(Resolved {
+            ip: peer,
+            forwarded_untrusted_private: false,
+        });
     };
     let trusted = |ip: IpAddr| policy.trusted_proxies.iter().any(|net| net.contains(&ip));
     if !trusted(peer) {
-        return Ok(peer);
+        return Ok(Resolved {
+            ip: peer,
+            forwarded_untrusted_private: false,
+        });
     }
     let mut values = headers.get_all(policy.header.as_str()).iter();
     let Some(value) = values.next() else {
-        return Ok(peer);
+        return Ok(Resolved {
+            ip: peer,
+            forwarded_untrusted_private: false,
+        });
     };
     if values.next().is_some() || value.as_bytes().len() > 1024 {
         return Err(StatusCode::BAD_REQUEST);
@@ -51,6 +66,7 @@ pub(crate) fn resolve(
     let value = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut current = peer;
     let mut current_trusted = true; // `peer` was verified trusted above.
+    let mut forwarded_untrusted_private = false;
     let mut count = 0;
     let mut consuming = true;
     // Cloudflare and X-Real-IP attest exactly one address; only XFF is a chain.
@@ -69,14 +85,35 @@ pub(crate) fn resolve(
                 .parse::<IpAddr>()
                 .map_err(|_| StatusCode::BAD_REQUEST)?,
         );
-        if consuming && current_trusted && public_client(candidate) {
-            current = candidate;
-            current_trusted = trusted(current);
+        if consuming && current_trusted {
+            if public_client(candidate) {
+                current = candidate;
+                current_trusted = trusted(current);
+            } else if trusted(candidate) {
+                // Explicitly configured internal/private proxy hop: continue walking leftward.
+            } else {
+                if !candidate.is_loopback() {
+                    forwarded_untrusted_private = true;
+                }
+                consuming = false;
+            }
         } else {
             consuming = false;
         }
     }
-    Ok(current)
+    Ok(Resolved {
+        ip: current,
+        forwarded_untrusted_private,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn resolve(
+    policy: Option<&ClientIp>,
+    peer: IpAddr,
+    headers: &HeaderMap,
+) -> Result<IpAddr, StatusCode> {
+    resolve_detailed(policy, peer, headers).map(|r| r.ip)
 }
 
 #[cfg(test)]
@@ -184,6 +221,34 @@ mod tests {
             resolve(Some(&p), peer, &headers),
             Err(StatusCode::BAD_REQUEST)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn private_hop_traversal_and_untrusted_private_flag_prevent_local_bypass() -> Result {
+        let p = ClientIp {
+            header: ClientIpHeader::ForwardedFor,
+            trusted_proxies: vec!["127.0.0.0/8".parse()?, "10.0.0.5/32".parse()?],
+        };
+        let peer = "127.0.0.1".parse()?;
+        let mut headers = HeaderMap::new();
+        // Two-hop internal trusted proxy chain resolves the public client beyond 10.0.0.5.
+        headers.insert("x-forwarded-for", "198.51.100.7, 10.0.0.5".parse()?);
+        let detailed = resolve_detailed(Some(&p), peer, &headers).map_err(|s| s.to_string())?;
+        assert_eq!(detailed.ip, "198.51.100.7".parse::<IpAddr>()?);
+        assert!(!detailed.forwarded_untrusted_private);
+
+        // Untrusted LAN/Docker/WireGuard client behind loopback proxy flags non-local.
+        headers.insert("x-forwarded-for", "10.0.0.99".parse()?);
+        let detailed = resolve_detailed(Some(&p), peer, &headers).map_err(|s| s.to_string())?;
+        assert_eq!(detailed.ip, peer);
+        assert!(detailed.forwarded_untrusted_private);
+
+        // Loopback forwarded hop does not set forwarded_untrusted_private.
+        headers.insert("x-forwarded-for", "127.0.0.2".parse()?);
+        let detailed = resolve_detailed(Some(&p), peer, &headers).map_err(|s| s.to_string())?;
+        assert_eq!(detailed.ip, peer);
+        assert!(!detailed.forwarded_untrusted_private);
         Ok(())
     }
 }

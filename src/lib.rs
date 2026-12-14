@@ -7,6 +7,7 @@ mod auth;
 mod client_ip;
 pub mod config;
 pub mod diagnostic;
+mod digest;
 pub mod fastcgi;
 mod framing;
 mod markdown_html;

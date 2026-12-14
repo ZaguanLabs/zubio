@@ -27,6 +27,7 @@ mod paths;
 mod php;
 mod protected_files;
 mod protocols;
+mod proxy_aliases;
 mod read_only;
 mod redirects;
 mod request_headers;
@@ -44,6 +45,7 @@ mod static_files;
 mod tls_assets;
 mod tls_lifecycle;
 mod tls_security;
+mod tuning;
 mod tunnels;
 mod url_local;
 mod web_admin;
@@ -89,14 +91,29 @@ pub(super) struct Plan {
     mime: Option<mime::Plan>,
     ssi_metadata: Option<ssi_metadata::Plan>,
     tls_security: Option<tls_security::Plan>,
-    encoded_slashes: Option<BTreeSet<usize>>,
+    encoded_slashes: Option<encoded_slashes::Plan>,
     native_error_rules: BTreeSet<usize>,
+    error_documents: Vec<config::ErrorDocument>,
+    error_document_rules: BTreeSet<usize>,
+    location_header_rules: BTreeSet<usize>,
+    protected_dir_guards: Vec<url_local::Guard>,
+    well_known: Vec<String>,
     retired_packages: Option<retired_packages::Plan>,
     php: Vec<php::Plan>,
     php_application: Option<php::application::Plan>,
     proxies: Vec<paths::Plan>,
+    proxy_aliases: Option<proxy_aliases::Plan>,
     web_admin: Option<web_admin::Plan>,
     admin_transport: Option<admin_transport::Plan>,
+    header_limit: Option<tuning::HeaderLimitPlan>,
+    proxy_tuning: Option<tuning::ProxyTuningPlan>,
+    options_preflight: Option<tuning::OptionsPreflightPlan>,
+    proxy_allowlist: Option<tuning::ProxyAllowlistPlan>,
+    compression_rules: BTreeSet<usize>,
+    internal_recursion_rules: BTreeSet<usize>,
+    query_guards: Vec<config::QueryGuard>,
+    private_metadata_rules: BTreeSet<usize>,
+    private_metadata_headers: BTreeSet<String>,
     read_only: Option<read_only::Plan>,
     tunnels: tunnels::Map,
 }
@@ -145,10 +162,257 @@ pub(super) fn validate_admin_transport(
     plan: &Plan,
     limits: Option<&config::Limits>,
 ) -> Result<(), Issue> {
+    let effective = limits.cloned().unwrap_or_default();
     if let Some(transport) = &plan.admin_transport {
-        transport.validate(plan.scope, &limits.cloned().unwrap_or_default())?;
+        transport.validate(plan.scope, &effective)?;
+    }
+    if let Some(header_limit) = &plan.header_limit {
+        header_limit.validate(plan.scope, &effective)?;
     }
     Ok(())
+}
+
+pub(super) fn mapped_header_limit_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::header_limit_plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_proxy_tuning_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::proxy_tuning_plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_options_preflight_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::options_preflight_plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_proxy_allowlist_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::proxy_allowlist_plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_compression_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::compression_rules(source, scope, ids, selection).unwrap_or_default()
+}
+
+pub(super) fn mapped_internal_recursion_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::internal_recursion_rules(source, scope, ids, selection).unwrap_or_default()
+}
+
+pub(super) fn mapped_error_document_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    error_responses::static_plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_location_header_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::location_headers_plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_v2_redirect_rules(
+    source: &Report,
+    _scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    if selection.redirect_policy.as_deref() != Some(redirects::V2_POLICY) {
+        return BTreeSet::new();
+    }
+    ids.iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|r| {
+            !redirects::supports(source, r) && redirects::apache_v2_target(source, r).is_some()
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+pub(super) fn inactive_unused_static_proxy_tls_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    if selection.inactive_upstream_tls_policy.as_deref() != Some("zubio_unused_upstream_tls_v1")
+        || source.source_kind != SourceKind::Apache
+        || selection.files.is_none()
+    {
+        return BTreeSet::new();
+    }
+    // Verify every ProxyPass in scope targets plaintext http:// or ws:// (no https/wss upstream TLS).
+    let has_tls_proxy = ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
+        name(source, r) == "proxypass"
+            && args(source, r.id).get(1).is_some_and(|target| {
+                target.starts_with("https://") || target.starts_with("wss://")
+            })
+    });
+    if has_tls_proxy {
+        return BTreeSet::new();
+    }
+    inactive_upstream_tls_declarations(source, scope, ids)
+}
+
+fn strip_static_overlays(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> Vec<usize> {
+    let loc_rules = mapped_location_header_rules(source, scope, ids, selection);
+    let err_rules = mapped_error_document_rules(source, scope, ids, selection);
+    let alias_v2 = selection
+        .files
+        .as_ref()
+        .is_some_and(|f| f.alias_policy.as_deref() == Some(static_files::ALIAS_V2));
+    ids.iter()
+        .copied()
+        .filter(|id| {
+            !loc_rules.contains(id)
+                && !err_rules.contains(id)
+                && (!alias_v2
+                    || !rule(source, *id).is_some_and(|r| {
+                        matches!(
+                            name(source, r).as_str(),
+                            "proxypass"
+                                | "proxypassreverse"
+                                | "redirect"
+                                | "redirectmatch"
+                                | "redirectpermanent"
+                                | "redirecttemp"
+                        )
+                    }))
+        })
+        .collect()
+}
+
+pub(super) fn mapped_standalone_balancer_metadata_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    web_admin::standalone_private_metadata(source, scope, ids, selection)
+        .map(|(rules, _)| rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_websocket_location_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    tuning::websocket_location_plan(source, scope, ids, selection.websocket_policy.as_deref())
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_proxy_alias_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    proxy_aliases::plan(source, scope, ids, selection)
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default()
+}
+
+pub(super) fn mapped_v2_response_header_rules(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> BTreeSet<usize> {
+    if selection.response_header_policy.as_deref() != Some(response_headers::V2_POLICY) {
+        return BTreeSet::new();
+    }
+    ids.iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|r| {
+            !response_headers::supports(source, r)
+                && response_headers::supports_v2(source, r)
+                && (r.parent.is_none() || r.parent == Some(scope))
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+pub(super) fn inactive_log_flag_rules(
+    source: &Report,
+    ids: &[usize],
+    selection: &Selection,
+    journal_logging: bool,
+) -> BTreeSet<usize> {
+    if selection.log_flag_policy.as_deref() != Some(tuning::LOG_URI_FLAGS_POLICY)
+        || !journal_logging
+    {
+        return BTreeSet::new();
+    }
+    early_redirect::unconsumed_uri_flags(source, ids, journal_logging).unwrap_or_default()
 }
 
 pub(super) fn apply_default_body_limit(plan: &mut Plan, bytes: u64) {
@@ -160,12 +424,105 @@ pub(super) fn apply_default_body_limit(plan: &mut Plan, bytes: u64) {
     }
 }
 
+struct MergedUrlGuard {
+    prefix: String,
+    all_denied: bool,
+    kind: &'static str,
+    insensitive: bool,
+    rules: BTreeSet<usize>,
+}
+
 impl Plan {
+    fn merged_url_access(&self) -> Vec<MergedUrlGuard> {
+        let mut merged: Vec<MergedUrlGuard> = Vec::new();
+        if let Some(policy) = &self.url_local {
+            for guard in &policy.guards {
+                if let Some(existing) = merged.iter_mut().find(|g| {
+                    g.prefix == guard.prefix
+                        && g.all_denied == guard.all_denied
+                        && g.kind == guard.kind
+                        && g.insensitive == guard.insensitive
+                }) {
+                    existing.rules.extend(&guard.rules);
+                } else {
+                    merged.push(MergedUrlGuard {
+                        prefix: guard.prefix.clone(),
+                        all_denied: guard.all_denied,
+                        kind: guard.kind,
+                        insensitive: guard.insensitive,
+                        rules: guard.rules.clone(),
+                    });
+                }
+            }
+        }
+        if let Some(application) = &self.php_application {
+            for guard in &application.guards {
+                if let Some(existing) = merged.iter_mut().find(|g| {
+                    g.prefix == guard.prefix
+                        && g.all_denied
+                        && g.kind == guard.kind
+                        && g.insensitive == guard.insensitive
+                }) {
+                    existing.rules.insert(guard.rule);
+                } else {
+                    merged.push(MergedUrlGuard {
+                        prefix: guard.prefix.clone(),
+                        all_denied: true,
+                        kind: guard.kind,
+                        insensitive: guard.insensitive,
+                        rules: BTreeSet::from([guard.rule]),
+                    });
+                }
+            }
+        }
+        if let HandlerPlan::Static(files) = &self.handler
+            && let Some(policy) = &files.access_files
+        {
+            for guard in &policy.url_guards {
+                if let Some(existing) = merged.iter_mut().find(|g| {
+                    g.prefix == guard.prefix
+                        && g.all_denied == guard.all_denied
+                        && g.kind == guard.kind
+                        && g.insensitive == guard.insensitive
+                }) {
+                    existing.rules.extend(&guard.rules);
+                } else {
+                    merged.push(MergedUrlGuard {
+                        prefix: guard.prefix.clone(),
+                        all_denied: guard.all_denied,
+                        kind: guard.kind,
+                        insensitive: guard.insensitive,
+                        rules: guard.rules.clone(),
+                    });
+                }
+            }
+        }
+        for guard in &self.protected_dir_guards {
+            if let Some(existing) = merged.iter_mut().find(|g| {
+                g.prefix == guard.prefix
+                    && g.all_denied == guard.all_denied
+                    && g.kind == guard.kind
+                    && g.insensitive == guard.insensitive
+            }) {
+                existing.rules.extend(&guard.rules);
+            } else {
+                merged.push(MergedUrlGuard {
+                    prefix: guard.prefix.clone(),
+                    all_denied: guard.all_denied,
+                    kind: guard.kind,
+                    insensitive: guard.insensitive,
+                    rules: guard.rules.clone(),
+                });
+            }
+        }
+        merged
+    }
     fn route_count(&self) -> usize {
         self.root_count()
             + self.redirects.len()
             + self.php.len()
             + self.proxies.len()
+            + self.proxy_aliases.as_ref().map_or(0, |p| p.mounts.len())
             + self.web_admin.as_ref().map_or(0, |p| p.routes.len())
             + match &self.handler {
                 HandlerPlan::Static(files) => {
@@ -190,15 +547,9 @@ impl Plan {
         {
             result.push(format!("sites[{index}].routes[0].handler"));
         }
-        if let Some(application) = &self.php_application {
-            let offset = self.url_local.as_ref().map_or(0, |p| p.guards.len());
-            for (guard_index, guard) in application.guards.iter().enumerate() {
-                if guard.rule == rule {
-                    result.push(format!(
-                        "sites[{index}].url_access[{}]",
-                        offset + guard_index
-                    ));
-                }
+        for (guard_index, guard) in self.merged_url_access().iter().enumerate() {
+            if guard.rules.contains(&rule) {
+                result.push(format!("sites[{index}].url_access[{guard_index}]"));
             }
         }
         if let Some(policy) = &self.read_only
@@ -234,9 +585,47 @@ impl Plan {
         if self
             .encoded_slashes
             .as_ref()
-            .is_some_and(|ids| ids.contains(&rule))
+            .is_some_and(|p| p.rules.contains(&rule))
         {
             result.push(format!("sites[{index}].preserve_encoded_slashes"));
+        }
+        if self
+            .header_limit
+            .as_ref()
+            .is_some_and(|p| p.rules.contains(&rule))
+        {
+            result.push("limits.header_bytes".into());
+        }
+        if let Some(tuning) = &self.proxy_tuning
+            && tuning.rules.contains(&rule)
+        {
+            result.push(if tuning.keepalive_rules.contains(&rule) {
+                format!("sites[{index}].limits.http1_keepalive_requests")
+            } else {
+                format!("sites[{index}]")
+            });
+        }
+        if self
+            .options_preflight
+            .as_ref()
+            .is_some_and(|p| p.rules.contains(&rule))
+        {
+            result.push(format!("sites[{index}].routes[0].handler"));
+        }
+        if let Some(allowlist) = &self.proxy_allowlist
+            && allowlist.rules.contains(&rule)
+        {
+            result.push(if allowlist.body_rules.contains(&rule) {
+                format!("sites[{index}].limits.body_bytes")
+            } else {
+                format!("sites[{index}]")
+            });
+        }
+        if self.compression_rules.contains(&rule) || self.internal_recursion_rules.contains(&rule) {
+            result.push(format!("sites[{index}]"));
+        }
+        if self.private_metadata_rules.contains(&rule) {
+            result.push(format!("sites[{index}].response_headers"));
         }
         if let Some(field) = self.tls_security.as_ref().and_then(|p| p.fields.get(&rule)) {
             result.push(format!("sites[{index}].tls.crypto.{field}"));
@@ -244,6 +633,12 @@ impl Plan {
         if self.native_error_rules.contains(&rule) {
             // Built-in error handling belongs to the selected site; no custom
             // ErrorDocument route or fictitious native schema field is emitted.
+            result.push(format!("sites[{index}]"));
+        }
+        if self.error_document_rules.contains(&rule) {
+            result.push(format!("sites[{index}].error_documents"));
+        }
+        if self.location_header_rules.contains(&rule) {
             result.push(format!("sites[{index}]"));
         }
         if self.ssi_metadata.as_ref().is_some_and(|p| p.rule == rule) {
@@ -351,13 +746,6 @@ impl Plan {
         if self.client_ip_rules.contains(&rule) {
             result.push(format!("sites[{index}].client_ip"));
         }
-        if let Some(policy) = &self.url_local {
-            for (guard_index, guard) in policy.guards.iter().enumerate() {
-                if guard.rules.contains(&rule) {
-                    result.push(format!("sites[{index}].url_access[{guard_index}]"));
-                }
-            }
-        }
         if self.root_count() != 0 && self.access_rules.contains(&rule) {
             result.push(format!("{root}.access"));
         }
@@ -450,6 +838,24 @@ impl Plan {
                 result.push(format!("{base}.access"));
             }
         }
+        if let Some(aliases) = &self.proxy_aliases {
+            for (route, mount) in aliases.mounts.iter().enumerate() {
+                let base = format!(
+                    "sites[{index}].routes[{}]",
+                    route
+                        + self.root_count()
+                        + self.redirects.len()
+                        + self.php.len()
+                        + self.proxies.len()
+                );
+                if mount.rules.contains(&rule) {
+                    result.push(format!("{base}.handler"));
+                }
+                if mount.header_rules.contains(&rule) {
+                    result.push(format!("{base}.response_headers"));
+                }
+            }
+        }
         if let Some(transport) = &self.admin_transport
             && transport.rules.contains(&rule)
         {
@@ -529,11 +935,20 @@ impl Plan {
             _ => 0,
         }
     }
-    pub(super) fn mime_entries(&self) -> usize {
-        match &self.handler {
-            HandlerPlan::Static(files) => files
-                .mime_types
-                .len()
+    pub(super) fn mime_entries(&self, shared_static_mime: bool) -> usize {
+        let inline_len = |m: &BTreeMap<String, String>| {
+            if shared_static_mime && static_files::shared_mime_table_name(m).is_some() {
+                0
+            } else {
+                m.len()
+            }
+        };
+        let proxy_alias_mimes: usize = self
+            .proxy_aliases
+            .as_ref()
+            .map_or(0, |p| p.mounts.iter().map(|m| inline_len(&m.files.mime_types)).sum());
+        let static_mimes = match &self.handler {
+            HandlerPlan::Static(files) => inline_len(&files.mime_types)
                 .saturating_mul(
                     1 + files
                         .access_files
@@ -544,16 +959,43 @@ impl Plan {
                     files
                         .aliases
                         .iter()
-                        .map(|mount| mount.files.mime_types.len())
+                        .map(|mount| inline_len(&mount.files.mime_types))
                         .sum(),
                 ),
             _ => 0,
-        }
+        };
+        static_mimes.saturating_add(proxy_alias_mimes)
     }
-    pub(super) fn proxy_mime(&self) -> Option<(&str, std::sync::Arc<BTreeMap<String, String>>)> {
-        self.mime
-            .as_ref()
-            .map(|m| (m.name.as_str(), m.types.clone()))
+    pub(super) fn shared_mime_tables(
+        &self,
+        shared_static_mime: bool,
+    ) -> Vec<(String, std::sync::Arc<BTreeMap<String, String>>)> {
+        let mut out = Vec::new();
+        if let Some(m) = &self.mime {
+            out.push((m.name.clone(), m.types.clone()));
+        }
+        if !shared_static_mime {
+            return out;
+        }
+        let mut push_static = |m: &BTreeMap<String, String>| {
+            if let Some(name) = static_files::shared_mime_table_name(m)
+                && !out.iter().any(|(existing, _)| existing == &name)
+            {
+                out.push((name, std::sync::Arc::new(m.clone())));
+            }
+        };
+        if let Some(pa) = &self.proxy_aliases {
+            for mount in &pa.mounts {
+                push_static(&mount.files.mime_types);
+            }
+        }
+        if let HandlerPlan::Static(files) = &self.handler {
+            push_static(&files.mime_types);
+            for mount in &files.aliases {
+                push_static(&mount.files.mime_types);
+            }
+        }
+        out
     }
 }
 
@@ -883,6 +1325,43 @@ fn scalar<'a>(
     Ok(effective)
 }
 
+fn scalar_identical<'a>(
+    source: &'a Report,
+    scope: usize,
+    ids: &[usize],
+    key: &str,
+    levels: &[Option<usize>],
+) -> Result<Option<&'a Rule>, Issue> {
+    let mut effective = None;
+    for level in levels {
+        let mut found = ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .filter(|r| r.parent == *level && name(source, r) == key);
+        if let Some(first) = found.next() {
+            let first_args = args(source, first.id);
+            for duplicate in found {
+                let dup_args = args(source, duplicate.id);
+                let identical = first_args.len() == dup_args.len()
+                    && first_args
+                        .iter()
+                        .zip(dup_args)
+                        .all(|(a, b)| a.eq_ignore_ascii_case(b));
+                if !identical {
+                    return Err(issue(
+                        scope,
+                        Some(first.id),
+                        "E_DUPLICATE_POLICY",
+                        "repeated scalar policy at one scope is not resolved by guessing precedence",
+                    ));
+                }
+            }
+            effective = Some(first);
+        }
+    }
+    Ok(effective)
+}
+
 fn value<'a>(source: &'a Report, r: Option<&Rule>) -> Option<&'a str> {
     r.and_then(|r| args(source, r.id).first().map(String::as_str))
 }
@@ -978,6 +1457,7 @@ pub(super) fn mapped_encoded_slash_rules(
     encoded_slashes::plan(source, scope, ids, selection)
         .ok()
         .flatten()
+        .map(|p| p.rules)
         .unwrap_or_default()
 }
 
@@ -1170,9 +1650,15 @@ fn application_file_view(
     let url = match selection.url_local_policy.as_deref() {
         None => None,
         Some("zubio_php_url_local_v1") => Some(url_local::static_plan(source, scope, ids).ok()?),
+        Some("zubio_php_url_deny_v1") => {
+            Some(url_local::static_plan_with_deny(source, scope, ids).ok()?)
+        }
         _ => return None,
     };
     let charset = site_charset::plan(source, scope, ids, selection).ok()?;
+    let recursion = tuning::internal_recursion_rules(source, scope, ids, selection).ok()?;
+    let v2_redirects = selection.redirect_policy.as_deref() == Some(redirects::V2_POLICY);
+    let mapped_paths = selection.proxy_policy.as_deref() == Some("zubio_proxy_paths_v1");
     let content: Vec<_> = ids
         .iter()
         .copied()
@@ -1180,6 +1666,17 @@ fn application_file_view(
             !protected.contains(id)
                 && url.as_ref().is_none_or(|p| !p.rules.contains(id))
                 && charset.as_ref().is_none_or(|p| !p.rules.contains(id))
+                && !recursion.contains(id)
+                && !rule(source, *id).is_some_and(|r| {
+                    let n = name(source, r);
+                    (v2_redirects
+                        && matches!(
+                            n.as_str(),
+                            "redirect" | "redirectmatch" | "redirectpermanent" | "redirecttemp"
+                        ))
+                        || (mapped_paths && matches!(n.as_str(), "proxypass" | "proxypassreverse"))
+                        || (selection.body_policy.is_some() && n == "limitrequestbody")
+                })
         })
         .collect();
     let application = php::application::plan(
@@ -1211,9 +1708,8 @@ pub(super) fn mapped_static_nofollow_rules(
             .unwrap_or_default();
     }
     let url = url_local_plan(source, scope, ids, selection).ok().flatten();
-    let content: Vec<_> = ids
-        .iter()
-        .copied()
+    let content: Vec<_> = strip_static_overlays(source, scope, ids, selection)
+        .into_iter()
         .filter(|id| url.as_ref().is_none_or(|p| !p.rules.contains(id)))
         .collect();
     selection
@@ -1263,9 +1759,8 @@ pub(super) fn mapped_static_ssi_rules(
     let Ok(url) = url_local_plan(source, scope, ids, selection) else {
         return BTreeSet::new();
     };
-    let content: Vec<_> = ids
-        .iter()
-        .copied()
+    let content: Vec<_> = strip_static_overlays(source, scope, ids, selection)
+        .into_iter()
         .filter(|id| url.as_ref().is_none_or(|p| !p.rules.contains(id)))
         .collect();
     static_files::plan(source, scope, &content, &[None, Some(scope)], files.clone())
@@ -1292,9 +1787,8 @@ pub(super) fn mapped_static_separator_rules(
     let Ok(url) = url_local_plan(source, scope, ids, selection) else {
         return BTreeSet::new();
     };
-    let content: Vec<_> = ids
-        .iter()
-        .copied()
+    let content: Vec<_> = strip_static_overlays(source, scope, ids, selection)
+        .into_iter()
         .filter(|id| url.as_ref().is_none_or(|p| !p.rules.contains(id)))
         .collect();
     static_files::plan(source, scope, &content, &[None, Some(scope)], files.clone())
@@ -1322,9 +1816,8 @@ pub(super) fn inactive_static_upstream_tls_rules(
     let Ok(url) = url_local_plan(source, scope, ids, selection) else {
         return BTreeSet::new();
     };
-    let content: Vec<_> = ids
-        .iter()
-        .copied()
+    let content: Vec<_> = strip_static_overlays(source, scope, ids, selection)
+        .into_iter()
         .filter(|id| url.as_ref().is_none_or(|p| !p.rules.contains(id)))
         .collect();
     let mut additional = qualified.clone();
@@ -1358,9 +1851,8 @@ pub(super) fn inactive_static_authorization_rules(
     let Ok(url) = url_local_plan(source, scope, ids, selection) else {
         return BTreeSet::new();
     };
-    let content: Vec<_> = ids
-        .iter()
-        .copied()
+    let content: Vec<_> = strip_static_overlays(source, scope, ids, selection)
+        .into_iter()
         .filter(|id| url.as_ref().is_none_or(|p| !p.rules.contains(id)))
         .collect();
     let mut additional = qualified.clone();
@@ -1370,8 +1862,23 @@ pub(super) fn inactive_static_authorization_rules(
     additional.extend(mapped_tls_security_rules(
         source, scope, &content, selection,
     ));
-    static_files::inactive_authorization_rules(source, scope, &content, files, &additional)
-        .unwrap_or_default()
+    additional.extend(mapped_v2_redirect_rules(
+        source, scope, &content, selection,
+    ));
+    additional.extend(mapped_v2_response_header_rules(
+        source, scope, &content, selection,
+    ));
+    let v2_headers =
+        selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
+    static_files::inactive_authorization_rules(
+        source,
+        scope,
+        &content,
+        files,
+        &additional,
+        v2_headers,
+    )
+    .unwrap_or_default()
 }
 
 pub(super) fn inactive_static_content_rules(
@@ -1393,9 +1900,8 @@ pub(super) fn inactive_static_content_rules(
     let Ok(url) = url_local_plan(source, scope, ids, selection) else {
         return BTreeSet::new();
     };
-    let content: Vec<_> = ids
-        .iter()
-        .copied()
+    let content: Vec<_> = strip_static_overlays(source, scope, ids, selection)
+        .into_iter()
         .filter(|id| url.as_ref().is_none_or(|p| !p.rules.contains(id)))
         .collect();
     selection
@@ -1512,12 +2018,27 @@ fn denied_plan(
         tls_security: None,
         encoded_slashes: None,
         native_error_rules: BTreeSet::new(),
+        error_documents: vec![],
+        error_document_rules: BTreeSet::new(),
+        location_header_rules: BTreeSet::new(),
+        protected_dir_guards: vec![],
+        well_known: vec![],
         retired_packages,
         php: vec![],
         php_application: None,
         proxies: vec![],
+        proxy_aliases: None,
         web_admin: None,
         admin_transport: None,
+        header_limit: None,
+        proxy_tuning: None,
+        options_preflight: None,
+        proxy_allowlist: None,
+        compression_rules: BTreeSet::new(),
+        internal_recursion_rules: BTreeSet::new(),
+        query_guards: vec![],
+        private_metadata_rules: BTreeSet::new(),
+        private_metadata_headers: BTreeSet::new(),
         read_only: None,
         tunnels: tunnels::Map::new(),
     })
@@ -1561,7 +2082,9 @@ pub(super) fn inactive_proxy_authorization_rules(
     inactive: &BTreeSet<usize>,
     protected: &BTreeSet<usize>,
 ) -> BTreeSet<usize> {
-    if selection.proxy_authorization_policy.as_deref() != Some("zubio_proxy_authorization_v1") {
+    let v2 = selection.proxy_authorization_policy.as_deref() == Some("zubio_proxy_authorization_v2");
+    if selection.proxy_authorization_policy.as_deref() != Some("zubio_proxy_authorization_v1") && !v2
+    {
         return BTreeSet::new();
     }
     let active: Vec<_> = ids
@@ -1569,24 +2092,52 @@ pub(super) fn inactive_proxy_authorization_rules(
         .copied()
         .filter(|id| !inactive.contains(id) && !protected.contains(id))
         .collect();
+    let v2_headers =
+        selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
     if qualified_admin_namespace(source, scope, &active, selection) {
         let Some(projected) = web_admin::projected(source, scope, &active, selection) else {
             return BTreeSet::new();
         };
-        return authorization_environment::rules(source, &projected);
+        return authorization_environment::rules_with_options(
+            source,
+            &projected,
+            &BTreeSet::new(),
+            v2_headers,
+        );
     }
-    if qualified_unchanged_root_http(source, scope, &active, selection) {
+    let qualified = if v2 {
+        qualified_closed_proxy_namespace(source, scope, &active, selection)
+    } else {
+        qualified_unchanged_root_http(source, scope, &active, selection)
+    };
+    if qualified {
+        let mut identity = BTreeSet::new();
         if matches!(
             selection.request_header_policy.as_deref(),
-            Some(request_headers::DERIVED_POLICY | request_headers::CLIENT_IP_POLICY)
+            Some(
+                request_headers::DERIVED_POLICY
+                    | request_headers::CLIENT_IP_POLICY
+                    | request_headers::XFF_POLICY
+                    | request_headers::DOCS_IDENTITY_POLICY
+            )
         ) {
             let Some(headers) = derived_identity_plan(source, scope, &active, selection) else {
                 return BTreeSet::new();
             };
-            authorization_environment::rules_with_identity(source, &active, &headers.derived_rules)
-        } else {
-            authorization_environment::rules(source, &active)
+            identity.extend(headers.derived_rules);
         }
+        let mut check_ids = active;
+        if v2 {
+            identity.extend(mapped_compression_rules(source, scope, &check_ids, selection));
+            identity.extend(mapped_standalone_balancer_metadata_rules(
+                source, scope, &check_ids, selection,
+            ));
+            let alias_rules = mapped_proxy_alias_rules(source, scope, &check_ids, selection);
+            if !alias_rules.is_empty() {
+                check_ids.retain(|id| !alias_rules.contains(id));
+            }
+        }
+        authorization_environment::rules_with_options(source, &check_ids, &identity, v2_headers)
     } else {
         BTreeSet::new()
     }
@@ -1600,18 +2151,29 @@ fn derived_identity_plan(
 ) -> Option<request_headers::Plan> {
     if !matches!(
         selection.request_header_policy.as_deref(),
-        Some(request_headers::DERIVED_POLICY | request_headers::CLIENT_IP_POLICY)
+        Some(
+            request_headers::DERIVED_POLICY
+                | request_headers::CLIENT_IP_POLICY
+                | request_headers::XFF_POLICY
+                | request_headers::DOCS_IDENTITY_POLICY
+        )
     ) {
         return None;
     }
     let origin = selection.public_origin.parse().ok()?;
+    let qualified = match selection.request_header_policy.as_deref() {
+        Some(request_headers::XFF_POLICY | request_headers::DOCS_IDENTITY_POLICY) => {
+            qualified_closed_proxy_namespace(source, scope, ids, selection)
+        }
+        _ => qualified_unchanged_root_http(source, scope, ids, selection),
+    };
     request_headers::plan(
         source,
         scope,
         ids,
         selection.request_header_policy.as_deref(),
         &origin,
-        qualified_unchanged_root_http(source, scope, ids, selection),
+        qualified,
     )
     .ok()
     .flatten()
@@ -1674,6 +2236,25 @@ fn ssi_plan(
         } else { ids.to_vec() };
         return ssi_metadata::plan(source, scope, &projected).map(Some);
     }
+    if policy == "zubio_disabled_ssi_metadata_v2" {
+        if !qualified_closed_proxy_namespace(source, scope, ids, selection) {
+            return Err(issue(
+                scope,
+                Some(scope),
+                "E_SSI_METADATA_CONTRACT",
+                "zubio_disabled_ssi_metadata_v2 requires a qualified closed native Apache proxy namespace",
+            ));
+        }
+        let projected = proxy_route_ids(source, scope, ids, selection).ok_or_else(|| {
+            issue(
+                scope,
+                Some(scope),
+                "E_SSI_METADATA_SCOPE",
+                "complete proxy projection is required before SSI metadata qualification",
+            )
+        })?;
+        return ssi_metadata::plan(source, scope, &projected).map(Some);
+    }
     if policy != "zubio_disabled_ssi_metadata_v1"
         || !qualified_unchanged_root_http(source, scope, ids, selection)
     {
@@ -1730,8 +2311,14 @@ fn url_local_plan(
         return url_local::plan(source, scope, &content).map(Some);
     }
     if policy == "zubio_static_url_local_v1" {
-        let plan = url_local::static_plan(source, scope, ids)?;
-        let content: Vec<_> = ids
+        let loc_rules = mapped_location_header_rules(source, scope, ids, selection);
+        let url_view: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !loc_rules.contains(id))
+            .collect();
+        let plan = url_local::static_plan(source, scope, &url_view)?;
+        let content: Vec<_> = url_view
             .iter()
             .copied()
             .filter(|id| !plan.rules.contains(id))
@@ -1753,8 +2340,12 @@ fn url_local_plan(
         }
         return Ok(Some(plan));
     }
-    if policy == "zubio_php_url_local_v1" {
-        let plan = url_local::static_plan(source, scope, ids)?;
+    if policy == "zubio_php_url_local_v1" || policy == "zubio_php_url_deny_v1" {
+        let plan = if policy == "zubio_php_url_deny_v1" {
+            url_local::static_plan_with_deny(source, scope, ids)?
+        } else {
+            url_local::static_plan(source, scope, ids)?
+        };
         let content: Vec<_> = ids
             .iter()
             .copied()
@@ -1777,6 +2368,40 @@ fn url_local_plan(
                 Some(scope),
                 "E_URL_LOCAL_CONTRACT",
                 "PHP URL-local guards require the complete unchanged-root zubio_fastcgi_filesmatch_v1 application contract; other authorization and handler gates remain independent",
+            ));
+        }
+        return Ok(Some(plan));
+    }
+    if policy == "zubio_proxy_url_local_v2" {
+        let mut stripped = BTreeSet::new();
+        if let Ok(Some(allow)) = tuning::proxy_allowlist_plan(source, scope, ids, selection) {
+            stripped.extend(allow.rules);
+        }
+        if let Ok(Some(ws_loc)) =
+            tuning::websocket_location_plan(source, scope, ids, selection.websocket_policy.as_deref())
+        {
+            stripped.extend(ws_loc.rules);
+        }
+        if let Ok(Some(aliases)) = proxy_aliases::plan(source, scope, ids, selection) {
+            stripped.extend(aliases.rules);
+        }
+        let url_view: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !stripped.contains(id))
+            .collect();
+        let plan = url_local::plan(source, scope, &url_view)?;
+        let content_ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !plan.rules.contains(id))
+            .collect();
+        if !qualified_closed_proxy_namespace(source, scope, &content_ids, selection) {
+            return Err(issue(
+                scope,
+                Some(scope),
+                "E_URL_LOCAL_CONTRACT",
+                "zubio_proxy_url_local_v2 requires a qualified closed native Apache proxy namespace",
             ));
         }
         return Ok(Some(plan));
@@ -1825,8 +2450,13 @@ pub(super) fn inactive_filesystem_rules(
 ) -> BTreeSet<usize> {
     if qualified_root_proxy(source, scope, ids, selection)
         || qualified_admin_namespace(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection)
     {
+        let alias_rules = mapped_proxy_alias_rules(source, scope, ids, selection);
         static_files::inactive_for_root_proxy(source, ids)
+            .into_iter()
+            .filter(|id| !alias_rules.contains(id))
+            .collect()
     } else {
         BTreeSet::new()
     }
@@ -1856,8 +2486,13 @@ pub(super) fn inactive_proxy_translation_rules(
 ) -> BTreeSet<usize> {
     if qualified_unchanged_root_http(source, scope, ids, selection)
         || qualified_admin_namespace(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection)
     {
+        let alias_rules = mapped_proxy_alias_rules(source, scope, ids, selection);
         static_files::inactive_proxy_translation(source, ids)
+            .into_iter()
+            .filter(|id| !alias_rules.contains(id))
+            .collect()
     } else {
         BTreeSet::new()
     }
@@ -1871,6 +2506,7 @@ pub(super) fn inactive_proxy_content_rules(
 ) -> BTreeSet<usize> {
     if qualified_unchanged_root_http(source, scope, ids, selection)
         || qualified_admin_namespace(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection)
     {
         inactive_content::rules(source, ids)
     } else {
@@ -1886,6 +2522,7 @@ pub(super) fn inactive_proxy_cgi_rules(
 ) -> BTreeSet<usize> {
     if qualified_unchanged_root_http(source, scope, ids, selection)
         || qualified_admin_namespace(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection)
     {
         inactive_cgi::rules(source, ids)
     } else {
@@ -1901,6 +2538,7 @@ pub(super) fn inactive_proxy_representation_rules(
 ) -> BTreeSet<usize> {
     if qualified_unchanged_root_http(source, scope, ids, selection)
         || qualified_admin_namespace(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection)
     {
         inactive_representation::rules(source, ids)
     } else {
@@ -1916,6 +2554,7 @@ pub(super) fn inactive_proxy_php_handler_rules(
 ) -> BTreeSet<usize> {
     if qualified_unchanged_root_http(source, scope, ids, selection)
         || qualified_admin_namespace(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection)
     {
         inactive_php::rules(source, ids)
     } else {
@@ -1944,15 +2583,38 @@ pub(super) fn inactive_proxy_method_directory_rules(
         .filter(|id| !rules.contains(id) && !inactive.contains(id) && !protected.contains(id))
         .collect();
     if let Some(policy) = selection.url_local_policy.as_deref() {
-        if policy != "zubio_url_local_v1" {
+        if !matches!(policy, "zubio_url_local_v1" | "zubio_proxy_url_local_v2") {
             return BTreeSet::new();
         }
-        let Ok(guards) = url_local::plan(source, scope, &content_ids) else {
+        let mut stripped = BTreeSet::new();
+        if let Ok(Some(allow)) = tuning::proxy_allowlist_plan(source, scope, &content_ids, selection)
+        {
+            stripped.extend(allow.rules);
+        }
+        if let Ok(Some(ws_loc)) = tuning::websocket_location_plan(
+            source,
+            scope,
+            &content_ids,
+            selection.websocket_policy.as_deref(),
+        ) {
+            stripped.extend(ws_loc.rules);
+        }
+        if let Ok(Some(aliases)) = proxy_aliases::plan(source, scope, &content_ids, selection) {
+            stripped.extend(aliases.rules);
+        }
+        let url_view: Vec<_> = content_ids
+            .iter()
+            .copied()
+            .filter(|id| !stripped.contains(id))
+            .collect();
+        let Ok(guards) = url_local::plan(source, scope, &url_view) else {
             return BTreeSet::new();
         };
         content_ids.retain(|id| !guards.rules.contains(id));
     }
-    if qualified_unchanged_root_http(source, scope, &content_ids, selection) {
+    if qualified_unchanged_root_http(source, scope, &content_ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, &content_ids, selection)
+    {
         rules
     } else {
         BTreeSet::new()
@@ -1969,6 +2631,36 @@ fn url_route_ids<'a>(
         None => Some(std::borrow::Cow::Borrowed(ids)),
         Some("zubio_url_local_v1") => {
             let rules = url_local::routing_rules(source, scope, ids)?;
+            Some(if rules.is_empty() {
+                std::borrow::Cow::Borrowed(ids)
+            } else {
+                std::borrow::Cow::Owned(
+                    ids.iter()
+                        .copied()
+                        .filter(|id| !rules.contains(id))
+                        .collect(),
+                )
+            })
+        }
+        Some("zubio_proxy_url_local_v2") => {
+            let mut stripped = BTreeSet::new();
+            if let Ok(Some(allow)) = tuning::proxy_allowlist_plan(source, scope, ids, selection) {
+                stripped.extend(allow.rules);
+            }
+            if let Ok(Some(ws_loc)) = tuning::websocket_location_plan(
+                source,
+                scope,
+                ids,
+                selection.websocket_policy.as_deref(),
+            ) {
+                stripped.extend(ws_loc.rules);
+            }
+            let url_view: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| !stripped.contains(id))
+                .collect();
+            let rules = url_local::routing_rules(source, scope, &url_view)?;
             Some(if rules.is_empty() {
                 std::borrow::Cow::Borrowed(ids)
             } else {
@@ -2013,12 +2705,76 @@ fn proxy_route_ids<'a>(
                 .collect(),
         );
     }
-    if selection.proxy_shadow_policy.is_none()
-        || !projected
+    if selection.options_preflight_policy.is_some() {
+        let preflight = tuning::options_preflight_plan(source, scope, &projected, selection).ok()??;
+        projected = std::borrow::Cow::Owned(
+            projected
+                .iter()
+                .copied()
+                .filter(|id| !preflight.rules.contains(id))
+                .collect(),
+        );
+    }
+    if selection.proxy_allowlist_policy.is_some() {
+        let allowlist = tuning::proxy_allowlist_plan(source, scope, &projected, selection).ok()??;
+        projected = std::borrow::Cow::Owned(
+            projected
+                .iter()
+                .copied()
+                .filter(|id| !allowlist.rules.contains(id))
+                .collect(),
+        );
+    }
+    if selection.compression_policy.is_some() {
+        let comp = tuning::compression_rules(source, scope, &projected, selection).ok()?;
+        projected = std::borrow::Cow::Owned(
+            projected
+                .iter()
+                .copied()
+                .filter(|id| !comp.contains(id))
+                .collect(),
+        );
+    }
+    if selection.balancer_metadata_policy.is_some() {
+        let (meta_rules, _) =
+            web_admin::standalone_private_metadata(source, scope, &projected, selection).ok()?;
+        if !meta_rules.is_empty() {
+            projected = std::borrow::Cow::Owned(
+                projected
+                    .iter()
+                    .copied()
+                    .filter(|id| !meta_rules.contains(id))
+                    .collect(),
+            );
+        }
+    }
+    if selection.proxy_alias_policy.is_some() || !selection.proxy_aliases.is_empty() {
+        let alias_plan = proxy_aliases::plan(source, scope, &projected, selection).ok()??;
+        projected = std::borrow::Cow::Owned(
+            projected
+                .iter()
+                .copied()
+                .filter(|id| !alias_plan.rules.contains(id))
+                .collect(),
+        );
+    }
+    let has_shadow_candidate = match selection.proxy_shadow_policy.as_deref() {
+        Some(shadowed_proxy::POLICY) => projected
             .iter()
             .filter_map(|id| rule(source, *id))
-            .any(|r| name(source, r) == "proxypassmatch")
-    {
+            .any(|r| name(source, r) == "proxypassmatch"),
+        Some(shadowed_proxy::REDIRECT_POLICY) => projected
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .any(|r| {
+                matches!(
+                    name(source, r).as_str(),
+                    "redirect" | "redirectpermanent" | "redirecttemp" | "redirectmatch"
+                )
+            }),
+        _ => false,
+    };
+    if !has_shadow_candidate {
         return Some(projected);
     }
     let shadowed = shadowed_proxy::rules(source, scope, &projected, selection).ok()?;
@@ -2029,6 +2785,94 @@ fn proxy_route_ids<'a>(
             .filter(|id| !shadowed.contains(id))
             .collect(),
     ))
+}
+
+fn qualified_closed_proxy_namespace(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> bool {
+    if qualified_unchanged_root_http(source, scope, ids, selection)
+        || qualified_admin_namespace(source, scope, ids, selection)
+    {
+        return true;
+    }
+    if source.source_kind != SourceKind::Apache
+        || selection.mode != super::Mode::Native
+        || selection.files.is_some()
+        || selection.php.is_some()
+        || apache_listener(source, scope).is_err()
+    {
+        return false;
+    }
+    let v2_headers =
+        selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
+    let Some(projected) = proxy_route_ids(source, scope, ids, selection) else {
+        return false;
+    };
+    let ids_slice = projected.as_ref();
+    let Ok(site_names) = names::selected(
+        source,
+        scope,
+        selection.name_policy.as_deref() == Some("zubio_ordered_names_v1"),
+    ) else {
+        return false;
+    };
+    let Ok(rewrites) = rewrite_redirects(
+        source,
+        scope,
+        ids_slice,
+        selection.redirect_rewrite_policy.as_deref(),
+        &site_names,
+        v2_headers,
+    ) else {
+        return false;
+    };
+    if rewrites.iter().any(|r| r.hosts.is_empty()) {
+        return false;
+    }
+    let content = content_ids(ids_slice, &rewrites);
+    if !redirects::plan_with_policy(source, scope, &content, v2_headers)
+        .is_ok_and(|r| r.is_empty())
+    {
+        return false;
+    }
+    if selection.proxy_allowlist_policy.is_some() {
+        let Ok(Some(allowlist)) = tuning::proxy_allowlist_plan(source, scope, ids, selection)
+        else {
+            return false;
+        };
+        let Ok(mut proxies) = paths::plan_with_options(
+            source,
+            scope,
+            &content,
+            selection.balancer_policy.as_deref(),
+            selection.websocket_policy.as_deref(),
+            selection.proxy_reverse_policy.as_deref(),
+            v2_headers,
+        ) else {
+            return false;
+        };
+        return allowlist.verify_proxies(scope, &mut proxies).is_ok();
+    }
+    if selection.proxy_policy.as_deref() == Some("zubio_proxy_paths_v1") {
+        let Ok(proxies) = paths::plan_with_options(
+            source,
+            scope,
+            &content,
+            selection.balancer_policy.as_deref(),
+            selection.websocket_policy.as_deref(),
+            selection.proxy_reverse_policy.as_deref(),
+            v2_headers,
+        ) else {
+            return false;
+        };
+        return proxies.len() == 1
+            && proxies[0].root_any_http()
+            && !proxies[0].target_url_is_ws();
+    }
+    false
 }
 
 fn qualified_unchanged_root_http(
@@ -2102,12 +2946,15 @@ fn qualified_root_proxy_ids(
     ) else {
         return false;
     };
+    let v2_headers =
+        selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
     let Ok(rewrites) = rewrite_redirects(
         source,
         scope,
         ids,
         selection.redirect_rewrite_policy.as_deref(),
         &names,
+        v2_headers,
     ) else {
         return false;
     };
@@ -2116,19 +2963,21 @@ fn qualified_root_proxy_ids(
         || apache_listener(source, scope).is_err()
         || rewrites.iter().any(|r| r.hosts.is_empty())
         || if selection.proxy_policy.as_deref() == Some("zubio_proxy_paths_v1") {
-            !paths::plan(
+            !paths::plan_with_options(
                 source,
                 scope,
                 &content_ids,
                 selection.balancer_policy.as_deref(),
                 selection.websocket_policy.as_deref(),
                 selection.proxy_reverse_policy.as_deref(),
+                v2_headers,
             )
             .is_ok_and(|plans| plans.iter().any(|plan| plan.path == "/"))
         } else {
             proxy_handler(source, scope, ids, &[None, Some(scope)]).is_err()
         }
-        || !redirects::plan(source, scope, ids).is_ok_and(|redirects| redirects.is_empty())
+        || !redirects::plan_with_policy(source, scope, ids, v2_headers)
+            .is_ok_and(|redirects| redirects.is_empty())
     {
         return false;
     }
@@ -2141,7 +2990,9 @@ pub(super) fn inactive_proxy_tls_rules(
     ids: &[usize],
     selection: &Selection,
 ) -> BTreeSet<usize> {
-    if !qualified_root_proxy(source, scope, ids, selection) {
+    if !(qualified_root_proxy(source, scope, ids, selection)
+        || qualified_closed_proxy_namespace(source, scope, ids, selection))
+    {
         return BTreeSet::new();
     }
     inactive_upstream_tls_declarations(source, scope, ids)
@@ -2186,11 +3037,12 @@ fn rewrite_redirects(
     ids: &[usize],
     policy: Option<&str>,
     names: &[String],
+    v2_headers: bool,
 ) -> Result<Vec<redirects::Plan>, Issue> {
     if policy == Some(host_redirects::POLICY) {
-        host_redirects::plan(source, scope, ids, names)
+        host_redirects::plan(source, scope, ids, names, v2_headers)
     } else {
-        https_redirects::plan(source, scope, ids, policy, names)
+        https_redirects::plan(source, scope, ids, policy, names, v2_headers)
             .map(|plan| plan.into_iter().collect())
     }
 }
@@ -2214,6 +3066,7 @@ pub(super) fn inactive_redirect_filesystem_rules(
     ids: &[usize],
     ordered_names: bool,
     rewrite_policy: Option<&str>,
+    v2_headers: bool,
 ) -> BTreeSet<usize> {
     if source.source_kind != SourceKind::Apache || apache_listener(source, scope).is_err() {
         return BTreeSet::new();
@@ -2221,10 +3074,10 @@ pub(super) fn inactive_redirect_filesystem_rules(
     let Ok(names) = names::selected(source, scope, ordered_names) else {
         return BTreeSet::new();
     };
-    let Ok(mut redirects) = redirects::plan(source, scope, ids) else {
+    let Ok(mut redirects) = redirects::plan_with_policy(source, scope, ids, v2_headers) else {
         return BTreeSet::new();
     };
-    match rewrite_redirects(source, scope, ids, rewrite_policy, &names) {
+    match rewrite_redirects(source, scope, ids, rewrite_policy, &names, v2_headers) {
         Ok(rewrites) => redirects.extend(rewrites),
         Err(_) => return BTreeSet::new(),
     }
@@ -2288,7 +3141,7 @@ fn build_plan(
         );
     }
     if let Some(policy) = selection.proxy_shadow_policy.as_deref()
-        && (policy != shadowed_proxy::POLICY || !shadowed_proxy_qualified)
+        && (!shadowed_proxy::supported_policy(policy) || !shadowed_proxy_qualified)
     {
         return Err(issue(
             scope,
@@ -2323,39 +3176,52 @@ fn build_plan(
             .collect::<Vec<_>>()
     });
     let ids = charset_content_ids.as_deref().unwrap_or(ids);
+    let mut static_error_docs = None;
     if let Some(policy) = selection.error_response_policy.as_deref() {
-        if policy != error_responses::POLICY || source.source_kind != SourceKind::Apache {
-            return Err(issue(
-                scope,
-                Some(scope),
-                "E_ERROR_RESPONSE_CONTRACT",
-                "native error replacement requires Apache-only zubio_redirect_errors_v1",
-            ));
-        }
-        if !selection
-            .redirect_phase_policy
-            .as_deref()
-            .is_some_and(early_redirect::policy)
-            || !early_redirect_qualified
-        {
-            return Err(issue(
-                scope,
-                Some(scope),
-                "E_ERROR_RESPONSE_SCOPE",
-                "native error replacement requires a complete explicit literal early root-redirect proof",
-            ));
+        if policy == error_responses::STATIC_POLICY {
+            static_error_docs = error_responses::static_plan(source, scope, ids, &selection)?;
+        } else {
+            if policy != error_responses::POLICY || source.source_kind != SourceKind::Apache {
+                return Err(issue(
+                    scope,
+                    Some(scope),
+                    "E_ERROR_RESPONSE_CONTRACT",
+                    "native error replacement requires Apache-only zubio_redirect_errors_v1",
+                ));
+            }
+            if !selection
+                .redirect_phase_policy
+                .as_deref()
+                .is_some_and(early_redirect::policy)
+                || !early_redirect_qualified
+            {
+                return Err(issue(
+                    scope,
+                    Some(scope),
+                    "E_ERROR_RESPONSE_SCOPE",
+                    "native error replacement requires a complete explicit literal early root-redirect proof",
+                ));
+            }
         }
     }
     let native_error_rules = error_responses::rules(source, scope, ids, &selection)?;
-    let error_content_ids = (!native_error_rules.is_empty()).then(|| {
-        ids.iter()
-            .copied()
-            .filter(|id| !native_error_rules.contains(id))
-            .collect::<Vec<_>>()
-    });
+    let (error_documents, error_document_rules) = match static_error_docs {
+        Some(plan) => (plan.documents, plan.rules),
+        None => (Vec::new(), BTreeSet::new()),
+    };
+    let error_content_ids = (!native_error_rules.is_empty() || !error_document_rules.is_empty())
+        .then(|| {
+            ids.iter()
+                .copied()
+                .filter(|id| {
+                    !native_error_rules.contains(id) && !error_document_rules.contains(id)
+                })
+                .collect::<Vec<_>>()
+        });
     let ids = error_content_ids.as_deref().unwrap_or(ids);
     if let Some(policy) = selection.redirect_shadow_policy.as_deref() {
-        if policy != shadowed_redirects::POLICY || source.source_kind != SourceKind::Apache {
+        if !shadowed_redirects::supported_policy(policy) || source.source_kind != SourceKind::Apache
+        {
             return Err(issue(
                 scope,
                 Some(scope),
@@ -2363,9 +3229,18 @@ fn build_plan(
                 "shadowed redirect conversion requires Apache-only zubio_shadowed_redirect_v1",
             ));
         }
-        if selection.redirect_phase_policy.as_deref() != Some(early_redirect::POLICY)
-            || !early_redirect_qualified
-        {
+        let phase_ok = match policy {
+            shadowed_redirects::POLICY => {
+                selection.redirect_phase_policy.as_deref() == Some(early_redirect::POLICY)
+            }
+            shadowed_redirects::HTTPS_REWRITE_POLICY
+            | shadowed_redirects::ALIAS_BY_REWRITE_POLICY => matches!(
+                selection.redirect_phase_policy.as_deref(),
+                Some(early_redirect::HTTPS_POLICY | early_redirect::HTTPS_V2_POLICY)
+            ),
+            _ => false,
+        };
+        if !phase_ok || !early_redirect_qualified {
             return Err(issue(
                 scope,
                 Some(scope),
@@ -2393,7 +3268,10 @@ fn build_plan(
         }
     }
     if let Some(policy) = selection.proxy_authorization_policy.as_deref() {
-        if policy != "zubio_proxy_authorization_v1" || source.source_kind != SourceKind::Apache {
+        let auth_v2 = policy == "zubio_proxy_authorization_v2";
+        if (policy != "zubio_proxy_authorization_v1" && !auth_v2)
+            || source.source_kind != SourceKind::Apache
+        {
             return Err(issue(
                 scope,
                 Some(scope),
@@ -2401,10 +3279,13 @@ fn build_plan(
                 "proxy Authorization conversion requires Apache-only zubio_proxy_authorization_v1",
             ));
         }
-        if !authorization_qualified
-            || !(qualified_unchanged_root_http(source, scope, ids, &selection)
-                || qualified_admin_namespace(source, scope, ids, &selection))
-        {
+        let scope_ok = if auth_v2 {
+            qualified_closed_proxy_namespace(source, scope, ids, &selection)
+        } else {
+            qualified_unchanged_root_http(source, scope, ids, &selection)
+                || qualified_admin_namespace(source, scope, ids, &selection)
+        };
+        if !authorization_qualified || !scope_ok {
             return Err(issue(
                 scope,
                 Some(scope),
@@ -2458,36 +3339,69 @@ fn build_plan(
             "PHP retirement cannot change a mixed PHP namespace; application sites must retain explicit native PHP mappings",
         ));
     }
-    let admin_transport = admin_transport::plan(source, scope, ids, &selection)?;
+    let header_limit = tuning::header_limit_plan(source, scope, ids, &selection)?;
+    let proxy_tuning = tuning::proxy_tuning_plan(source, scope, ids, &selection)?;
+    let admin_transport = if proxy_tuning.is_some() {
+        None
+    } else {
+        admin_transport::plan(source, scope, ids, &selection)?
+    };
+    let options_preflight = tuning::options_preflight_plan(source, scope, ids, &selection)?;
+    let proxy_allowlist = tuning::proxy_allowlist_plan(source, scope, ids, &selection)?;
+    let compression_rules = tuning::compression_rules(source, scope, ids, &selection)?;
+    let internal_recursion_rules =
+        tuning::internal_recursion_rules(source, scope, ids, &selection)?;
+    let location_headers = tuning::location_headers_plan(source, scope, ids, &selection)?;
+    let (private_metadata_rules, private_metadata_headers) =
+        web_admin::standalone_private_metadata(source, scope, ids, &selection)?;
+    let proxy_aliases = proxy_aliases::plan(source, scope, ids, &selection)?;
     let mut web_admin = web_admin::plan(source, scope, ids, &selection)?;
     if web_admin.is_some() {
         web_admin::project(source, scope, ids, &selection)?;
     }
-    let admin_content_ids;
-    let ids = if let Some(admin) = &web_admin {
-        admin_content_ids = ids
-            .iter()
-            .copied()
-            .filter(|id| !admin.rules.contains(id) && !admin.private_rules.contains(id))
-            .collect::<Vec<_>>();
-        &admin_content_ids
-    } else {
-        ids
-    };
     let encoded_slashes = encoded_slashes::plan(source, scope, ids, &selection)?;
     let ssi_metadata = ssi_plan(source, scope, ids, &selection)?;
     let url_local = url_local_plan(source, scope, ids, &selection)?;
-    let url_content_ids;
-    let ids = if let Some(policy) = &url_local {
-        url_content_ids = ids
-            .iter()
-            .copied()
-            .filter(|id| !policy.rules.contains(id))
-            .collect::<Vec<_>>();
-        &url_content_ids
-    } else {
-        ids
-    };
+    let extra_projected: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            !web_admin
+                .as_ref()
+                .is_some_and(|admin| admin.rules.contains(id) || admin.private_rules.contains(id))
+                && !url_local.as_ref().is_some_and(|p| p.rules.contains(id))
+                && !options_preflight
+                    .as_ref()
+                    .is_some_and(|p| p.rules.contains(id))
+                && !proxy_allowlist
+                    .as_ref()
+                    .is_some_and(|p| p.rules.contains(id))
+                && !proxy_aliases
+                    .as_ref()
+                    .is_some_and(|p| p.rules.contains(id))
+                && !location_headers
+                    .as_ref()
+                    .is_some_and(|p| p.rules.contains(id))
+                && !compression_rules.contains(id)
+                && !internal_recursion_rules.contains(id)
+                && !private_metadata_rules.contains(id)
+        })
+        .collect();
+    let ids = extra_projected.as_slice();
+    let v2_headers =
+        selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
+    if selection
+        .response_header_policy
+        .as_deref()
+        .is_some_and(|p| p != response_headers::V2_POLICY)
+    {
+        return Err(issue(
+            scope,
+            Some(scope),
+            "E_HEADER_CONTRACT",
+            "unknown response_header_policy; require zubio_response_headers_v2",
+        ));
+    }
     let Selection {
         public_origin: origin,
         tls: tls_deployment,
@@ -2502,6 +3416,7 @@ fn build_plan(
         proxy_charset_policy,
         proxy_mime_policy,
         body_policy,
+        site_body_bytes,
         request_header_policy,
         proxy_environment_policy,
         balancer_policy,
@@ -2510,7 +3425,7 @@ fn build_plan(
         name_policy,
         ..
     } = selection;
-    let php_application =
+    let mut php_application =
         php::application::plan(source, scope, ids, php_deployment.as_ref(), files.as_mut())?;
     let application_content_ids;
     let ids = if let Some(application) = &php_application {
@@ -2536,6 +3451,7 @@ fn build_plan(
         ids,
         redirect_rewrite_policy.as_deref(),
         &site_names,
+        v2_headers,
     )?;
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let mapped_paths = proxy_policy.as_deref() == Some("zubio_proxy_paths_v1");
@@ -2601,30 +3517,58 @@ fn build_plan(
     }
     let content_ids = content_ids(ids, &rewrite_redirect);
     let mut proxies = if mapped_paths {
-        paths::plan(
+        paths::plan_with_options(
             source,
             scope,
             &content_ids,
             balancer_policy.as_deref(),
             websocket_policy.as_deref(),
             proxy_reverse_policy.as_deref(),
+            v2_headers,
         )?
     } else {
         vec![]
     };
-    if let Some(pool) = http_pool
-        && (proxies.len() != 1 || !proxies[0].set_literal_pool(pool.pool))
-    {
-        return Err(issue(
-            scope,
-            Some(pool.rule),
-            "E_HTTP_POOL_SCOPE",
-            "literal worker policy has no single unchanged non-upgrade root HTTP mapping",
-        ));
+    if let Some(pool) = http_pool {
+        if !pool.v2 {
+            let Some((&rule_id, opts)) = pool.rules.iter().next() else {
+                return Err(fail("E_HTTP_POOL_SCOPE", "missing HTTP pool proof"));
+            };
+            if proxies.len() != 1 || !proxies[0].set_literal_pool(opts.pool.clone()) {
+                return Err(issue(
+                    scope,
+                    Some(rule_id),
+                    "E_HTTP_POOL_SCOPE",
+                    "literal worker policy has no single unchanged non-upgrade root HTTP mapping",
+                ));
+            }
+        } else {
+            let mut matched = 0usize;
+            for proxy in &mut proxies {
+                if let Some(opts) = pool.rules.get(&proxy.pass_rule) {
+                    proxy.apply_pool_options(opts);
+                    matched += 1;
+                }
+            }
+            if matched != pool.rules.len() {
+                return Err(fail(
+                    "E_HTTP_POOL_SCOPE",
+                    "literal HTTP pool options could not bind to every qualified ProxyPass route",
+                ));
+            }
+        }
+    }
+    if let Some(allowlist) = &proxy_allowlist {
+        allowlist.verify_proxies(scope, &mut proxies)?;
     }
     if let Some(transport) = &admin_transport {
         for proxy in &mut proxies {
             proxy.inherit_balanced_response_timeout(transport.proxy_seconds);
+        }
+    }
+    if let Some(seconds) = proxy_tuning.as_ref().and_then(|p| p.proxy_seconds) {
+        for proxy in &mut proxies {
+            proxy.inherit_response_timeout(seconds);
         }
     }
     if let Some(admin) = &mut web_admin {
@@ -2734,10 +3678,15 @@ fn build_plan(
         ));
     }
     names::validate_origin(source, scope, &origin_uri)?;
-    let mut redirects = redirects::plan(source, scope, ids)?;
+    let v2_redirects = redirect_policy.as_deref() == Some(redirects::V2_POLICY);
+    let mut redirects =
+        redirects::plan_with_options(source, scope, ids, v2_headers, v2_redirects)?;
     redirects.append(&mut rewrite_redirect);
     if (!redirects.is_empty() || redirect_policy.is_some())
-        && redirect_policy.as_deref() != Some("zubio_redirect_v1")
+        && !matches!(
+            redirect_policy.as_deref(),
+            Some("zubio_redirect_v1" | redirects::V2_POLICY)
+        )
     {
         return Err(fail(
             "E_REDIRECT_CONTRACT",
@@ -2754,7 +3703,17 @@ fn build_plan(
             "administration cannot be combined with competing source redirects",
         ));
     }
-    let (mut access, access_rules) = access::plan(source, scope, ids, &levels)?;
+    let ws_loc_rules = tuning::websocket_location_plan(source, scope, ids, websocket_policy.as_deref())
+        .ok()
+        .flatten()
+        .map(|p| p.rules)
+        .unwrap_or_default();
+    let access_ids: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !ws_loc_rules.contains(id))
+        .collect();
+    let (mut access, access_rules) = access::plan(source, scope, &access_ids, &levels)?;
     let root_http_charset = files.is_none()
         && php_deployment.is_none()
         && root_redirect.is_none()
@@ -2775,6 +3734,15 @@ fn build_plan(
         || proxies
             .first()
             .is_some_and(paths::Plan::unchanged_root_http);
+    let closed_proxy_v2 = files.is_none()
+        && php_deployment.is_none()
+        && root_redirect.is_none()
+        && redirects.iter().all(|r| !r.hosts.is_empty())
+        && (proxy_allowlist.is_some()
+            || (mapped_paths
+                && proxies.len() == 1
+                && proxies[0].root_any_http()
+                && !proxies[0].target_url_is_ws()));
     let mime = mime::plan(
         source,
         scope,
@@ -2782,10 +3750,13 @@ fn build_plan(
         proxy_mime_policy.as_deref(),
         if proxy_mime_policy.as_deref() == Some("zubio_web_admin_mime_v1") {
             web_admin.is_some() && proxies.len() == 1 && proxies[0].root_balanced_namespace()
+        } else if proxy_mime_policy.as_deref() == Some("zubio_proxy_mime_v2") {
+            closed_proxy_v2
         } else {
             root_http_charset && unchanged_root
         },
     )?;
+    let mut protected_dir_guards = Vec::new();
     let (mut handler, file_rules) = if let Some(root) = root_redirect {
         if files.is_some()
             || static_files::present(
@@ -2832,19 +3803,38 @@ fn build_plan(
         // Only independently qualified proxy translations leave the filesystem
         // planning view. Keep all other declarations (including headers, access,
         // contexts and unclaimed translations) and the original report intact.
-        let file_ids = (files.alias_policy.as_deref() == Some("zubio_alias_directories_v1")
+        let alias_v2 = files.alias_policy.as_deref() == Some(static_files::ALIAS_V2);
+        let php_app_mixed = php_application.is_some() && (!proxies.is_empty() || !redirects.is_empty());
+        let file_ids = ((files.alias_policy.as_deref() == Some("zubio_alias_directories_v1")
             && !proxies.is_empty())
+            || alias_v2
+            || php_app_mixed)
         .then(|| {
             ids.iter()
                 .copied()
                 .filter(|id| {
                     !rule(source, *id).is_some_and(|r| {
-                        matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse")
-                            && proxies.iter().any(|proxy| proxy.rules.contains(id))
+                        (matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse")
+                            && proxies.iter().any(|proxy| proxy.rules.contains(id)))
+                            || ((alias_v2 || php_app_mixed)
+                                && matches!(
+                                    name(source, r).as_str(),
+                                    "redirect"
+                                        | "redirectmatch"
+                                        | "redirectpermanent"
+                                        | "redirecttemp"
+                                )
+                                && redirects.iter().any(|redir| redir.rules.contains(id)))
                     })
                 })
                 .collect::<Vec<_>>()
         });
+        protected_dir_guards = static_files::protected_directory_guards(
+            source,
+            scope,
+            file_ids.as_deref().unwrap_or(ids),
+            &files,
+        );
         let (plan, rules) = static_files::plan(
             source,
             scope,
@@ -2852,7 +3842,9 @@ fn build_plan(
             &levels,
             files,
         )?;
-        if !plan.aliases.is_empty() && (php_deployment.is_some() || !redirects.is_empty()) {
+        if !plan.aliases.is_empty()
+            && (php_deployment.is_some() || (!alias_v2 && !redirects.is_empty()))
+        {
             return Err(fail(
                 "E_ALIAS_PHASE",
                 "directory alias conversion requires a static namespace without PHP or early redirect routes",
@@ -2861,6 +3853,18 @@ fn build_plan(
         if plan.aliases.iter().any(|alias| {
             let base = alias.path.trim_end_matches('/');
             proxies.iter().any(|proxy| {
+                if alias_v2
+                    && !alias.exact
+                    && proxy.path.len() > alias.path.len()
+                    && crate::routing::path_prefix(&proxy.path, &alias.path)
+                {
+                    // Proxy prefix is strictly more specific than the directory alias:
+                    // Apache mod_proxy and Zubio longest-prefix agree identically.
+                    return false;
+                }
+                if alias_v2 && alias.exact {
+                    return crate::routing::path_prefix(&alias.path, &proxy.path);
+                }
                 // Both source mappings use component boundaries. Keep the
                 // bare directory redirect in the alias namespace as well.
                 crate::routing::path_prefix(base, &proxy.path)
@@ -2875,18 +3879,21 @@ fn build_plan(
         if let Some(policy) = &plan.access_files {
             if php_deployment.is_some() && php_application.is_none()
                 || !policy.directories.is_empty() && php_application.is_some()
-                || !proxies.is_empty()
-                || !redirects.is_empty()
+                || (!policy.static_htaccess
+                    && !policy.php_htaccess
+                    && (!proxies.is_empty() || !redirects.is_empty()))
             {
                 return Err(fail(
                     "E_ACCESS_FILE_PHASE",
                     "access snapshots require one static namespace without PHP, proxy or early redirect handlers",
                 ));
             }
-            access = config::Access {
-                allow: policy.root.allow.clone(),
-                deny: policy.root.deny.clone(),
-            };
+            if !policy.static_htaccess && !policy.php_htaccess {
+                access = config::Access {
+                    allow: policy.root.allow.clone(),
+                    deny: policy.root.deny.clone(),
+                };
+            }
         }
         if plan.basic_auth.is_some()
             && (!proxies.is_empty() || redirects.iter().any(|r| !r.hosts.is_empty()))
@@ -2911,7 +3918,7 @@ fn build_plan(
             ));
         }
         if mapped_paths {
-            if !proxies.iter().any(|plan| plan.path == "/") {
+            if proxy_allowlist.is_none() && !proxies.iter().any(|plan| plan.path == "/") {
                 return Err(fail(
                     "E_STATIC_CONTRACT",
                     "partial proxy mappings require an explicit static root for the remaining namespace",
@@ -2922,16 +3929,71 @@ fn build_plan(
             (proxy_handler(source, scope, ids, &levels)?, BTreeSet::new())
         }
     };
-    let (response_headers, header_rules) = match &mut handler {
+    let (mut response_headers, header_rules) = match &mut handler {
         HandlerPlan::Redirect(root) => (
             std::mem::take(&mut root.response_headers),
             std::mem::take(&mut root.header_rules),
         ),
         HandlerPlan::Static(files) => {
-            response_headers::plan(source, scope, ids, &files.policy_levels)?
+            response_headers::plan_with_policy(source, scope, ids, &files.policy_levels, v2_headers)?
         }
-        _ => response_headers::plan(source, scope, ids, &levels)?,
+        _ => response_headers::plan_with_policy(source, scope, ids, &levels, v2_headers)?,
     };
+    let mut query_guards = Vec::new();
+    let mut well_known = Vec::new();
+    if let HandlerPlan::Static(files) = &mut handler
+        && let Some(policy) = &mut files.access_files
+    {
+        if policy.static_htaccess {
+            query_guards = std::mem::take(&mut policy.query_guards);
+            for mut redir in std::mem::take(&mut policy.redirects) {
+                if redir.response_headers.is_empty() && !response_headers.is_empty() {
+                    redir.response_headers = response_headers
+                        .iter()
+                        .map(|h| config::ResponseHeader {
+                            name: h.name.clone(),
+                            operation: h.operation,
+                            value: h.value.clone(),
+                            statuses: h.statuses.clone(),
+                        })
+                        .collect();
+                }
+                redirects.push(redir);
+            }
+        }
+        if policy.php_htaccess {
+            well_known.extend(std::mem::take(&mut policy.well_known));
+            for h in std::mem::take(&mut policy.extra_response_headers) {
+                if !response_headers
+                    .iter()
+                    .any(|existing| existing.name.eq_ignore_ascii_case(&h.name))
+                {
+                    response_headers.push(h);
+                }
+            }
+            if let Some(app) = &mut php_application {
+                if policy.strip_trailing_slash {
+                    app.strip_trailing_slash = true;
+                }
+                if policy.front_controller {
+                    app.front_controller = true;
+                }
+                app.rewrites
+                    .extend(std::mem::take(&mut policy.fastcgi_rewrites));
+                if !policy.extra_env.is_empty() {
+                    let mut merged: BTreeMap<String, String> = app
+                        .environment
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    for (k, v) in std::mem::take(&mut policy.extra_env) {
+                        merged.insert(k, v);
+                    }
+                    app.environment = config::FastcgiEnvironment::from(merged);
+                }
+            }
+        }
+    }
     if php_deployment.is_some()
         && matches!(&handler, HandlerPlan::Static(files) if files.basic_auth.is_some())
     {
@@ -2941,8 +4003,11 @@ fn build_plan(
         ));
     }
     let php = if php_application.is_some() {
-        if !proxies.is_empty()
-            || !redirects.is_empty()
+        let allowed_redirects = redirects.is_empty() || (v2_redirects && redirects.iter().all(|r| r.exact));
+        let allowed_proxies = proxies.is_empty()
+            || (mapped_paths && !proxies.iter().any(|p| p.path == "/"));
+        if !allowed_proxies
+            || !allowed_redirects
             || !matches!(&handler, HandlerPlan::Static(files) if files.aliases.is_empty() && files.basic_auth.is_none() && files.access_files.as_ref().is_none_or(|p| p.directories.is_empty()))
         {
             return Err(fail(
@@ -2964,11 +4029,40 @@ fn build_plan(
             php_deployment,
         )?
     };
+    let mut location_header_rules = BTreeSet::new();
+    if let Some(loc_plan) = location_headers {
+        location_header_rules = loc_plan.rules;
+        for loc in &loc_plan.locations {
+            for proxy in &mut proxies {
+                if crate::routing::path_prefix(&proxy.path, &loc.prefix) {
+                    proxy.append_headers(&loc.headers, &loc.header_rules);
+                }
+            }
+            if let HandlerPlan::Static(files) = &mut handler {
+                for mount in &mut files.aliases {
+                    if crate::routing::path_prefix(&mount.path, &loc.prefix) {
+                        for h in &loc.headers {
+                            mount.response_headers.push(config::ResponseHeader {
+                                name: h.name.clone(),
+                                operation: h.operation,
+                                value: h.value.clone(),
+                                statuses: h.statuses.clone(),
+                            });
+                        }
+                        mount.header_rules.extend(&loc.header_rules);
+                    }
+                }
+            }
+        }
+    }
     if proxies.iter().any(|proxy| {
         redirects.iter().any(|redirect| {
             redirect.hosts.is_empty()
-                && (redirect.path.starts_with(&proxy.path)
-                    || proxy.path.starts_with(&redirect.path))
+                && if redirect.exact {
+                    crate::routing::path_prefix(&redirect.path, &proxy.path)
+                } else {
+                    redirect.path.starts_with(&proxy.path) || proxy.path.starts_with(&redirect.path)
+                }
         }) || php
             .iter()
             .any(|entry| entry.path.starts_with(&proxy.path) || proxy.path.starts_with(&entry.path))
@@ -2995,13 +4089,16 @@ fn build_plan(
         }
     }
     if ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
-        response_headers::supports(source, r)
+        (response_headers::supports(source, r) || (v2_headers && response_headers::supports_v2(source, r)))
             && !header_rules.contains(&r.id)
             && !redirects
                 .iter()
                 .any(|plan| plan.header_rules.contains(&r.id))
             && !php.iter().any(|plan| plan.header_rules.contains(&r.id))
             && !proxies.iter().any(|plan| plan.header_rules.contains(&r.id))
+            && !proxy_aliases
+                .as_ref()
+                .is_some_and(|p| p.mounts.iter().any(|m| m.header_rules.contains(&r.id)))
             && !matches!(&handler, HandlerPlan::Static(files) if files.aliases.iter().any(|mount| mount.header_rules.contains(&r.id)))
     }) {
         return Err(fail(
@@ -3010,9 +4107,24 @@ fn build_plan(
         ));
     }
     let tunnels = tunnels::plan(source.source_kind, scope, proxy_tunnels, &handler, &proxies)?;
-    let body_limit = body_limits::plan(source, scope, ids, body_policy.as_deref())?;
+    let mut body_limit =
+        body_limits::plan(source, scope, ids, body_policy.as_deref(), site_body_bytes)?;
+    if let Some(allowlist) = &proxy_allowlist {
+        if body_limit.is_some() {
+            return Err(fail(
+                "E_BODY_LIMIT_PHASE",
+                "allowlist body limit cannot be combined with a separate body_policy",
+            ));
+        }
+        body_limit = Some(body_limits::Plan {
+            bytes: allowlist.body_bytes,
+            rules: allowlist.body_rules.clone(),
+        });
+    }
     if body_limit.is_some()
-        && (matches!(handler, HandlerPlan::Redirect(_)) || !redirects.is_empty())
+        && (matches!(handler, HandlerPlan::Redirect(_))
+            || (!redirects.is_empty()
+                && (!v2_redirects || redirects.iter().any(|r| !r.exact))))
     {
         return Err(fail(
             "E_BODY_LIMIT_PHASE",
@@ -3029,23 +4141,37 @@ fn build_plan(
         || matches!(handler, HandlerPlan::Absent)
             && proxies.len() == 1
             && proxies[0].fixed_root_http();
+    let root_http_ws = matches!(handler, HandlerPlan::Absent)
+        && proxies.len() == 1
+        && proxies[0].root_http_with_optional_ws();
+    let request_header_eligible = match request_header_policy.as_deref() {
+        Some(request_headers::IDENTITY_V2_POLICY | request_headers::DOCS_IDENTITY_POLICY) => {
+            (root_http || root_http_ws) && redirects.is_empty() && php.is_empty()
+        }
+        Some(request_headers::XFF_POLICY) => {
+            (closed_proxy_v2 || root_http || root_http_ws) && php.is_empty()
+        }
+        _ => {
+            root_http
+                && redirects.is_empty()
+                && php.is_empty()
+                && (!matches!(
+                    request_header_policy.as_deref(),
+                    Some(
+                        request_headers::FIXED_HOST_POLICY
+                            | request_headers::DERIVED_POLICY
+                            | request_headers::CLIENT_IP_POLICY
+                    )
+                ) || unchanged_root)
+        }
+    };
     let request_headers = request_headers::plan(
         source,
         scope,
         ids,
         request_header_policy.as_deref(),
         &origin_uri,
-        root_http
-            && redirects.is_empty()
-            && php.is_empty()
-            && (!matches!(
-                request_header_policy.as_deref(),
-                Some(
-                    request_headers::FIXED_HOST_POLICY
-                        | request_headers::DERIVED_POLICY
-                        | request_headers::CLIENT_IP_POLICY
-                )
-            ) || unchanged_root),
+        request_header_eligible,
     )?;
     if let Some(fixed_host) = request_headers
         .as_ref()
@@ -3076,16 +4202,27 @@ fn build_plan(
             "reverse aliases require one fixed root HTTP proxy without mixed file/PHP/upgrade/redirect phases",
         ));
     }
+    let env_eligible = match proxy_environment_policy.as_deref() {
+        Some("zubio_web_admin_environment_v1") => {
+            web_admin.is_some() && proxies.len() == 1 && proxies[0].root_balanced_namespace()
+        }
+        Some(environment::MODERN_HTTP11_POLICY) => {
+            (root_http || root_http_ws) && redirects.is_empty() && php.is_empty()
+        }
+        _ => {
+            (root_http
+                || (root_http_ws
+                    && websocket_policy.as_deref() == Some(tuning::WS_LOCATION_POLICY)))
+                && redirects.is_empty()
+                && php.is_empty()
+        }
+    };
     let environment = environment::plan(
         source,
         scope,
         ids,
         proxy_environment_policy.as_deref(),
-        if proxy_environment_policy.as_deref() == Some("zubio_web_admin_environment_v1") {
-            web_admin.is_some() && proxies.len() == 1 && proxies[0].root_balanced_namespace()
-        } else {
-            root_http && redirects.is_empty() && php.is_empty()
-        },
+        env_eligible,
     )?;
     if environment.as_ref().is_some_and(|env| env.close) {
         if let HandlerPlan::Proxy { pool, .. } = &mut handler {
@@ -3095,6 +4232,11 @@ fn build_plan(
                 proxy.close_pool();
             }
         }
+    }
+    if let Some(seconds) = proxy_tuning.as_ref().and_then(|p| p.proxy_seconds)
+        && let HandlerPlan::Proxy { pool, .. } = &mut handler
+    {
+        pool.response_timeout_seconds.get_or_insert(seconds);
     }
     Ok(Plan {
         scope,
@@ -3117,8 +4259,18 @@ fn build_plan(
         php,
         php_application,
         proxies,
+        proxy_aliases,
         web_admin,
         admin_transport,
+        header_limit,
+        proxy_tuning,
+        options_preflight,
+        proxy_allowlist,
+        compression_rules,
+        internal_recursion_rules,
+        query_guards,
+        private_metadata_rules,
+        private_metadata_headers,
         read_only,
         tunnels,
         body_limit,
@@ -3131,6 +4283,11 @@ fn build_plan(
         tls_security,
         encoded_slashes,
         native_error_rules,
+        error_documents,
+        error_document_rules,
+        location_header_rules,
+        protected_dir_guards,
+        well_known,
         retired_packages,
         slash_rules: ids
             .iter()
@@ -3481,8 +4638,18 @@ fn fallback_inner(
         php: vec![],
         php_application: None,
         proxies: vec![],
+        proxy_aliases: None,
         web_admin: None,
         admin_transport: None,
+        header_limit: None,
+        proxy_tuning: None,
+        options_preflight: None,
+        proxy_allowlist: None,
+        compression_rules: BTreeSet::new(),
+        internal_recursion_rules: BTreeSet::new(),
+        query_guards: vec![],
+        private_metadata_rules: BTreeSet::new(),
+        private_metadata_headers: BTreeSet::new(),
         read_only: None,
         tunnels: tunnels::Map::new(),
         slash_rules: BTreeSet::new(),
@@ -3496,6 +4663,11 @@ fn fallback_inner(
         tls_security: None,
         encoded_slashes: None,
         native_error_rules: BTreeSet::new(),
+        error_documents: vec![],
+        error_document_rules: BTreeSet::new(),
+        location_header_rules: BTreeSet::new(),
+        protected_dir_guards: vec![],
+        well_known: vec![],
         retired_packages: None,
     })
 }
@@ -3657,7 +4829,7 @@ pub(super) struct RuntimeTarget<'a> {
 }
 
 pub(super) fn acme_http01_eligible(plan: &Plan) -> bool {
-    matches!(plan.handler, HandlerPlan::Redirect(_))
+    matches!(&plan.handler, HandlerPlan::Redirect(r) if !r.status_only)
         && plan.certificate.is_none()
         && plan.redirects.is_empty()
         && plan.php.is_empty()
@@ -3674,6 +4846,7 @@ pub(super) fn emit(
     bindings: Option<&BTreeMap<usize, String>>,
     limits: Option<&config::Limits>,
     journal_logging: bool,
+    shared_static_mime: bool,
     plans: &[Plan],
 ) -> io::Result<String> {
     let directory = runtime
@@ -3712,17 +4885,18 @@ pub(super) fn emit(
         text.push('\n');
         numeric_table(&mut text, 0, "limits", limits)?;
     }
-    let mut emitted_mime = BTreeMap::new();
+    let mut emitted_mime: BTreeMap<String, std::sync::Arc<BTreeMap<String, String>>> =
+        BTreeMap::new();
     for plan in plans {
-        if let Some(mime) = &plan.mime {
-            if let Some(previous) = emitted_mime.insert(&mime.name, &mime.types) {
-                if previous != &mime.types {
+        for (table_name, types) in plan.shared_mime_tables(shared_static_mime) {
+            if let Some(previous) = emitted_mime.get(&table_name) {
+                if previous != &types {
                     return Err(io::Error::other("conflicting MIME identity"));
                 }
                 continue;
             }
-            text.push_str(&format!("\nmime_table {} {{\n", config::quote(&mime.name)));
-            for (ext, kind) in mime.types.iter() {
+            text.push_str(&format!("\nmime_table {} {{\n", config::quote(&table_name)));
+            for (ext, kind) in types.iter() {
                 text.push_str(&format!(
                     "    {} {}\n",
                     config::quote(ext),
@@ -3730,6 +4904,7 @@ pub(super) fn emit(
                 ));
             }
             text.push_str("}\n");
+            emitted_mime.insert(table_name, types);
         }
     }
     for plan in plans {
@@ -3799,23 +4974,36 @@ pub(super) fn emit(
         let acme = runtime
             .acme_http01
             .filter(|p| p.scopes.contains(&plan.scope));
+        let mut wk_entries: Vec<&str> = Vec::new();
         if acme.is_some() {
-            text.push_str(&format!(
-                "    well_known {}\n",
-                config::quote(super::acme_http01::PREFIX)
-            ));
+            wk_entries.push(super::acme_http01::PREFIX);
         }
-        if plan.encoded_slashes.is_some() {
-            text.push_str("    preserve_encoded_slashes true\n");
+        for p in &plan.well_known {
+            if !wk_entries.contains(&p.as_str()) {
+                wk_entries.push(p.as_str());
+            }
+        }
+        if !wk_entries.is_empty() {
+            let quoted = wk_entries
+                .into_iter()
+                .map(config::quote)
+                .collect::<Vec<_>>()
+                .join(" ");
+            text.push_str(&format!("    well_known {quoted}\n"));
+        }
+        if let Some(es) = &plan.encoded_slashes {
+            text.push_str(&format!("    preserve_encoded_slashes {}\n", es.preserve));
         } else if matches!(&plan.handler, HandlerPlan::Static(files) if !files.separator_rules.is_empty())
         {
             text.push_str("    preserve_encoded_slashes false\n");
         }
-        if let Some(admin) = &plan.web_admin
-            && !admin.private_headers.is_empty()
-        {
-            let headers: Vec<_> = admin
-                .private_headers
+        let mut private_headers = BTreeSet::new();
+        if let Some(admin) = &plan.web_admin {
+            private_headers.extend(admin.private_headers.iter().cloned());
+        }
+        private_headers.extend(plan.private_metadata_headers.iter().cloned());
+        if !private_headers.is_empty() {
+            let headers: Vec<_> = private_headers
                 .iter()
                 .map(|name| config::ResponseHeader {
                     name: name.clone(),
@@ -3856,21 +5044,38 @@ pub(super) fn emit(
                 config::quote(&policy.page.body)
             ));
         }
-        if let Some(policy) = &plan.url_local {
-            for guard in &policy.guards {
-                text.push_str(&format!(
-                    "    url_access {} local\n",
-                    config::quote(&guard.prefix)
-                ));
-            }
+        for doc in &plan.error_documents {
+            text.push_str(&format!(
+                "    error_document {} {}\n",
+                doc.status,
+                config::quote(&doc.path)
+            ));
         }
-        if let Some(application) = &plan.php_application {
-            for guard in &application.guards {
+        for guard in &plan.query_guards {
+            let params = guard
+                .require_all_params
+                .iter()
+                .map(|p| config::quote(p))
+                .collect::<Vec<_>>()
+                .join(" ");
+            text.push_str(&format!(
+                "    query_guard {} {} {params}\n",
+                guard.status,
+                config::quote(&guard.exact_path),
+            ));
+        }
+        for guard in plan.merged_url_access() {
+            if guard.all_denied {
                 text.push_str(&format!(
                     "    url_access {} all_denied {{\n        match_kind {}\n        case_insensitive {}\n    }}\n",
                     config::quote(&guard.prefix),
                     guard.kind,
                     guard.insensitive
+                ));
+            } else {
+                text.push_str(&format!(
+                    "    url_access {} local\n",
+                    config::quote(&guard.prefix)
                 ));
             }
         }
@@ -3905,16 +5110,18 @@ pub(super) fn emit(
                 config::quote(user_file)
             ));
         }
-        if plan.body_limit.is_some() || plan.admin_transport.is_some() {
+        let keepalive_requests = plan
+            .admin_transport
+            .as_ref()
+            .map(|t| t.requests)
+            .or_else(|| plan.proxy_tuning.as_ref().and_then(|t| t.requests));
+        if plan.body_limit.is_some() || keepalive_requests.is_some() {
             text.push_str("    limits {\n");
             if let Some(body) = &plan.body_limit {
                 text.push_str(&format!("        body_bytes {}\n", body.bytes));
             }
-            if let Some(transport) = &plan.admin_transport {
-                text.push_str(&format!(
-                    "        http1_keepalive_requests {}\n",
-                    transport.requests
-                ));
+            if let Some(requests) = keepalive_requests {
+                text.push_str(&format!("        http1_keepalive_requests {requests}\n"));
             }
             text.push_str("    }\n");
         }
@@ -3987,9 +5194,10 @@ pub(super) fn emit(
                             application,
                             files,
                             &format!("php_application_{}", plan.scope),
+                            shared_static_mime,
                         )?
                     } else {
-                        static_files::emit(files, false)?
+                        static_files::emit(files, false, shared_static_mime)?
                     })
                 }
                 HandlerPlan::Redirect(redirect) => {
@@ -4043,6 +5251,19 @@ pub(super) fn emit(
                             .is_some_and(|headers| !headers.port_rules.is_empty())
                         {
                             text.push_str("            forwarded_port_header true\n");
+                        }
+                        if let Some(headers) = &plan.request_headers
+                            && !headers.strip_request_headers.is_empty()
+                        {
+                            let stripped = headers
+                                .strip_request_headers
+                                .iter()
+                                .map(|h| config::quote(h))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            text.push_str(&format!(
+                                "            strip_request_headers {stripped}\n"
+                            ));
                         }
                         text.push_str(&format!(
                             "            request_target {}\n            authority_policy {}\n",
@@ -4098,6 +5319,22 @@ pub(super) fn emit(
             )?);
             text.push_str("    }\n");
         }
+        if plan.options_preflight.is_some() {
+            text.push_str("\n    route \"/\" {\n        methods \"OPTIONS\"\n");
+            emit_headers(
+                &mut text,
+                8,
+                &plan.response_headers,
+                !plan.header_rules.is_empty(),
+            )?;
+            emit_access(&mut text, &plan.access, !plan.access_rules.is_empty())?;
+            text.push_str("        status 200\n    }\n");
+        }
+        let strip_headers = plan
+            .request_headers
+            .as_ref()
+            .map(|h| h.strip_request_headers.as_slice())
+            .unwrap_or(&[]);
         let site_proxy_options = paths::SiteProxyOptions {
             omit_shtml_etag: plan.ssi_metadata.is_some(),
             mime_table: plan.mime.as_ref().map(|m| m.name.as_str()),
@@ -4110,6 +5347,7 @@ pub(super) fn emit(
                 .request_headers
                 .as_ref()
                 .is_some_and(|headers| !headers.port_rules.is_empty()),
+            strip_request_headers: strip_headers,
         };
         for (index, entry) in plan.proxies.iter().enumerate() {
             paths::emit_route(
@@ -4119,8 +5357,8 @@ pub(super) fn emit(
                 &site_proxy_options,
             )?;
         }
-        if let HandlerPlan::Static(files) = &plan.handler {
-            for mount in &files.aliases {
+        if let Some(aliases) = &plan.proxy_aliases {
+            for mount in &aliases.mounts {
                 text.push_str(&format!("\n    route {} {{\n", config::quote(&mount.path)));
                 emit_headers(
                     &mut text,
@@ -4129,7 +5367,34 @@ pub(super) fn emit(
                     !mount.header_rules.is_empty(),
                 )?;
                 emit_access(&mut text, &plan.access, !plan.access_rules.is_empty())?;
-                text.push_str(&static_files::emit(&mount.files, true)?);
+                text.push_str(&static_files::emit(
+                    &mount.files,
+                    true,
+                    shared_static_mime,
+                )?);
+                text.push_str("    }\n");
+            }
+        }
+        if let HandlerPlan::Static(files) = &plan.handler {
+            for mount in &files.aliases {
+                let directive = if mount.exact { "exact" } else { "route" };
+                text.push_str(&format!(
+                    "\n    {directive} {} {{\n",
+                    config::quote(&mount.path)
+                ));
+                emit_headers(
+                    &mut text,
+                    8,
+                    &mount.response_headers,
+                    !mount.header_rules.is_empty(),
+                )?;
+                emit_access(&mut text, &plan.access, !plan.access_rules.is_empty())?;
+                text.push_str(&static_files::emit_with_file(
+                    &mount.files,
+                    !mount.exact,
+                    mount.file.as_deref(),
+                    shared_static_mime,
+                )?);
                 text.push_str("    }\n");
             }
         }
@@ -4148,7 +5413,7 @@ pub(super) fn emit(
                     !plan.header_rules.is_empty(),
                 )?;
                 emit_access(&mut text, &directory.access, true)?;
-                text.push_str(&static_files::emit(files, false)?);
+                text.push_str(&static_files::emit(files, false, shared_static_mime)?);
                 text.push_str("    }\n");
             }
         }
@@ -4189,6 +5454,9 @@ fn emit_endpoint(text: &mut String, endpoint: &Endpoint) -> io::Result<()> {
                 .to_str()
                 .ok_or_else(|| io::Error::other("socket path must be UTF-8"))?;
             text.push_str(&format!("    unix {}\n", config::quote(value)));
+        }
+        Endpoint::Host { host, port } => {
+            text.push_str(&format!("    host {} {port}\n", config::quote(host)));
         }
     }
     Ok(())

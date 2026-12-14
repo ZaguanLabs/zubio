@@ -2,7 +2,17 @@
 //! shared physical blocking quota; no credentials are logged or sent upstream
 //! until the gate has accepted them.
 
-use std::{collections::BTreeMap, ffi::OsString, io, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    io,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -15,10 +25,52 @@ const MAX_USERS: usize = 256;
 const MAX_USERNAME_BYTES: usize = 128;
 const MAX_PASSWORD_BYTES: usize = 72;
 const MAX_BCRYPT_COST: u32 = 12;
+const CACHE_MAX_ENTRIES: usize = 256;
+const CACHE_TTL: Duration = Duration::from_secs(30);
+const AUTH_WAIT: Duration = Duration::from_millis(50);
 
-/// Keep password hashing from consuming the complete filesystem work quota.
+/// Keep password hashing from consuming the complete filesystem work quota
+/// while avoiding tiny global bottlenecks on multi-core deployments.
 pub(crate) fn concurrency(blocking_tasks: u32) -> usize {
-    (blocking_tasks as usize / 2).clamp(1, 2)
+    (blocking_tasks as usize / 2).clamp(1, 8)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileFingerprint {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+    mode: u32,
+    uid: u32,
+}
+
+#[derive(Clone, Copy)]
+struct VerifiedEntry {
+    fingerprint: Option<FileFingerprint>,
+    expires: Instant,
+}
+
+pub(crate) struct PeerAuthGuard<'a> {
+    counter: &'a AtomicU32,
+}
+
+impl Drop for PeerAuthGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn try_acquire_peer_auth(counter: &AtomicU32) -> Option<PeerAuthGuard<'_>> {
+    counter
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            (current == 0).then_some(1)
+        })
+        .ok()
+        .map(|_| PeerAuthGuard { counter })
 }
 
 fn invalid() -> io::Error {
@@ -45,16 +97,45 @@ struct FileSource {
 }
 
 impl FileSource {
-    fn read(&self) -> io::Result<Database> {
+    fn open_checked(&self) -> io::Result<(std::fs::File, FileFingerprint)> {
         use std::os::unix::fs::MetadataExt;
         self.directory.verify_private()?;
         let file = self.directory.open(Path::new(&self.name))?;
-        let owner = file.metadata()?.uid();
-        if owner != 0 && owner != rustix::process::geteuid().as_raw() {
+        let meta = file.metadata()?;
+        let owner = meta.uid();
+        if !meta.is_file()
+            || meta.len() > MAX_FILE_BYTES
+            || meta.mode() & 0o077 != 0
+            || (owner != 0 && owner != rustix::process::geteuid().as_raw())
+        {
             return Err(invalid());
         }
+        let fingerprint = FileFingerprint {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+            mode: meta.mode(),
+            uid: owner,
+        };
+        Ok((file, fingerprint))
+    }
+
+    fn fingerprint(&self) -> io::Result<FileFingerprint> {
+        self.open_checked().map(|(_, fp)| fp)
+    }
+
+    fn read_with_fingerprint(&self) -> io::Result<(Database, FileFingerprint)> {
+        let (file, fingerprint) = self.open_checked()?;
         let bytes = crate::source::read_secret_file_bounded(file, MAX_FILE_BYTES)?;
-        Database::parse(&bytes)
+        Ok((Database::parse(&bytes)?, fingerprint))
+    }
+
+    fn read(&self) -> io::Result<Database> {
+        self.read_with_fingerprint().map(|(db, _)| db)
     }
 }
 
@@ -130,11 +211,20 @@ impl Database {
         self.source_bytes
     }
 
-    fn verify(&self, credentials: &Credentials) -> io::Result<bool> {
+    fn verify_with_fingerprint(
+        &self,
+        credentials: &Credentials,
+    ) -> io::Result<(bool, Option<FileFingerprint>)> {
         if let Some(source) = &self.source {
-            return Ok(source.read()?.verify_users(credentials));
+            let (db, fp) = source.read_with_fingerprint()?;
+            return Ok((db.verify_users(credentials), Some(fp)));
         }
-        Ok(self.verify_users(credentials))
+        Ok((self.verify_users(credentials), None))
+    }
+
+    #[cfg(test)]
+    fn verify(&self, credentials: &Credentials) -> io::Result<bool> {
+        self.verify_with_fingerprint(credentials).map(|(ok, _)| ok)
     }
 
     fn verify_users(&self, credentials: &Credentials) -> bool {
@@ -196,6 +286,8 @@ impl Credentials {
 pub(crate) struct Prepared {
     pub(crate) database: Arc<Database>,
     pub(crate) challenge: HeaderValue,
+    realm: String,
+    cache: Arc<Mutex<BTreeMap<[u8; 32], VerifiedEntry>>>,
 }
 impl Prepared {
     pub(crate) fn new(database: Arc<Database>, realm: &str) -> io::Result<Self> {
@@ -208,7 +300,67 @@ impl Prepared {
         Ok(Self {
             database,
             challenge,
+            realm: realm.to_owned(),
+            cache: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    fn cache_key(&self, credentials: &Credentials) -> [u8; 32] {
+        crate::digest::hmac_sha256(
+            crate::digest::process_key(),
+            &[
+                b"zubio-auth-cache-v1\0",
+                self.realm.as_bytes(),
+                b"\0",
+                &credentials.bytes[..credentials.separator],
+                b"\0",
+                credentials.password(),
+            ],
+        )
+    }
+
+    fn lookup_cached(&self, key: &[u8; 32], now: Instant) -> Option<VerifiedEntry> {
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = *cache.get(key)?;
+        if entry.expires <= now {
+            cache.remove(key);
+            return None;
+        }
+        Some(entry)
+    }
+
+    fn invalidate_key(&self, key: &[u8; 32], stale_fp: Option<FileFingerprint>) {
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.remove(key);
+        if let Some(fp) = stale_fp {
+            cache.retain(|_, entry| entry.fingerprint != Some(fp));
+        }
+    }
+
+    fn record_verified(
+        &self,
+        key: [u8; 32],
+        fingerprint: Option<FileFingerprint>,
+        now: Instant,
+    ) {
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        cache.retain(|_, entry| entry.expires > now);
+        if cache.len() >= CACHE_MAX_ENTRIES
+            && !cache.contains_key(&key)
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires)
+                .map(|(k, _)| *k)
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            key,
+            VerifiedEntry {
+                fingerprint,
+                expires: now + CACHE_TTL,
+            },
+        );
     }
 
     pub(crate) async fn check(
@@ -216,25 +368,65 @@ impl Prepared {
         headers: &HeaderMap,
         blocking: Arc<Semaphore>,
         authentication: Arc<Semaphore>,
+        peer_auth: Option<&AtomicU32>,
     ) -> Result<bool, StatusCode> {
         let Some(credentials) = Credentials::read(headers) else {
             return Ok(false);
         };
-        let auth_permit = authentication
-            .try_acquire_owned()
+        let key = self.cache_key(&credentials);
+        let now = Instant::now();
+        if let Some(entry) = self.lookup_cached(&key, now) {
+            if let Some(source) = self.database.source.clone() {
+                let permit = blocking
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                let current_fp = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    source.fingerprint()
+                })
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                match current_fp {
+                    Ok(fp) if entry.fingerprint == Some(fp) => return Ok(true),
+                    Ok(_) => {
+                        self.invalidate_key(&key, entry.fingerprint);
+                    }
+                    Err(_) => {
+                        self.invalidate_key(&key, entry.fingerprint);
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                }
+            } else {
+                return Ok(true);
+            }
+        }
+        let _peer_guard = match peer_auth {
+            Some(counter) => Some(
+                try_acquire_peer_auth(counter).ok_or(StatusCode::TOO_MANY_REQUESTS)?,
+            ),
+            None => None,
+        };
+        let auth_permit = tokio::time::timeout(AUTH_WAIT, authentication.acquire_owned())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let permit = blocking
             .try_acquire_owned()
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let database = self.database.clone();
-        tokio::task::spawn_blocking(move || {
+        let (valid, fingerprint) = tokio::task::spawn_blocking(move || {
             let _auth_permit = auth_permit;
             let _permit = permit;
-            database.verify(&credentials)
+            database.verify_with_fingerprint(&credentials)
         })
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if valid {
+            self.record_verified(key, fingerprint, Instant::now());
+        }
+        Ok(valid)
     }
 }
 
@@ -288,7 +480,8 @@ mod tests {
                 auth.check(
                     &headers("fixture", b"fixture-password")?,
                     quota.clone(),
-                    Arc::new(Semaphore::new(2))
+                    Arc::new(Semaphore::new(2)),
+                    None,
                 )
                 .await
                 .map_err(|error| io::Error::other(format!(
@@ -304,7 +497,8 @@ mod tests {
                         .check(
                             &headers(user, password)?,
                             quota.clone(),
-                            Arc::new(Semaphore::new(2))
+                            Arc::new(Semaphore::new(2)),
+                            None,
                         )
                         .await
                         .map_err(|error| io::Error::other(format!(
@@ -336,7 +530,7 @@ mod tests {
         ] {
             assert!(
                 !auth
-                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)))
+                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)), None)
                     .await
                     .map_err(|error| io::Error::other(format!(
                         "fixture asynchronous operation failed: {error}"
@@ -348,7 +542,7 @@ mod tests {
             input.insert(header::AUTHORIZATION, HeaderValue::from_str(value)?);
             assert!(
                 !auth
-                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)))
+                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)), None)
                     .await
                     .map_err(|error| io::Error::other(format!(
                         "fixture asynchronous operation failed: {error}"
@@ -362,7 +556,8 @@ mod tests {
             auth.check(
                 &headers("fixture", b"fixture-password")?,
                 quota.clone(),
-                Arc::new(Semaphore::new(2))
+                Arc::new(Semaphore::new(2)),
+                None,
             )
             .await,
             Err(StatusCode::SERVICE_UNAVAILABLE)
@@ -407,7 +602,8 @@ mod tests {
             auth.check(
                 &headers("fixture", b"fixture-password")?,
                 storage.clone(),
-                authentication.clone()
+                authentication.clone(),
+                None,
             )
             .await,
             Err(StatusCode::SERVICE_UNAVAILABLE)
@@ -418,14 +614,40 @@ mod tests {
             auth.check(
                 &headers("fixture", b"fixture-password")?,
                 storage.clone(),
-                authentication.clone()
+                authentication.clone(),
+                None,
             )
             .await,
             Ok(true)
         );
         assert_eq!(storage.available_permits(), 4);
+        // Once verified, a cached credential bypasses a saturated bcrypt pool.
+        let held_again = authentication.clone().acquire_owned().await?;
+        assert_eq!(
+            auth.check(
+                &headers("fixture", b"fixture-password")?,
+                storage.clone(),
+                authentication.clone(),
+                None,
+            )
+            .await,
+            Ok(true)
+        );
+        drop(held_again);
+        // A single peer already holding an in-flight bcrypt check is rejected fast.
+        let peer_counter = AtomicU32::new(1);
+        assert_eq!(
+            auth.check(
+                &headers("fixture", b"wrong-password")?,
+                storage.clone(),
+                authentication.clone(),
+                Some(&peer_counter),
+            )
+            .await,
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
         for tasks in [2, 3, 4, 16, 128] {
-            assert!(concurrency(tasks) <= 2 && concurrency(tasks) <= tasks as usize / 2);
+            assert!(concurrency(tasks) <= 8 && concurrency(tasks) <= tasks as usize / 2);
         }
         Ok(())
     }
@@ -482,7 +704,7 @@ mod tests {
                 let quota = quota.clone();
                 let headers = headers("fixture", b"fixture-password")?;
                 tokio::spawn(async move {
-                    auth.check(&headers, quota, Arc::new(Semaphore::new(2)))
+                    auth.check(&headers, quota, Arc::new(Semaphore::new(2)), None)
                         .await
                 })
             };

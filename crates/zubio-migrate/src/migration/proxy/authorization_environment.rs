@@ -13,6 +13,17 @@ pub(super) fn capture(source: &Report, r: &Rule) -> bool {
             && matches!(pattern.as_str(),"(.+)"|"(.*)") && target=="HTTP_AUTHORIZATION=$1")
 }
 
+pub(super) fn php_capture(source: &Report, r: &Rule) -> bool {
+    capture(source, r)
+        || (!r.block
+            && matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+            && name(source, r) == "setenvif"
+            && (r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+            && matches!(args(source,r.id),[attribute,pattern,target]
+                if matches!(attribute.as_str(),"Authorization"|"^Authorization$")
+                && matches!(pattern.as_str(),"(.+)"|"(.*)") && target=="HTTP_AUTHORIZATION=$1"))
+}
+
 pub(super) fn reference(text: &str) -> bool {
     let needle = b"HTTP_AUTHORIZATION";
     text.as_bytes()
@@ -64,6 +75,15 @@ pub(super) fn rules_with_identity(
     ids: &[usize],
     identity: &BTreeSet<usize>,
 ) -> BTreeSet<usize> {
+    rules_with_options(source, ids, identity, false)
+}
+
+pub(super) fn rules_with_options(
+    source: &Report,
+    ids: &[usize],
+    identity: &BTreeSet<usize>,
+    v2_headers: bool,
+) -> BTreeSet<usize> {
     if source.source_kind != SourceKind::Apache {
         return BTreeSet::new();
     }
@@ -93,13 +113,19 @@ pub(super) fn rules_with_identity(
                 r.block
                     || !matches!(a,[filter,extension] if filter=="INCLUDES" && matches!(extension.as_str(),"shtml"|".shtml"))
             }
-            "header" => !response_headers::supports(source, r),
+            "header" => {
+                !(response_headers::supports(source, r)
+                    || (v2_headers && response_headers::supports_v2(source, r))
+                    || identity.contains(&r.id))
+            }
             "requestheader" => {
                 !(request_headers::supports(source, r)
                     || identity.contains(&r.id)
                         && (request_headers::derived_field(source, r).is_some()
-                            || request_headers::client_ip_operand(source, r).is_some()))
+                            || request_headers::client_ip_operand(source, r).is_some()
+                            || request_headers::xff_or_docs_rule(source, r)))
             }
+            "setenvif" | "addoutputfilterbytype" => !identity.contains(&r.id),
             "setenv" => !environment::supports(source, r),
             "require" => {
                 !matches!(a,[v] if v=="local")

@@ -227,13 +227,13 @@ fn encode_params(params: &[(&str, &[u8])]) -> io::Result<Vec<u8>> {
     let mut names = BTreeSet::new();
     for &(name, value) in params {
         let mut bytes = name.bytes();
-        if name == "HTTP_PROXY"
+        if name.eq_ignore_ascii_case("HTTP_PROXY")
             || name.len() > 256
             || value.len() > MAX_PARAMS
             || !bytes
                 .next()
-                .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
-            || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
             || value.contains(&0)
             || !names.insert(name)
         {
@@ -625,11 +625,15 @@ mod tests {
                 ("CONTENT_LENGTH", b"0"),
             ],
             vec![("CONTENT_LENGTH", b"1")],
-            vec![("CONTENT_LENGTH", b"0"), ("lowercase", b"x")],
+            vec![("CONTENT_LENGTH", b"0"), ("9LEADING_DIGIT", b"x")],
             vec![("CONTENT_LENGTH", b"0"), ("BAD=NAME", b"x")],
             vec![
                 ("CONTENT_LENGTH", b"0"),
                 ("HTTP_PROXY", b"http://attacker.invalid"),
+            ],
+            vec![
+                ("CONTENT_LENGTH", b"0"),
+                ("http_proxy", b"http://attacker.invalid"),
             ],
             vec![("CONTENT_LENGTH", b"0"), ("SECRET", b"a\0b")],
             vec![("CONTENT_LENGTH", b"0"), ("LARGE", large.as_slice())],

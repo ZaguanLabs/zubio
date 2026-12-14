@@ -21,6 +21,7 @@ pub(in crate::server) struct Group {
     scheduler: Mutex<Scheduler>,
     failure_statuses: Vec<StatusCode>,
     retry: Duration,
+    passive_fails: u16,
     health: Option<config::HealthCheck>,
     started: AtomicBool,
 }
@@ -34,6 +35,7 @@ struct Member {
     current: i64,
     healthy: bool,
     passive_until: Option<Instant>,
+    consecutive_passive_fails: u16,
     passes: u16,
     fails: u16,
     selected: u64,
@@ -70,6 +72,7 @@ impl Scheduler {
                     current: 0,
                     healthy: true,
                     passive_until: None,
+                    consecutive_passive_fails: 0,
                     passes: 0,
                     fails: 0,
                     selected: 0,
@@ -142,6 +145,16 @@ impl Attempt {
     pub(super) fn status(&self, status: StatusCode) {
         if self.0.group.failure_statuses.contains(&status) {
             self.fail();
+        } else if !self.0.reported.load(Ordering::Acquire) {
+            // Reset consecutive failure streak without setting `reported`, so a
+            // subsequent framing or body error (502/504) on this response still fails.
+            let mut scheduler = self
+                .0
+                .group
+                .scheduler
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            scheduler.members[self.0.member].consecutive_passive_fails = 0;
         }
     }
     pub(super) fn error(&self, status: StatusCode, upload_complete: bool) {
@@ -159,7 +172,7 @@ impl Attempt {
         if self.0.reported.swap(true, Ordering::AcqRel) {
             return;
         }
-        {
+        let evicted = {
             let mut scheduler = self
                 .0
                 .group
@@ -167,11 +180,20 @@ impl Attempt {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let member = &mut scheduler.members[self.0.member];
-            member.passive_until = Some(Instant::now() + self.0.group.retry);
-            member.current = 0;
             member.failures = member.failures.saturating_add(1);
+            member.consecutive_passive_fails = member.consecutive_passive_fails.saturating_add(1);
+            if member.consecutive_passive_fails >= self.0.group.passive_fails {
+                member.passive_until = Some(Instant::now() + self.0.group.retry);
+                member.consecutive_passive_fails = 0;
+                member.current = 0;
+                true
+            } else {
+                false
+            }
+        };
+        if evicted {
+            self.0.group.members[self.0.member].discard_idle();
         }
-        self.0.group.members[self.0.member].discard_idle();
     }
 }
 
@@ -268,6 +290,7 @@ impl Group {
                 .collect::<Result<_, _>>()
                 .map_err(|_| io::Error::other("balancer status rejected"))?,
             retry: Duration::from_secs(u64::from(group.retry_seconds)),
+            passive_fails: group.passive_fails.max(1),
             health: group.health.clone(),
             started: AtomicBool::new(false),
         }))
@@ -353,6 +376,7 @@ impl Group {
             if passed {
                 member.passes = member.passes.saturating_add(1).min(health.passes);
                 member.fails = 0;
+                member.consecutive_passive_fails = 0;
                 if member.passes >= health.passes {
                     member.healthy = true;
                 }

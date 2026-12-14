@@ -106,7 +106,15 @@ pub(in crate::server) fn parameters(
                 .to_owned(),
         ),
         ("DOCUMENT_URI", context.target.route_path.clone()),
-        ("QUERY_STRING", context.uri.query().unwrap_or("").to_owned()),
+        (
+            "QUERY_STRING",
+            context
+                .rewritten_query
+                .as_deref()
+                .or_else(|| context.uri.query())
+                .unwrap_or("")
+                .to_owned(),
+        ),
         ("REQUEST_URI", request_uri),
         ("REQUEST_METHOD", context.method.to_string()),
         (

@@ -193,6 +193,9 @@ impl Backend {
                     endpoint.to_owned(),
                 )
             }
+            zubio::config::Endpoint::Host { .. } => {
+                return Err("fixture backend cannot bind a DNS host endpoint".into());
+            }
         };
         Self::serving(listener, endpoint)
     }
@@ -1928,7 +1931,7 @@ async fn backend_restart_and_refusal_recover_without_replaying_requests() -> Res
                         .map_err(|error| format!("reserve stopped TCP backend: {error}"))?;
                     Some(socket)
                 }
-                zubio::config::Endpoint::Unix { .. } => None,
+                zubio::config::Endpoint::Unix { .. } | zubio::config::Endpoint::Host { .. } => None,
             }
         };
         let deadline = Instant::now() + Duration::from_secs(1);

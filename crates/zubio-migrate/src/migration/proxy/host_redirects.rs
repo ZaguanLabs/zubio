@@ -42,6 +42,7 @@ pub(super) fn plan(
     scope: usize,
     ids: &[usize],
     names: &[String],
+    v2_headers: bool,
 ) -> Result<Vec<redirects::Plan>, Issue> {
     let fail = |reason| issue(scope, None, "E_HOST_REDIRECT_REWRITE", reason);
     if source.source_kind != SourceKind::Apache {
@@ -143,7 +144,8 @@ pub(super) fn plan(
         if !hosts.is_empty() {
             rules.insert(sequence[0].id);
         }
-        let (response_headers, header_rules) = response_headers::plan(source, scope, ids, &levels)?;
+        let (response_headers, header_rules) =
+            response_headers::plan_with_policy(source, scope, ids, &levels, v2_headers)?;
         plans.push(redirects::Plan {
             hosts,
             exact: false,
@@ -151,6 +153,7 @@ pub(super) fn plan(
             location: format!("{origin}/"),
             authority_policy: config::RedirectAuthority::Configured,
             status,
+            status_only: false,
             append_path: true,
             query: config::RedirectQuery::PreserveIfAbsent,
             rules,

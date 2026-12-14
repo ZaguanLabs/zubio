@@ -19,12 +19,16 @@ fn encoded_slashes_require_a_single_unchanged_canonical_http_proxy()
         .replace("POLICY", "preserve_encoded_slashes true")
         .replace("EXTRA_ROUTE", "");
     config::parse(Path::new("good.conf"), &good).map_err(|d| format!("{d:?}"))?;
-    for bad in [
+    for good_ext in [
         good.replace("request_target canonical", "request_target original"),
         good.replace(
             "request_target canonical",
             "request_target canonical\n            websocket true",
         ),
+    ] {
+        config::parse(Path::new("good_ext.conf"), &good_ext).map_err(|d| format!("{d:?}"))?;
+    }
+    for bad in [
         good.replace("route / {", "route /app/ {"),
         good.replace(
             "request_target canonical",

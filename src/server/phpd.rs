@@ -19,6 +19,7 @@ pub(crate) const RESERVATION: u32 = 4 * 1024 * 1024 + 128 * 1024;
 struct Buffered {
     bytes: Vec<u8>,
     _reservation: OwnedSemaphorePermit,
+    _auxiliary: OwnedSemaphorePermit,
 }
 impl AsRef<[u8]> for Buffered {
     fn as_ref(&self) -> &[u8] {
@@ -36,7 +37,7 @@ pub(super) async fn respond(
     if context.headers.contains_key(header::UPGRADE) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let reservation = state.buffer(RESERVATION)?;
+    let (reservation, auxiliary) = state.auxiliary_buffer(RESERVATION)?;
     let deadline =
         tokio::time::Instant::now() + seconds(context.upload_policy.max_duration_seconds);
     let maximum = context.body_limit.min(MAX_BODY as u64);
@@ -90,7 +91,39 @@ pub(super) async fn respond(
         .parse()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     // Authority is the configured origin, never an arbitrary inbound Host/forwarding value.
-    let mut headers = context.headers.clone();
+    // Strip untrusted forwarding, rewrite, and identity headers to match proxy/FastCGI hygiene.
+    let mut headers = HeaderMap::with_capacity(context.headers.len());
+    for (name, value) in &context.headers {
+        let lower = name.as_str();
+        if lower.contains('_')
+            || lower.starts_with("x-zubio-")
+            || matches!(
+                lower,
+                "forwarded"
+                    | "x-forwarded-for"
+                    | "x-forwarded-host"
+                    | "x-forwarded-proto"
+                    | "x-forwarded-port"
+                    | "x-forwarded-prefix"
+                    | "x-forwarded-server"
+                    | "x-real-ip"
+                    | "cf-connecting-ip"
+                    | "cf-connecting-ipv6"
+                    | "cf-visitor"
+                    | "true-client-ip"
+                    | "front-end-https"
+                    | "x-original-url"
+                    | "x-rewrite-url"
+                    | "x-authenticated-user"
+                    | "x-remote-user"
+                    | "x-ssl-client-cert"
+                    | "proxy"
+            )
+        {
+            continue;
+        }
+        headers.append(name.clone(), value.clone());
+    }
     headers.insert(
         header::HOST,
         HeaderValue::from_str(
@@ -182,6 +215,12 @@ pub(super) async fn respond(
         );
     }
     let status = StatusCode::from_u16(response.status).map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if !headers.contains_key(header::X_CONTENT_TYPE_OPTIONS) {
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
     if context.method != Method::HEAD && !matches!(status.as_u16(), 204 | 304) {
         headers.insert(
             header::CONTENT_LENGTH,
@@ -195,6 +234,7 @@ pub(super) async fn respond(
         let bytes = Bytes::from_owner(Buffered {
             bytes: response.body,
             _reservation: reservation,
+            _auxiliary: auxiliary,
         });
         Payload::Stream(
             Full::new(bytes)

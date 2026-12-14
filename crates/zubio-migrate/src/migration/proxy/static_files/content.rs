@@ -11,9 +11,9 @@ fn ordinary_server(source: &Report, r: &Rule) -> bool {
 
 pub(super) fn single_root(source: &Report, deployment: &StaticDeployment) -> bool {
     source.source_kind == SourceKind::Apache
-        && deployment.directory_policy.as_deref() == Some("zubio_directory_tree_nofollow_v2")
-        && deployment.alias_policy.is_none()
-        && deployment.aliases.is_empty()
+        && super::is_nofollow(deployment.directory_policy.as_deref())
+        && (deployment.alias_policy.is_none() && deployment.aliases.is_empty()
+            || deployment.alias_policy.as_deref() == Some(super::ALIAS_V2))
 }
 
 pub(in crate::migration::proxy) fn ssi(
@@ -70,6 +70,7 @@ pub(in crate::migration::proxy) fn authorization(
     ids: &[usize],
     deployment: &StaticDeployment,
     additional: &BTreeSet<usize>,
+    v2_headers: bool,
 ) -> Result<BTreeSet<usize>, Issue> {
     let Some(policy) = deployment.authorization_policy.as_deref() else {
         return Ok(BTreeSet::new());
@@ -96,6 +97,9 @@ pub(in crate::migration::proxy) fn authorization(
     converted.extend(additional);
     converted.extend(&plan.auth_rules);
     converted.extend(&inactive);
+    for mount in &plan.aliases {
+        converted.extend(&mount.rules);
+    }
     let captures: BTreeSet<_> = ids
         .iter()
         .filter_map(|id| rule(source, *id))
@@ -139,7 +143,12 @@ pub(in crate::migration::proxy) fn authorization(
                 && rule(source, *id).is_none_or(|r| name(source, r) != "options")
         })
         .collect();
-    let proven = super::super::authorization_environment::rules(source, &consumers);
+    let proven = super::super::authorization_environment::rules_with_options(
+        source,
+        &consumers,
+        &BTreeSet::new(),
+        v2_headers,
+    );
     if proven != captures {
         return Err(fail());
     }
@@ -215,8 +224,14 @@ pub(in crate::migration::proxy) fn inactive(
         .copied()
         .filter(|id| !mapped.contains(id))
         .collect();
-    if plan.root != plan.source_root
-        || !super::directories::namespace(source, &remaining, false)
+    if !super::root_matches(
+        source,
+        &plan.source_root.to_string_lossy(),
+        &plan.root,
+        super::retires_indexes_multiviews(deployment.directory_policy.as_deref()),
+    )
+        || (deployment.alias_policy.as_deref() != Some(super::ALIAS_V2)
+            && !super::directories::namespace(source, &remaining, false))
         || ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
             name(source, r) == "userdir"
                 && !(ordinary_server(source, r) && args(source, r.id) == ["disabled"])

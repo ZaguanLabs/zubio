@@ -487,6 +487,36 @@ impl Pool {
                     }
                 }
                 Endpoint::Unix { path } => UnixStream::connect(path).await.map(Transport::Unix),
+                Endpoint::Host { host, port } => {
+                    let Some((config, name)) = &self.tls else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "host upstream requires verified TLS",
+                        ));
+                    };
+                    let mut addrs = tokio::net::lookup_host((host.as_str(), *port)).await?;
+                    let mut chosen = None;
+                    for addr in &mut addrs {
+                        if is_public_ip(addr.ip()) {
+                            chosen = Some(addr);
+                            break;
+                        }
+                    }
+                    let addr = chosen.ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "host upstream resolved to no permitted public IP address",
+                        )
+                    })?;
+                    let stream = TcpStream::connect(addr).await?;
+                    stream.set_nodelay(true)?;
+                    if self.options.tcp_keepalive {
+                        socket2::SockRef::from(&stream).set_keepalive(true)?;
+                    }
+                    let connector = tokio_rustls::TlsConnector::from(config.clone());
+                    let stream = connector.connect(name.clone(), stream).await?;
+                    Ok(Transport::Tls(Box::new(stream)))
+                }
             }
         };
         self.connect_attempts.fetch_add(1, Ordering::Relaxed);
@@ -748,6 +778,38 @@ impl AsyncWrite for Tracked {
             Transport::Tcp(socket) => Pin::new(socket).poll_shutdown(cx),
             Transport::Tls(socket) => Pin::new(socket.as_mut()).poll_shutdown(cx),
             Transport::Unix(socket) => Pin::new(socket).poll_shutdown(cx),
+        }
+    }
+}
+
+fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+                && !v4.is_multicast()
+                && !v4.is_unspecified()
+                // Reject CGNAT 100.64.0.0/10, 0.0.0.0/8, benchmark 198.18.0.0/15, reserved >=240.0.0.0
+                && o[0] != 0
+                && !(o[0] == 100 && (64..=127).contains(&o[1]))
+                && !(o[0] == 198 && matches!(o[1], 18 | 19))
+                && o[0] < 240
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8))
         }
     }
 }

@@ -21,14 +21,14 @@ use tokio::{
     time::{Instant, Sleep},
 };
 
-use super::seconds;
+use super::{PeerKey, seconds};
 use crate::{
     config::{Limits, TarpitLimits},
     static_files::Representation,
     streaming::Payload,
 };
 
-type Key = (usize, IpAddr);
+type Key = (usize, PeerKey);
 #[derive(Clone, Copy)]
 struct Entry {
     expires: Instant,
@@ -114,9 +114,11 @@ pub(super) struct Pool {
     reservation: u32,
     capacity: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
-    peers: Mutex<BTreeMap<IpAddr, u32>>,
+    peers: Mutex<BTreeMap<PeerKey, u32>>,
     reputation: Mutex<Reputation>,
     reputation_len: AtomicUsize,
+    tagged_sites: AtomicU64,
+    tagged_high: AtomicUsize,
     admitted: AtomicU64,
     rejected: AtomicU64,
     canary_hits: AtomicU64,
@@ -148,6 +150,8 @@ impl Pool {
             peers: Mutex::new(BTreeMap::new()),
             reputation: Mutex::new(Reputation::default()),
             reputation_len: AtomicUsize::new(0),
+            tagged_sites: AtomicU64::new(0),
+            tagged_high: AtomicUsize::new(0),
             admitted: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
             canary_hits: AtomicU64::new(0),
@@ -158,13 +162,33 @@ impl Pool {
         if self.policy.concurrency == 0 || self.policy.reputation_entries == 0 {
             return false;
         }
-        if !tag && self.reputation_len.load(Ordering::Acquire) == 0 {
-            return false;
+        if !tag {
+            if self.reputation_len.load(Ordering::Acquire) == 0 {
+                return false;
+            }
+            if site < 64 {
+                if self.tagged_sites.load(Ordering::Acquire) & (1u64 << site) == 0 {
+                    return false;
+                }
+            } else if self.tagged_high.load(Ordering::Acquire) == 0 {
+                return false;
+            }
         }
+        let key = PeerKey::from_ip(peer);
         let mut guard = self.reputation.lock().unwrap_or_else(|p| p.into_inner());
-        let tagged = guard.observe(generation, (site, peer), tag, self.policy, Instant::now());
+        let tagged = guard.observe(generation, (site, key), tag, self.policy, Instant::now());
         self.reputation_len
             .store(guard.entries.len(), Ordering::Release);
+        if guard.entries.is_empty() {
+            self.tagged_sites.store(0, Ordering::Release);
+            self.tagged_high.store(0, Ordering::Release);
+        } else if tag && tagged {
+            if site < 64 {
+                self.tagged_sites.fetch_or(1u64 << site, Ordering::Release);
+            } else {
+                self.tagged_high.fetch_add(1, Ordering::Release);
+            }
+        }
         drop(guard);
         if tag {
             self.canary_hits.fetch_add(1, Ordering::Relaxed);
@@ -174,6 +198,7 @@ impl Pool {
         tagged
     }
     pub(super) fn acquire(self: &Arc<Self>, peer: IpAddr) -> Result<Lease, StatusCode> {
+        let key = PeerKey::from_ip(peer);
         let result = (|| {
             let permit = self.capacity.clone().try_acquire_owned().map_err(|_| ())?;
             let buffer = self
@@ -182,13 +207,13 @@ impl Pool {
                 .try_acquire_many_owned(self.reservation)
                 .map_err(|_| ())?;
             let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
-            if peers.get(&peer).copied().unwrap_or(0) >= self.policy.per_peer {
+            if peers.get(&key).copied().unwrap_or(0) >= self.policy.per_peer {
                 return Err(());
             }
-            *peers.entry(peer).or_default() += 1;
+            *peers.entry(key).or_default() += 1;
             Ok(Lease {
                 pool: self.clone(),
-                peer,
+                peer: key,
                 _permit: permit,
                 _buffer: buffer,
                 deadline: Instant::now() + seconds(self.policy.max_duration_seconds),
@@ -224,7 +249,7 @@ impl Pool {
 
 pub(super) struct Lease {
     pool: Arc<Pool>,
-    peer: IpAddr,
+    peer: PeerKey,
     _permit: OwnedSemaphorePermit,
     _buffer: OwnedSemaphorePermit,
     pub deadline: Instant,
@@ -307,6 +332,9 @@ mod tests {
     fn ip(n: u8) -> IpAddr {
         std::net::Ipv4Addr::new(127, 0, 0, n).into()
     }
+    fn key(n: u8) -> PeerKey {
+        PeerKey::from_ip(ip(n))
+    }
     #[test]
     fn reputation_is_site_scoped_lru_bounded_and_does_not_extend_ttl_on_lookup() {
         let policy = TarpitLimits {
@@ -316,20 +344,20 @@ mod tests {
         };
         let now = Instant::now();
         let mut cache = Reputation::default();
-        assert!(cache.observe(1, (0, ip(1)), true, policy, now));
-        assert!(!cache.observe(1, (1, ip(1)), false, policy, now));
-        assert!(cache.observe(1, (0, ip(2)), true, policy, now + seconds(1)));
-        assert!(cache.observe(1, (0, ip(1)), false, policy, now + seconds(2)));
-        assert!(cache.observe(1, (0, ip(3)), true, policy, now + seconds(3)));
-        assert!(!cache.observe(1, (0, ip(2)), false, policy, now + seconds(3)));
+        assert!(cache.observe(1, (0, key(1)), true, policy, now));
+        assert!(!cache.observe(1, (1, key(1)), false, policy, now));
+        assert!(cache.observe(1, (0, key(2)), true, policy, now + seconds(1)));
+        assert!(cache.observe(1, (0, key(1)), false, policy, now + seconds(2)));
+        assert!(cache.observe(1, (0, key(3)), true, policy, now + seconds(3)));
+        assert!(!cache.observe(1, (0, key(2)), false, policy, now + seconds(3)));
         assert_eq!(cache.entries.len(), 2);
         assert_eq!(cache.expiry.len(), 2);
         assert_eq!(cache.usage.len(), 2);
-        assert!(cache.observe(1, (0, ip(1)), false, policy, now + seconds(9)));
-        assert!(!cache.observe(1, (0, ip(1)), false, policy, now + seconds(10)));
-        assert!(cache.observe(1, (0, ip(3)), false, policy, now + seconds(10)));
-        assert!(!cache.observe(2, (0, ip(3)), false, policy, now + seconds(10)));
-        assert!(!cache.observe(1, (0, ip(1)), true, policy, now + seconds(10)));
+        assert!(cache.observe(1, (0, key(1)), false, policy, now + seconds(9)));
+        assert!(!cache.observe(1, (0, key(1)), false, policy, now + seconds(10)));
+        assert!(cache.observe(1, (0, key(3)), false, policy, now + seconds(10)));
+        assert!(!cache.observe(2, (0, key(3)), false, policy, now + seconds(10)));
+        assert!(!cache.observe(1, (0, key(1)), true, policy, now + seconds(10)));
         assert!(cache.entries.is_empty());
         assert!(cache.expiry.is_empty());
         assert!(cache.usage.is_empty());
@@ -344,12 +372,12 @@ mod tests {
         let now = Instant::now();
         let mut cache = Reputation::default();
         for n in 0..128 {
-            assert!(cache.observe(1, (0, ip(n)), true, policy, now));
+            assert!(cache.observe(1, (0, key(n)), true, policy, now));
         }
-        assert!(!cache.observe(1, (1, ip(1)), false, policy, now + seconds(2)));
+        assert!(!cache.observe(1, (1, key(1)), false, policy, now + seconds(2)));
         assert_eq!(cache.entries.len(), 112);
         for n in 0..255 {
-            cache.observe(1, (0, ip(n)), true, policy, now + seconds(2));
+            cache.observe(1, (0, key(n)), true, policy, now + seconds(2));
         }
         assert_eq!(cache.entries.len(), 128);
         assert_eq!(cache.expiry.len(), 128);

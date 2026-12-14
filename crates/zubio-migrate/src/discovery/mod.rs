@@ -1,6 +1,6 @@
 //! Read-only, source-aware discovery. No conversion or equivalence is claimed.
 
-mod access_files;
+pub(crate) mod access_files;
 mod alias_targets;
 mod modules;
 mod paths;

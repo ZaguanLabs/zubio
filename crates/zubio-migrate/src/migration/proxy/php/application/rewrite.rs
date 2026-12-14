@@ -17,7 +17,7 @@ pub(super) struct Plan {
 
 // A bounded finite-language parser, never a regex executor. Only ASCII literals,
 // escaped dots, concatenation and noncapturing alternatives are supported.
-fn finite(pattern: &str) -> Option<Vec<String>> {
+pub(in crate::migration::proxy) fn finite(pattern: &str) -> Option<Vec<String>> {
     fn alternatives(input: &[u8], pos: &mut usize, depth: usize) -> Option<Vec<String>> {
         if depth > 3 {
             return None;
@@ -105,6 +105,36 @@ pub(super) fn plan(
     let Some(policy) = policy else {
         return Ok(result);
     };
+    if policy == "zubio_php_noop_rewrite_v1" {
+        let program: Vec<_> = ids
+            .iter()
+            .filter_map(|id| rule(source, *id))
+            .filter(|r| name(source, r).starts_with("rewrite"))
+            .collect();
+        let [engine] = program.as_slice() else {
+            return Err(issue(
+                scope,
+                Some(scope),
+                "E_PHP_APPLICATION_REWRITE",
+                "zubio_php_noop_rewrite_v1 requires exactly one bare RewriteEngine On with no RewriteCond or RewriteRule directives",
+            ));
+        };
+        if engine.block
+            || name(source, engine) != "rewriteengine"
+            || !matches!(engine.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+            || !(engine.parent == Some(scope) || levels.contains(&engine.parent))
+            || !matches!(args(source, engine.id), [v] if v.eq_ignore_ascii_case("on"))
+        {
+            return Err(issue(
+                scope,
+                Some(engine.id),
+                "E_PHP_APPLICATION_REWRITE",
+                "zubio_php_noop_rewrite_v1 requires an unconditional RewriteEngine On at vhost or root Directory scope",
+            ));
+        }
+        result.rules.insert(engine.id);
+        return Ok(result);
+    }
     let fail = || {
         issue(
             scope,

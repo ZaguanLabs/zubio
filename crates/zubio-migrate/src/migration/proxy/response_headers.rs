@@ -23,6 +23,39 @@ fn literal(source: &Report, text: &str) -> bool {
             || !text.contains('%') && !text.starts_with("expr="))
 }
 
+pub(super) const V2_POLICY: &str = "zubio_response_headers_v2";
+
+pub(super) fn supports_v2(source: &Report, r: &Rule) -> bool {
+    if supports(source, r) {
+        return true;
+    }
+    if r.block || source.source_kind != SourceKind::Apache || name(source, r) != "header" {
+        return false;
+    }
+    if !(r.parent.is_none()
+        || matches!(
+            parent_name(source, r).as_deref(),
+            Some("virtualhost" | "directory" | "location")
+        ))
+    {
+        return false;
+    }
+    match args(source, r.id) {
+        [set, n, v] => {
+            set.eq_ignore_ascii_case("set")
+                && header_name(source, n).is_some()
+                && literal(source, v)
+        }
+        [always, op, n, v] => {
+            always.eq_ignore_ascii_case("always")
+                && (op.eq_ignore_ascii_case("set") || op.eq_ignore_ascii_case("append"))
+                && header_name(source, n).is_some()
+                && literal(source, v)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn supports(source: &Report, r: &Rule) -> bool {
     if r.block {
         return false;
@@ -79,6 +112,16 @@ pub(super) fn plan(
     ids: &[usize],
     levels: &[Option<usize>],
 ) -> Result<(Vec<ResponseHeader>, BTreeSet<usize>), Issue> {
+    plan_with_policy(source, scope, ids, levels, false)
+}
+
+pub(super) fn plan_with_policy(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    levels: &[Option<usize>],
+    v2: bool,
+) -> Result<(Vec<ResponseHeader>, BTreeSet<usize>), Issue> {
     let mut mapped = BTreeSet::new();
     let mut effective = Vec::new();
     let fail = || {
@@ -92,15 +135,22 @@ pub(super) fn plan(
     match source.source_kind {
         SourceKind::Apache => {
             // The supported always table contains only literal sets. The normal
-            // table contains only unsets. Preserve table semantics independently.
+            // table contains only unsets. Under explicit v2 policy, onsuccess `set`
+            // and `always append` are also retained in bounded order.
             let mut fields: BTreeMap<String, (Option<String>, bool)> = BTreeMap::new();
+            let mut v2_ops: Vec<ResponseHeader> = Vec::new();
             for level in levels {
                 for r in ids
                     .iter()
                     .filter_map(|id| rule(source, *id))
                     .filter(|r| r.parent == *level && name(source, r) == "header")
                 {
-                    if !supports(source, r) {
+                    let allowed = if v2 {
+                        supports_v2(source, r)
+                    } else {
+                        supports(source, r)
+                    };
+                    if !allowed {
                         return Err(issue(
                             scope,
                             Some(r.id),
@@ -113,6 +163,36 @@ pub(super) fn plan(
                         return Err(fail());
                     }
                     let a = args(source, r.id);
+                    if v2 {
+                        match a {
+                            [set, n, v] if set.eq_ignore_ascii_case("set") => {
+                                let n = header_name(source, n).ok_or_else(fail)?;
+                                v2_ops.push(ResponseHeader {
+                                    name: n,
+                                    operation: HeaderOperation::Set,
+                                    value: Some(v.trim_matches(' ').to_owned()),
+                                    statuses: Some(vec![
+                                        200, 201, 204, 206, 301, 302, 303, 304, 307, 308,
+                                    ]),
+                                });
+                                continue;
+                            }
+                            [always, append, n, v]
+                                if always.eq_ignore_ascii_case("always")
+                                    && append.eq_ignore_ascii_case("append") =>
+                            {
+                                let n = header_name(source, n).ok_or_else(fail)?;
+                                v2_ops.push(ResponseHeader {
+                                    name: n,
+                                    operation: HeaderOperation::Add,
+                                    value: Some(v.trim_matches(' ').to_owned()),
+                                    statuses: None,
+                                });
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     let (n, v) = if a.len() == 4 {
                         (&a[2], Some(a[3].trim_matches(' ').to_owned()))
                     } else {
@@ -140,6 +220,7 @@ pub(super) fn plan(
                     statuses: None,
                 });
             }
+            effective.extend(v2_ops);
         }
         SourceKind::Nginx => {
             let mut inherited = "on";

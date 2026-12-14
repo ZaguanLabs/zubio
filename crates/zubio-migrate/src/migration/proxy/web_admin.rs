@@ -30,14 +30,6 @@ pub(super) fn plan(
     selection: &Selection,
 ) -> Result<Option<Plan>, Issue> {
     let Some(policy) = selection.web_admin_policy.as_deref() else {
-        if selection.balancer_metadata_policy.is_some() {
-            return Err(issue(
-                scope,
-                Some(scope),
-                "E_BALANCER_METADATA_CONTRACT",
-                "private worker metadata requires the independent native administration contract",
-            ));
-        }
         return Ok(None);
     };
     let fail = |id, code, reason| issue(scope, id, code, reason);
@@ -288,6 +280,29 @@ pub(super) fn plan(
         private_rules,
         private_headers,
     }))
+}
+
+pub(super) fn standalone_private_metadata(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    selection: &Selection,
+) -> Result<(BTreeSet<usize>, BTreeSet<String>), Issue> {
+    if selection.web_admin_policy.is_some() || selection.balancer_metadata_policy.is_none() {
+        return Ok((BTreeSet::new(), BTreeSet::new()));
+    }
+    if source.source_kind != SourceKind::Apache
+        || selection.files.is_some()
+        || selection.php.is_some()
+    {
+        return Err(issue(
+            scope,
+            Some(scope),
+            "E_BALANCER_METADATA_CONTRACT",
+            "private worker metadata replacement requires a native Apache proxy site",
+        ));
+    }
+    private_metadata(source, scope, ids, selection)
 }
 
 fn private_metadata(

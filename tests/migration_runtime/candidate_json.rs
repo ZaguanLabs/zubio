@@ -132,8 +132,10 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
         }
         Handler::Static {
             root,
+            file,
             strip_prefix,
             index,
+            mime_table,
             mime_types,
             cache_control,
             utf8_text,
@@ -141,8 +143,10 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
         } => {
             m.insert("kind".into(), json!("static"));
             m.insert("root".into(), json!(root.to_string_lossy()));
+            opt_str(&mut m, "file", file.as_deref());
             m.insert("strip_prefix".into(), json!(strip_prefix));
             m.insert("index".into(), json!(index));
+            opt_str(&mut m, "mime_table", mime_table.as_deref());
             m.insert("mime_types".into(), json!(mime_types));
             m.insert("cache_control".into(), json!(cache_control));
             m.insert("utf8_text".into(), json!(utf8_text));
@@ -161,12 +165,23 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
             omit_etag_extensions,
             websocket,
             websocket_upstream,
+            authorization,
+            strip_request_headers,
             request_target,
             path_prefix,
             reverse,
         } => {
             m.insert("kind".into(), json!("proxy"));
             m.insert("upstream".into(), json!(upstream));
+            if let Some(auth) = authorization {
+                m.insert("authorization".into(), json!(auth));
+            }
+            if !strip_request_headers.is_empty() {
+                m.insert(
+                    "strip_request_headers".into(),
+                    json!(strip_request_headers),
+                );
+            }
             m.insert(
                 "authority_policy".into(),
                 json!(match authority_policy {
@@ -225,8 +240,16 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
             response_buffering,
             path_info,
             authorization,
+            strip_trailing_slash,
+            rewrites,
         } => {
             m.insert("kind".into(), json!("fastcgi"));
+            if *strip_trailing_slash {
+                m.insert("strip_trailing_slash".into(), json!(true));
+            }
+            if !rewrites.is_empty() {
+                m.insert("rewrites".into(), json!(rewrites.len()));
+            }
             m.insert("upstream".into(), json!(upstream));
             if !environment.is_empty() {
                 let mut em = Map::new();
@@ -251,16 +274,17 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
             );
             m.insert("front_controller".into(), json!(front_controller));
             if let Some(fb) = static_fallback {
-                m.insert(
-                    "static_fallback".into(),
-                    json!({
-                        "index": fb.index,
-                        "mime_types": fb.mime_types,
-                        "cache_control": fb.cache_control,
-                        "utf8_text": fb.utf8_text,
-                        "representation": representation_value(&fb.representation),
-                    }),
+                let mut fbm = Map::new();
+                fbm.insert("index".into(), json!(fb.index));
+                opt_str(&mut fbm, "mime_table", fb.mime_table.as_deref());
+                fbm.insert("mime_types".into(), json!(fb.mime_types));
+                fbm.insert("cache_control".into(), json!(fb.cache_control));
+                fbm.insert("utf8_text".into(), json!(fb.utf8_text));
+                fbm.insert(
+                    "representation".into(),
+                    representation_value(&fb.representation),
                 );
+                m.insert("static_fallback".into(), Value::Object(fbm));
             }
             m.insert("approved_scripts".into(), json!(approved_scripts));
             m.insert("script".into(), json!(script.to_string_lossy()));
@@ -275,6 +299,10 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
         }
         Handler::Deny => {
             m.insert("kind".into(), json!("deny"));
+        }
+        Handler::Status { status } => {
+            m.insert("kind".into(), json!("status"));
+            m.insert("status".into(), json!(status));
         }
         Handler::ServerStatus => {
             m.insert("kind".into(), json!("server_status"));
@@ -382,6 +410,11 @@ pub(crate) fn parse_candidate(text: &str) -> crate::Result<Value> {
                     Endpoint::Unix { path } => json!({
                         "transport": "unix",
                         "path": path.to_string_lossy(),
+                    }),
+                    Endpoint::Host { host, port } => json!({
+                        "transport": "host",
+                        "host": host,
+                        "port": port,
                     }),
                 },
             );

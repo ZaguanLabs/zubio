@@ -19,6 +19,7 @@ pub(super) struct Policies {
     sites: Vec<Vec<Rule>>,
     routes: Vec<((usize, usize), Vec<Rule>)>,
     markdown: Vec<(usize, usize)>,
+    markdown_html: Vec<(usize, usize)>,
 }
 
 impl Policies {
@@ -40,6 +41,15 @@ impl Policies {
             self.markdown.contains(&key)
         } else {
             self.markdown.binary_search(&key).is_ok()
+        }
+    }
+
+    #[inline]
+    fn is_markdown_html(&self, key: (usize, usize)) -> bool {
+        if self.markdown_html.len() <= 8 {
+            self.markdown_html.contains(&key)
+        } else {
+            self.markdown_html.binary_search(&key).is_ok()
         }
     }
 
@@ -66,12 +76,17 @@ impl Policies {
         let mut sites = vec![];
         let mut routes = Vec::new();
         let mut markdown = Vec::new();
+        let mut markdown_html = Vec::new();
         for (site_index, site) in config.sites().enumerate() {
             sites.push(compile(&site.response_headers)?);
             for (route_index, route) in site.routes.iter().enumerate() {
-                if matches!(&route.get_ref().handler, crate::config::Handler::Static {representation,..} if representation.markdown_variants)
-                {
-                    markdown.push((site_index, route_index));
+                if let Some(representation) = route.get_ref().handler.static_representation() {
+                    if representation.markdown_variants {
+                        markdown.push((site_index, route_index));
+                    }
+                    if representation.markdown_html.is_some() {
+                        markdown_html.push((site_index, route_index));
+                    }
                 }
 
                 if !route.get_ref().response_headers.is_empty() {
@@ -86,6 +101,7 @@ impl Policies {
             sites,
             routes,
             markdown,
+            markdown_html,
         })
     }
 
@@ -177,8 +193,17 @@ pub(super) fn apply_for_generation(
         .sites()
         .nth(site)
         .and_then(|s| s.default_charset.as_deref());
-    let markdown = !policies.markdown.is_empty()
-        && route.is_some_and(|route| policies.is_markdown((site, route)));
+    let had_vary_accept = response.headers.get_all(header::VARY).iter().any(|value| {
+        value.to_str().ok().is_some_and(|s| {
+            s.split(',')
+                .any(|v| v.trim() == "*" || v.trim().eq_ignore_ascii_case("Accept"))
+        })
+    });
+    let markdown = (!policies.markdown.is_empty()
+        && route.is_some_and(|route| policies.is_markdown((site, route))))
+        || (had_vary_accept
+            && !policies.markdown_html.is_empty()
+            && route.is_some_and(|route| policies.is_markdown_html((site, route))));
     let no_rules = policies.sites.get(site).is_none_or(Vec::is_empty)
         && (policies.routes.is_empty()
             || route

@@ -123,13 +123,6 @@ async fn stream(
     mut response: ::h2::server::SendResponse<Bytes>,
     state: Arc<State>,
 ) -> io::Result<()> {
-    if context.needs_prepare_handler()
-        && let Some(denial) = Box::pin(context.prepare_handler()).await
-    {
-        send_response(&mut context, &mut response, &state, denial).await?;
-        context.lease.complete = true;
-        return Ok(());
-    }
     if let Some(deadline) = context.tarpit_deadline() {
         let generation = context.generation.clone();
         let mut representation = context.representation(None).await.unwrap_or_else(empty);
@@ -152,6 +145,13 @@ async fn stream(
             Ok(result) => result,
             Err(error) => Err(error.into()),
         };
+    }
+    if context.needs_prepare_handler()
+        && let Some(denial) = Box::pin(context.prepare_handler()).await
+    {
+        send_response(&mut context, &mut response, &state, denial).await?;
+        context.lease.complete = true;
+        return Ok(());
     }
     if context.headers.contains_key(header::EXPECT) {
         let mut head = Response::new(());
@@ -394,6 +394,7 @@ async fn send_response(
         Ok(body) => body,
         Err(_) => {
             representation = empty(StatusCode::INTERNAL_SERVER_ERROR);
+            representation.local_error = false;
             context.response_headers_applied = false;
             crate::streaming::empty()
         }

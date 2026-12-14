@@ -6,6 +6,76 @@ use std::{
     path::{Component, Path},
 };
 
+pub(super) const POLICY_V2: &str = "zubio_static_protected_directories_v2";
+
+fn parse_docroot_dirmatch(pattern: &str, docroot: &str) -> Option<Vec<String>> {
+    let prefix = format!("{}/(", docroot.trim_end_matches('/'));
+    let inner = pattern.strip_prefix(&prefix)?.strip_suffix(")(/|$)")?;
+    let mut parts = Vec::new();
+    for seg in inner.split('|') {
+        if seg.is_empty()
+            || seg.len() > 64
+            || seg.starts_with('.')
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return None;
+        }
+        parts.push(format!("/{seg}"));
+    }
+    (!parts.is_empty() && parts.len() <= 16).then_some(parts)
+}
+
+pub(in crate::migration::proxy) fn guards(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    deployment: &StaticDeployment,
+) -> Vec<super::super::url_local::Guard> {
+    if deployment.protected_directory_policy.as_deref() != Some(POLICY_V2) {
+        return Vec::new();
+    }
+    let Some(root) = value(
+        source,
+        scalar(source, scope, ids, "documentroot", &[None, Some(scope)])
+            .ok()
+            .flatten(),
+    )
+    .filter(|p| super::path(p)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for section in ids
+        .iter()
+        .filter_map(|id| rule(source, *id))
+        .filter(|r| name(source, r) == "directorymatch")
+    {
+        if let [pat] = args(source, section.id)
+            && let Some(prefixes) = parse_docroot_dirmatch(pat, root)
+        {
+            let mut rules = BTreeSet::from([section.id]);
+            for child in ids
+                .iter()
+                .filter_map(|id| rule(source, *id))
+                .filter(|r| r.parent == Some(section.id))
+            {
+                rules.insert(child.id);
+            }
+            for prefix in prefixes {
+                out.push(super::super::url_local::Guard {
+                    prefix,
+                    rules: rules.clone(),
+                    all_denied: true,
+                    kind: "prefix",
+                    insensitive: false,
+                });
+            }
+        }
+    }
+    out
+}
+
 pub(in crate::migration::proxy) fn rules(
     source: &Report,
     scope: usize,
@@ -16,12 +86,15 @@ pub(in crate::migration::proxy) fn rules(
         return Ok(BTreeSet::new());
     };
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
+    let v2 = policy == POLICY_V2;
     if source.source_kind != SourceKind::Apache
-        || policy != "zubio_static_protected_directories_v1"
-        || deployment.alias_policy.is_some()
-        || !deployment.aliases.is_empty()
+        || (!v2 && policy != "zubio_static_protected_directories_v1")
+        || ((deployment.alias_policy.is_some() || !deployment.aliases.is_empty())
+            && deployment.alias_policy.as_deref() != Some(super::ALIAS_V2))
         || deployment.access_policy.as_deref().is_some_and(|p| {
             p != "zubio_access_restrictive_v1"
+                && p != super::htaccess_rules::STATIC_HTACCESS_POLICY
+                && !super::htaccess_rules::is_php_htaccess_policy(p)
                 && (p != "zubio_php_root_metadata_v1" || deployment.approved_php_indexes.is_empty())
         })
     {
@@ -41,7 +114,12 @@ pub(in crate::migration::proxy) fn rules(
             "require one literal source document root",
         )
     })?;
-    if Path::new(root)!=deployment.root || Path::new(root).components().any(|component|matches!(component,Component::Normal(name) if [".git",".svn",".hg"].iter().any(|v|name.eq_ignore_ascii_case(v)))) {
+    if !super::root_matches(
+        source,
+        root,
+        &deployment.root,
+        super::retires_indexes_multiviews(deployment.directory_policy.as_deref()),
+    ) || Path::new(root).components().any(|component|matches!(component,Component::Normal(name) if [".git",".svn",".hg"].iter().any(|v|name.eq_ignore_ascii_case(v)))) {
         return Err(fail("E_STATIC_PROTECTED_DIRECTORY_ROOT","source and target roots must agree and contain no VCS directory component; physical aliases or relocation require independent proof"));
     }
     let sections: Vec<_> = ids
@@ -57,10 +135,15 @@ pub(in crate::migration::proxy) fn rules(
     }
     let mut result = BTreeSet::new();
     for section in sections {
+        let pattern_ok = match args(source, section.id) {
+            [pat] if pat == r"/\.(git|svn|hg)(/|$)" => true,
+            [pat] if v2 && parse_docroot_dirmatch(pat, root).is_some() => true,
+            _ => false,
+        };
         if !section.block
             || !(section.parent.is_none() || section.parent == Some(scope))
             || !matches!(section.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
-            || args(source, section.id) != [r"/\.(git|svn|hg)(/|$)"]
+            || !pattern_ok
         {
             return Err(fail(
                 "E_STATIC_PROTECTED_DIRECTORY_SOURCE",

@@ -21,6 +21,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 
@@ -114,13 +115,20 @@ static void validate_context(void) {
     unsigned char address[16];
     if (inet_pton(AF_INET, fields[9], address) != 1 && inet_pton(AF_INET6, fields[9], address) != 1) die();
     if (inet_pton(AF_INET, fields[11], address) != 1 && inet_pton(AF_INET6, fields[11], address) != 1) die();
-    const char *reserved[] = {"authorization", "content-type", "content-length", "cookie", "host", "proxy", "forwarded", "x-real-ip", "connection", "transfer-encoding", "trailer", "upgrade", "keep-alive", "proxy-authenticate", "proxy-authorization", "te"};
+    const char *reserved[] = {
+        "authorization", "content-type", "content-length", "cookie", "host", "proxy",
+        "forwarded", "front-end-https", "x-real-ip", "cf-connecting-ip", "cf-connecting-ipv6",
+        "cf-visitor", "true-client-ip", "x-original-url", "x-rewrite-url",
+        "x-authenticated-user", "x-remote-user", "x-ssl-client-cert",
+        "connection", "transfer-encoding", "trailer", "upgrade", "keep-alive",
+        "proxy-authenticate", "proxy-authorization", "te"
+    };
     for (size_t i = 0; i < header_count; i++) {
         const char *name = fields[13 + 2*i];
         size_t length = strlen(name);
         char canonical[129];
         for (size_t j = 0; j <= length; j++) canonical[j] = name[j] == '_' ? '-' : name[j];
-        if (!length || !strncmp(canonical, "x-forwarded-", 12)) die();
+        if (!length || !strncmp(canonical, "x-forwarded-", 12) || !strncmp(canonical, "x-zubio-", 8)) die();
         for (size_t j = 0; j < sizeof(reserved)/sizeof(reserved[0]); j++) if (!strcmp(canonical, reserved[j])) die();
         memcpy(environment_names[i], "HTTP_", 5);
         for (size_t j = 0; j < length; j++) {
@@ -405,7 +413,8 @@ int main(int argc, char **argv) {
 #ifndef ZUBIO_PHPD_SANITIZER_TEST
     limit(RLIMIT_AS, 512u * 1024u * 1024u);
 #endif
-    limit(RLIMIT_CPU, 30);
+    /* Generous lifetime backstop; per-request CPU time is enforced via ITIMER_PROF. */
+    limit(RLIMIT_CPU, 3600);
     signal(SIGPIPE, SIG_IGN);
     input_fd = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
     output_fd = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);
@@ -498,6 +507,10 @@ int main(int argc, char **argv) {
         SG(request_info).path_translated = script_path;
         SG(request_info).proto_num = !strcmp(fields[6], "HTTP/1.0") ? 1000 : !strcmp(fields[6], "HTTP/2.0") ? 2000 : 1001;
         SG(request_info).headers_only = !strcmp(fields[0], "HEAD");
+        struct itimerval cpu_limit = {{0, 0}, {30, 0}};
+        struct itimerval cpu_clear = {{0, 0}, {0, 0}};
+        signal(SIGPROF, SIG_DFL);
+        if (setitimer(ITIMER_PROF, &cpu_limit, NULL) != 0) die();
         zend_first_try {
             php_handle_auth_data(*fields[12] ? fields[12] : NULL);
             if (php_request_startup() != SUCCESS) die();
@@ -507,6 +520,7 @@ int main(int argc, char **argv) {
             zend_destroy_file_handle(&handle);
             php_request_shutdown(NULL);
         } zend_catch { die(); } zend_end_try();
+        if (setitimer(ITIMER_PROF, &cpu_clear, NULL) != 0) die();
         if (!headers_length) die();
         unsigned char frame[16] = {'Z','P','H','2',2,0,0,0};
         if (transfer_limit) frame[3] = '3';

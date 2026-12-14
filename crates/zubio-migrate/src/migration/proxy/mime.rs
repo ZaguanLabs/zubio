@@ -25,8 +25,10 @@ pub(super) fn plan(
         return Ok(None);
     };
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
-    if !matches!(policy, "zubio_proxy_mime_v1" | "zubio_web_admin_mime_v1")
-        || source.source_kind != SourceKind::Apache
+    if !matches!(
+        policy,
+        "zubio_proxy_mime_v1" | "zubio_proxy_mime_v2" | "zubio_web_admin_mime_v1"
+    ) || source.source_kind != SourceKind::Apache
         || !root_http
     {
         return Err(fail(

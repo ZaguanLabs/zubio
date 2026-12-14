@@ -2673,22 +2673,26 @@ async fn markdown_html_h2_stalled_output_holds_only_its_bounded_bytes_and_releas
         "text/html; charset=utf-8"
     );
     let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
+    let stalled_reserved = loop {
         let state = zubioctl::control(&server.config, false)?;
-        if state["buffer_reserved_bytes"]
+        let reserved = state["buffer_reserved_bytes"]
             .as_u64()
-            .ok_or("memory counter")?
-            >= 2097152
-            && state["blocking_tasks_active"] == 0
-        {
-            break;
+            .ok_or("memory counter")?;
+        if reserved > 0 && state["blocking_tasks_active"] == 0 {
+            // Right-sized reservation must hold the actual rendered output buffer
+            // rather than pinning the entire 2 MiB max_output_bytes ceiling.
+            assert!(
+                reserved < 2097152,
+                "stalled small Markdown response should not pin the full 2 MiB output ceiling: {reserved}"
+            );
+            break reserved;
         }
         assert!(
             Instant::now() < deadline,
             "rendered output did not retain its bounded reservation"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    };
     let request = http::Request::builder()
         .method("HEAD")
         .uri("https://one.test/page.md")
@@ -2711,7 +2715,7 @@ async fn markdown_html_h2_stalled_output_holds_only_its_bounded_bytes_and_releas
             && state["buffer_reserved_bytes"]
                 .as_u64()
                 .ok_or("memory counter")?
-                < 2097152
+                < stalled_reserved
         {
             break;
         }

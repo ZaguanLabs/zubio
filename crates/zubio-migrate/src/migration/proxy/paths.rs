@@ -2,7 +2,7 @@
 use super::{
     access, apache_reuse, apache_target, args, balancers, closed_pool, emit_access, emit_endpoint,
     emit_headers, http_target, issue, name, numeric_table, parent_name, response_headers, rule,
-    scalar, value, websocket,
+    scalar, scalar_identical, value, websocket,
 };
 use crate::{
     config::{self, Endpoint},
@@ -17,6 +17,9 @@ use std::{
 
 pub(super) struct Plan {
     pub path: String,
+    pub exact: bool,
+    pub original: bool,
+    pub pass_rule: usize,
     target_path: String,
     target_url: String,
     target: Target,
@@ -61,12 +64,66 @@ impl Plan {
         }
     }
 
+    pub(super) fn apply_pool_options(&mut self, opts: &super::http_pool::RulePoolOptions) {
+        if let Target::Direct { pool, .. } = &mut self.target {
+            *pool = opts.pool.clone();
+        }
+        if opts.nocanon {
+            self.original = true;
+        }
+        if opts.upgrade_websocket {
+            self.websocket = true;
+        }
+    }
+
     pub(super) fn inherit_balanced_response_timeout(&mut self, seconds: u32) {
         for target in std::iter::once(&mut self.target).chain(self.upgrade.iter_mut()) {
             if let Target::Balanced(group) = target {
                 Arc::make_mut(group).inherit_response_timeout(seconds);
             }
         }
+    }
+
+    pub(super) fn append_headers(
+        &mut self,
+        headers: &[config::ResponseHeader],
+        rules: &BTreeSet<usize>,
+    ) {
+        for h in headers {
+            self.response_headers.push(config::ResponseHeader {
+                name: h.name.clone(),
+                operation: h.operation,
+                value: h.value.clone(),
+                statuses: h.statuses.clone(),
+            });
+        }
+        self.header_rules.extend(rules.iter().copied());
+    }
+
+    pub(super) fn inherit_response_timeout(&mut self, seconds: u32) {
+        for target in std::iter::once(&mut self.target).chain(self.upgrade.iter_mut()) {
+            match target {
+                Target::Direct { pool, .. } => {
+                    pool.response_timeout_seconds.get_or_insert(seconds);
+                }
+                Target::Balanced(group) => {
+                    Arc::make_mut(group).inherit_response_timeout(seconds);
+                }
+            }
+        }
+    }
+
+    pub(super) fn root_http_with_optional_ws(&self) -> bool {
+        self.path == "/"
+            && self.target_path == "/"
+            && matches!(self.target, Target::Direct { .. })
+    }
+
+    pub(super) fn root_any_http(&self) -> bool {
+        self.path == "/" && self.target_path == "/"
+    }
+    pub(super) fn target_url_is_ws(&self) -> bool {
+        self.target_url.starts_with("ws://")
     }
 
     pub(super) fn groups(&self) -> impl Iterator<Item = &balancers::Plan> {
@@ -199,6 +256,26 @@ pub(super) fn plan(
     websocket_policy: Option<&str>,
     reverse_policy: Option<&str>,
 ) -> Result<Vec<Plan>, Issue> {
+    plan_with_options(
+        source,
+        scope,
+        ids,
+        balancer_policy,
+        websocket_policy,
+        reverse_policy,
+        false,
+    )
+}
+
+pub(super) fn plan_with_options(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    balancer_policy: Option<&str>,
+    websocket_policy: Option<&str>,
+    reverse_policy: Option<&str>,
+    v2_headers: bool,
+) -> Result<Vec<Plan>, Issue> {
     let levels = [None, Some(scope)];
     let fail = |rule, code, reason| issue(scope, rule, code, reason);
     if value(
@@ -215,7 +292,7 @@ pub(super) fn plan(
     }
     let authority_policy = match value(
         source,
-        scalar(source, scope, ids, "proxypreservehost", &levels)?,
+        scalar_identical(source, scope, ids, "proxypreservehost", &levels)?,
     ) {
         None => config::ProxyAuthority::Configured,
         Some(v) if v.eq_ignore_ascii_case("off") => config::ProxyAuthority::Configured,
@@ -228,10 +305,14 @@ pub(super) fn plan(
             ));
         }
     };
+    let ws_location = super::tuning::websocket_location_plan(source, scope, ids, websocket_policy)?;
     let declarations: Vec<_> = ids
         .iter()
         .filter_map(|id| rule(source, *id))
-        .filter(|r| matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse"))
+        .filter(|r| {
+            matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse")
+                && !ws_location.as_ref().is_some_and(|ws| ws.rules.contains(&r.id))
+        })
         .collect();
     if declarations.is_empty() || declarations.iter().any(|r| !supports(source, r)) {
         return Err(fail(
@@ -329,10 +410,19 @@ pub(super) fn plan(
         }) {
             rules.insert(r.id);
         }
-        let (access, access_rules) = access::plan(source, scope, ids, &levels)?;
-        let (response_headers, header_rules) = response_headers::plan(source, scope, ids, &levels)?;
+        let access_ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !ws_location.as_ref().is_some_and(|ws| ws.rules.contains(id)))
+            .collect();
+        let (access, access_rules) = access::plan(source, scope, &access_ids, &levels)?;
+        let (response_headers, header_rules) =
+            response_headers::plan_with_policy(source, scope, ids, &levels, v2_headers)?;
         result.push(Plan {
             path: a[0].clone(),
+            exact: false,
+            original: false,
+            pass_rule: pass.id,
             target_path,
             target_url: a[1].clone(),
             target: target_plan,
@@ -354,7 +444,40 @@ pub(super) fn plan(
             "proxy policy needs an explicit mapped route",
         ));
     }
-    if let Some(upgrade) = websocket::plan(source, scope, ids, websocket_policy)? {
+    if let Some(ws_loc) = ws_location {
+        if result.len() != 1
+            || result[0].path != "/"
+            || result[0].target_path != "/"
+            || result[0].websocket
+        {
+            return Err(fail(
+                None,
+                "E_WEBSOCKET_LOCATION",
+                "WebSocket <Location /> requires one ordinary HTTP root ProxyPass mapping",
+            ));
+        }
+        let (endpoint, authority, _, ws) = target(&ws_loc.target).ok_or_else(|| {
+            fail(
+                None,
+                "E_WEBSOCKET_LOCATION",
+                "literal numeric WS destination required",
+            )
+        })?;
+        if !ws {
+            return Err(fail(
+                None,
+                "E_WEBSOCKET_LOCATION",
+                "WebSocket <Location /> destination must use ws://",
+            ));
+        }
+        result[0].rules.extend(ws_loc.rules);
+        result[0].websocket = true;
+        result[0].upgrade = Some(Target::Direct {
+            endpoint,
+            authority,
+            pool: config::Pool::default(),
+        });
+    } else if let Some(upgrade) = websocket::plan(source, scope, ids, websocket_policy)? {
         if result.len() != 1
             || result[0].path != "/"
             || result[0].target_path != "/"
@@ -564,6 +687,7 @@ pub(super) struct SiteProxyOptions<'a> {
     pub(super) default_charset: Option<&'a str>,
     pub(super) client_ip_header: Option<&'a str>,
     pub(super) forwarded_port_header: bool,
+    pub(super) strip_request_headers: &'a [String],
 }
 
 pub(super) fn emit_route(
@@ -572,7 +696,8 @@ pub(super) fn emit_route(
     name: &str,
     options: &SiteProxyOptions<'_>,
 ) -> io::Result<()> {
-    text.push_str(&format!("\n    route {} {{\n", config::quote(&plan.path)));
+    let directive = if plan.exact { "exact" } else { "route" };
+    text.push_str(&format!("\n    {directive} {} {{\n", config::quote(&plan.path)));
     emit_headers(
         text,
         8,
@@ -585,10 +710,25 @@ pub(super) fn emit_route(
         Target::Balanced(group) => group.name.as_str(),
         _ => name,
     };
+    let use_original =
+        plan.original && options.mime_table.is_none() && !options.omit_shtml_etag && !plan.exact;
+    let request_target = if use_original {
+        "original"
+    } else {
+        "canonical"
+    };
     text.push_str(&format!(
-        "        proxy {} {{\n            request_target canonical\n            path_prefix {}\n            websocket {}\n            authority_policy {}\n",
+        "        proxy {} {{\n            request_target {request_target}\n",
         config::quote(name),
-        config::quote(&plan.target_path),
+    ));
+    if !use_original && !plan.exact {
+        text.push_str(&format!(
+            "            path_prefix {}\n",
+            config::quote(&plan.target_path),
+        ));
+    }
+    text.push_str(&format!(
+        "            websocket {}\n            authority_policy {}\n",
         plan.websocket,
         if plan.authority_policy == config::ProxyAuthority::ValidatedRequest {
             "validated_request"
@@ -596,6 +736,15 @@ pub(super) fn emit_route(
             "configured"
         }
     ));
+    if !options.strip_request_headers.is_empty() {
+        let stripped = options
+            .strip_request_headers
+            .iter()
+            .map(|h| config::quote(h))
+            .collect::<Vec<_>>()
+            .join(" ");
+        text.push_str(&format!("            strip_request_headers {stripped}\n"));
+    }
     if let Some(target) = &plan.upgrade {
         let name = match target {
             Target::Balanced(group) => group.name.clone(),

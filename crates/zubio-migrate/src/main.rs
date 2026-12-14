@@ -46,6 +46,9 @@ struct Cli {
     /// Snapshot-bound frontend/runtime/site choices; no unresolved-rule bypass.
     #[arg(long, requires = "dry_run")]
     deployment: Option<PathBuf>,
+    /// Validate generated Zubio schema offline without local filesystem/TLS/socket preflight.
+    #[arg(long, requires = "dry_run")]
+    schema_only: bool,
     /// Write a redacted JSON report to a new file; never overwrite.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -87,6 +90,7 @@ fn execute(cli: Cli) -> io::Result<u8> {
         dry_run,
         output,
         deployment,
+        schema_only,
         report,
         json,
     } = cli;
@@ -145,7 +149,11 @@ fn execute(cli: Cli) -> io::Result<u8> {
         let (Some(deployment), Some(output)) = (deployment, output) else {
             return Ok(2);
         };
-        let compiled = zubio_migrate::migration::compile_file(report_data, &deployment)?;
+        let compiled = if schema_only {
+            zubio_migrate::migration::compile_file_schema_only(report_data, &deployment)?
+        } else {
+            zubio_migrate::migration::compile_file(report_data, &deployment)?
+        };
         compiled.write_output(&output)?;
         if let Some(path) = report {
             write_report(&path, &compiled.report)?;

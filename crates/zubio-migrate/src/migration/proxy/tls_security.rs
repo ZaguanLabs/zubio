@@ -58,12 +58,26 @@ fn versions(a: &[String]) -> Option<TlsVersions> {
     }
 }
 
-fn ciphers(a: &[String]) -> Option<Vec<TlsCipher>> {
+fn system_aead_ciphers() -> Vec<TlsCipher> {
+    vec![
+        TlsCipher::EcdheEcdsaAes256GcmSha384,
+        TlsCipher::EcdheEcdsaChacha20Poly1305Sha256,
+        TlsCipher::EcdheEcdsaAes128GcmSha256,
+        TlsCipher::EcdheRsaAes256GcmSha384,
+        TlsCipher::EcdheRsaChacha20Poly1305Sha256,
+        TlsCipher::EcdheRsaAes128GcmSha256,
+    ]
+}
+
+fn ciphers(a: &[String], allow_system_profile: bool) -> Option<Vec<TlsCipher>> {
     let expression = match a {
         [value] => value,
         [protocol, value] if protocol == "SSL" => value,
         _ => return None,
     };
+    if allow_system_profile && expression == "PROFILE=SYSTEM" {
+        return Some(system_aead_ciphers());
+    }
     if expression.len() > 2048 {
         return None;
     }
@@ -129,8 +143,11 @@ pub(super) fn plan(
     };
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let tls13_defaults = policy == "zubio_tls13_defaults_v1";
-    if !matches!(policy, "zubio_modern_tls_v1" | "zubio_tls13_defaults_v1")
-        || source.source_kind != SourceKind::Apache
+    let modern_v2 = policy == "zubio_modern_tls_v2";
+    if !matches!(
+        policy,
+        "zubio_modern_tls_v1" | "zubio_modern_tls_v2" | "zubio_tls13_defaults_v1"
+    ) || source.source_kind != SourceKind::Apache
         || !tls
     {
         return Err(fail(
@@ -141,32 +158,47 @@ pub(super) fn plan(
     let mut declarations = BTreeMap::new();
     let mut fields = BTreeMap::new();
     for r in ids.iter().filter_map(|id| rule(source, *id)) {
-        let field = match name(source, r).as_str() {
+        let directive = name(source, r);
+        let field = match directive.as_str() {
             "sslprotocol" => "versions",
             "sslciphersuite" => "cipher_suites",
             "sslhonorcipherorder" => "prefer_server_ciphers",
+            "sslsessiontickets" if modern_v2 => "versions",
+            "ssloptions" if modern_v2 => "versions",
             _ => continue,
         };
         let a = args(source, r.id);
+        let valid_operand = match directive.as_str() {
+            "sslprotocol" => versions(a).is_some(),
+            "sslciphersuite" => ciphers(a, modern_v2).is_some(),
+            "sslhonorcipherorder" => {
+                matches!(a, [v] if v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("off"))
+            }
+            "sslsessiontickets" => matches!(a, [v] if v.eq_ignore_ascii_case("off")),
+            "ssloptions" => {
+                !a.is_empty()
+                    && a.iter()
+                        .all(|v| v.eq_ignore_ascii_case("+StrictRequire") || v.eq_ignore_ascii_case("StrictRequire"))
+            }
+            _ => false,
+        };
         if r.block
             || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
             || !(r.parent.is_none()
                 || r.parent == Some(scope)
                     && parent_name(source, r).as_deref() == Some("virtualhost"))
-            || match field {
-                "versions" => versions(a).is_none(),
-                "cipher_suites" => ciphers(a).is_none(),
-                _ => {
-                    !matches!(a,[v] if v.eq_ignore_ascii_case("on")||v.eq_ignore_ascii_case("off"))
-                }
-            }
+            || !valid_operand
         {
             return Err(fail(
                 "E_TLS_SECURITY_SCOPE",
                 "require ordinary literal global/vhost modern-intersecting protocol and finite cipher declarations with on/off ordering; expressions, conditions, TLS1.3 overrides and unknown policies remain blocked",
             ));
         }
-        if declarations.insert((field, r.parent), r).is_some() {
+        if matches!(
+            directive.as_str(),
+            "sslprotocol" | "sslciphersuite" | "sslhonorcipherorder"
+        ) && declarations.insert((field, r.parent), r).is_some()
+        {
             return Err(fail(
                 "E_TLS_SECURITY_DUPLICATE",
                 "repeated TLS security declarations at one scope require independent qualification",
@@ -204,7 +236,7 @@ pub(super) fn plan(
             fields,
         }));
     }
-    let cipher = effective("cipher_suites").and_then(|r| ciphers(args(source, r.id)));
+    let cipher = effective("cipher_suites").and_then(|r| ciphers(args(source, r.id), modern_v2));
     let order = effective("prefer_server_ciphers").and_then(|r| args(source, r.id).first());
     let (Some(versions), Some(cipher), Some(order)) = (version, cipher, order) else {
         return Err(fail(

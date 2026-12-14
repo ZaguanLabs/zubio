@@ -2,17 +2,19 @@
 use super::{
     Issue, RedirectFacts, Selection, args, authorization_environment, error_responses,
     inactive_cgi, inactive_content, inactive_method_directories, inactive_php,
-    inactive_representation, issue, name, parent_name, redirects, rule, shadowed_redirects,
-    static_files, url_local,
+    inactive_representation, issue, name, parent_name, redirects, response_headers, rule,
+    shadowed_redirects, static_files, tuning, url_local,
 };
 use crate::discovery::{Report, SourceKind};
+use std::collections::BTreeSet;
 
 pub(super) const POLICY: &str = "zubio_early_redirect_v1";
 pub(super) const HTTPS_POLICY: &str = "zubio_early_https_redirect_v1";
 pub(super) const HTTPS_V2_POLICY: &str = "zubio_early_https_redirect_v2";
+pub(super) const HOST_POLICY: &str = "zubio_early_host_redirect_v1";
 
 pub(super) fn policy(value: &str) -> bool {
-    matches!(value, POLICY | HTTPS_POLICY | HTTPS_V2_POLICY)
+    matches!(value, POLICY | HTTPS_POLICY | HTTPS_V2_POLICY | HOST_POLICY)
 }
 
 pub(super) fn rules(
@@ -31,10 +33,25 @@ pub(super) fn rules(
         )
     };
     let v2 = selection.redirect_phase_policy.as_deref() == Some(HTTPS_V2_POLICY);
+    let host_mode = selection.redirect_phase_policy.as_deref() == Some(HOST_POLICY);
     let https = v2 || selection.redirect_phase_policy.as_deref() == Some(HTTPS_POLICY);
-    let rewrite = if https {
+    let v2_headers =
+        selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
+    let shadowed = shadowed_redirects::rules(source, scope, ids, selection)?;
+    let errors = error_responses::rules(source, scope, ids, selection)?;
+    let unshadowed: Vec<usize> = ids
+        .iter()
+        .copied()
+        .filter(|id| !shadowed.contains(id) && !errors.contains(id))
+        .collect();
+    let rewrite_rules: BTreeSet<usize> = if https {
+        let shadow_ok = matches!(
+            selection.redirect_shadow_policy.as_deref(),
+            None | Some(shadowed_redirects::HTTPS_REWRITE_POLICY)
+                | Some(shadowed_redirects::ALIAS_BY_REWRITE_POLICY)
+        );
         if selection.redirect_rewrite_policy.as_deref() != Some("zubio_https_redirect_v1")
-            || selection.redirect_shadow_policy.is_some()
+            || !shadow_ok
             || selection
                 .public_origin
                 .parse::<http::Uri>()
@@ -52,26 +69,53 @@ pub(super) fn rules(
             selection.name_policy.as_deref() == Some("zubio_ordered_names_v1"),
         )
         .map_err(|_| fail())?;
-        // This existing compiler proves the complete local three-directive
-        // template and rejects inherited/extra rewrites and competing proxies.
         let plan = super::https_redirects::plan(
             source,
             scope,
-            ids,
+            &unshadowed,
             selection.redirect_rewrite_policy.as_deref(),
             &names,
+            v2_headers,
         )
         .map_err(|_| fail())?
         .ok_or_else(fail)?;
         if plan.exact || plan.path != "/" || !plan.hosts.is_empty() {
             return Err(fail());
         }
-        Some(plan)
+        plan.rules
+    } else if host_mode {
+        if selection.redirect_rewrite_policy.as_deref() != Some(super::host_redirects::POLICY)
+            || selection.redirect_shadow_policy.is_some()
+            || super::apache_listener(source, scope).is_err()
+        {
+            return Err(fail());
+        }
+        let names = super::names::selected(
+            source,
+            scope,
+            selection.name_policy.as_deref() == Some("zubio_ordered_names_v1"),
+        )
+        .map_err(|_| fail())?;
+        let plans =
+            super::host_redirects::plan(source, scope, &unshadowed, &names, v2_headers)
+                .map_err(|_| fail())?;
+        if !plans
+            .iter()
+            .any(|p| !p.exact && p.path == "/" && p.hosts.is_empty())
+        {
+            return Err(fail());
+        }
+        plans.into_iter().flat_map(|p| p.rules).collect()
     } else {
-        None
+        BTreeSet::new()
     };
-    let shadowed = shadowed_redirects::rules(source, scope, ids, selection)?;
-    let errors = error_responses::rules(source, scope, ids, selection)?;
+    let unused_tls = if selection.inactive_upstream_tls_policy.as_deref()
+        == Some(tuning::UNUSED_UPSTREAM_TLS_POLICY)
+    {
+        super::inactive_upstream_tls_declarations(source, scope, ids)
+    } else {
+        BTreeSet::new()
+    };
     if !selection
         .redirect_phase_policy
         .as_deref()
@@ -80,14 +124,15 @@ pub(super) fn rules(
         || source.source_kind != SourceKind::Apache
         || selection.files.is_some()
         || selection.php.is_some()
-        || !https && selection.redirect_rewrite_policy.is_some()
+        || !(https || host_mode) && selection.redirect_rewrite_policy.is_some()
         || ids.len() > 4096
         || ids
             .iter()
             .filter(|id| {
                 !shadowed.contains(id)
                     && !errors.contains(id)
-                    && !rewrite.as_ref().is_some_and(|p| p.rules.contains(id))
+                    && !rewrite_rules.contains(id)
+                    && !unused_tls.contains(id)
             })
             .filter_map(|id| rule(source, *id))
             .any(|r| {
@@ -110,6 +155,7 @@ pub(super) fn rules(
     inactive.extend(inactive_representation::rules(source, ids));
     inactive.extend(inactive_php::rules(source, ids));
     inactive.extend(inactive_method_directories::rules(source, ids));
+    inactive.extend(unused_tls);
     // Complete literal Require-local sections can configure the first location
     // walk, but their authorization hook is after translate_name. Unknown
     // children (especially handlers/rewrites/filters/headers) never qualify.
@@ -127,7 +173,9 @@ pub(super) fn rules(
     {
         inactive.insert(r.id);
     }
-    let environment = if v2 {
+    let environment = if v2
+        || selection.log_flag_policy.as_deref() == Some(tuning::LOG_URI_FLAGS_POLICY)
+    {
         unconsumed_uri_flags(source, ids, journal_logging).ok_or_else(fail)?
     } else {
         Default::default()
@@ -142,8 +190,9 @@ pub(super) fn rules(
                 && !environment.contains(id)
         })
         .collect();
-    let plans = redirects::plan(source, scope, &projected).map_err(|_| fail())?;
-    if if https {
+    let plans = redirects::plan_with_policy(source, scope, &projected, v2_headers)
+        .map_err(|_| fail())?;
+    if if https || host_mode {
         !plans.is_empty()
     } else {
         !matches!(plans.as_slice(),[p] if !p.exact && p.path=="/" && p.hosts.is_empty() && p.rules.len()==1)
@@ -153,7 +202,12 @@ pub(super) fn rules(
     // Post-read Authorization captures can run before translation. They are
     // omitted only under the existing complete no-consumer proof, after late
     // filesystem/filter declarations have been independently projected out.
-    let captures = authorization_environment::rules(source, &projected);
+    let captures = authorization_environment::rules_with_options(
+        source,
+        &projected,
+        &BTreeSet::new(),
+        v2_headers,
+    );
     Ok(RedirectFacts {
         late: inactive,
         captures,
@@ -165,7 +219,7 @@ pub(super) fn rules(
 
 /// A bare flag can be discarded only when no other captured operand mentions
 /// it. This is a finite unused-writer proof, never evaluation of source regexes.
-fn unconsumed_uri_flags(
+pub(super) fn unconsumed_uri_flags(
     source: &Report,
     ids: &[usize],
     journal_logging: bool,

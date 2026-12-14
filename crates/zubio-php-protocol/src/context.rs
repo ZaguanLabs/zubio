@@ -50,7 +50,17 @@ pub(crate) fn reserved(name: &str) -> bool {
             | "host"
             | "proxy"
             | "forwarded"
+            | "front-end-https"
             | "x-real-ip"
+            | "cf-connecting-ip"
+            | "cf-connecting-ipv6"
+            | "cf-visitor"
+            | "true-client-ip"
+            | "x-original-url"
+            | "x-rewrite-url"
+            | "x-authenticated-user"
+            | "x-remote-user"
+            | "x-ssl-client-cert"
             | "connection"
             | "transfer-encoding"
             | "trailer"
@@ -60,6 +70,7 @@ pub(crate) fn reserved(name: &str) -> bool {
             | "proxy-authorization"
             | "te"
     ) || name.starts_with("x-forwarded-")
+        || name.starts_with("x-zubio-")
 }
 
 pub(crate) fn environment_name(name: &str) -> io::Result<String> {

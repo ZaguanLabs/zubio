@@ -36,10 +36,11 @@ pub(super) fn plan(
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let admin = policy == "zubio_web_admin_charset_v1"
         && super::qualified_admin_namespace(source, scope, ids, selection);
-    if (!admin && policy != "zubio_uniform_charset_v1")
+    let uniform_v2 = policy == "zubio_uniform_charset_v2";
+    if (!admin && !uniform_v2 && policy != "zubio_uniform_charset_v1")
         || source.source_kind != SourceKind::Apache
         || selection.proxy_charset_policy.is_some()
-        || !admin && selection.websocket_policy.is_some()
+        || !admin && !uniform_v2 && selection.websocket_policy.is_some()
     {
         return Err(fail(
             "E_SITE_CHARSET_CONTRACT",
@@ -47,6 +48,7 @@ pub(super) fn plan(
         ));
     }
     if !admin
+        && !uniform_v2
         && ids.iter().any(|id| {
             args(source, *id)
                 .iter()

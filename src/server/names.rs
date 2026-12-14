@@ -107,6 +107,41 @@ impl Names {
         }
         selected
     }
+
+    /// RFC 6125 single-label wildcard lookup for TLS SNI and HTTPS authority matching.
+    pub fn find_tls(&self, name: &str, listener: usize) -> Option<usize> {
+        if !crate::config::valid_hostname(name) {
+            return None;
+        }
+        let name = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        };
+        self.find_normalized_tls(name.as_ref(), listener)
+    }
+
+    pub fn find_normalized_tls(&self, name: &str, listener: usize) -> Option<usize> {
+        let mask = 1u32.checked_shl(u32::try_from(listener).ok()?)?;
+        let owner = |owners: Option<&Vec<Owner>>| {
+            owners
+                .into_iter()
+                .flatten()
+                .filter(|owner| owner.listeners & mask != 0)
+                .map(|owner| owner.site)
+                .min()
+        };
+        let mut selected = owner(self.exact.get(name));
+        if self.suffixes.is_empty() {
+            return selected;
+        }
+        if let Some(dot) = name.find('.')
+            && let Some(candidate) = owner(self.suffixes.get(&name[dot + 1..]))
+        {
+            selected = Some(selected.map_or(candidate, |current| current.min(candidate)));
+        }
+        selected
+    }
 }
 
 pub(super) struct Resolver {
@@ -125,7 +160,7 @@ impl rustls::server::ResolvesServerCert for Resolver {
         &self,
         hello: rustls::server::ClientHello<'_>,
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-        let site = self.names.find(hello.server_name()?, 0)?;
+        let site = self.names.find_tls(hello.server_name()?, 0)?;
         self.keys
             .binary_search_by_key(&site, |&(s, _)| s)
             .ok()
@@ -162,5 +197,9 @@ mod tests {
         }
         names.insert("app.example.test", 0, 1);
         assert_eq!(names.find("app.example.test", 0), Some(0));
+        // RFC 6125 TLS wildcard matching must cover only a single left-most label.
+        assert_eq!(names.find_tls("b.example.test", 1), Some(3));
+        assert_eq!(names.find_tls("a.b.example.test", 1), None);
+        assert_eq!(names.find_tls("a.b.example.test", 0), Some(0));
     }
 }

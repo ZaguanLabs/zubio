@@ -65,6 +65,7 @@ pub(super) fn plan(
         fixed_host: None,
         derived_rules: BTreeSet::new(),
         client_ip_header: None,
+        strip_request_headers: Vec::new(),
     };
     let mut unset = None;
     let mut set = None;

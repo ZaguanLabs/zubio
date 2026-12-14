@@ -61,6 +61,7 @@ struct RouteFlags {
     is_admin: bool,
     is_static: bool,
     response_timeout_seconds: Option<u32>,
+    websocket_timeout_seconds: Option<u32>,
 }
 
 pub(super) struct SortedTable<T>(Vec<((usize, usize), T)>);
@@ -182,11 +183,14 @@ impl Generation {
             group.start(state, &self.retired);
         }
     }
-    fn site_for(&self, host: &str, listener: usize) -> Option<usize> {
-        self.hosts.find(host, listener)
-    }
     fn site_for_normalized(&self, host: &str, listener: usize) -> Option<usize> {
         self.hosts.find_normalized(host, listener)
+    }
+    fn site_for_tls(&self, host: &str, listener: usize) -> Option<usize> {
+        self.hosts.find_tls(host, listener)
+    }
+    fn site_for_normalized_tls(&self, host: &str, listener: usize) -> Option<usize> {
+        self.hosts.find_normalized_tls(host, listener)
     }
 
     #[cold]
@@ -240,6 +244,19 @@ impl Generation {
                     table.name.clone(),
                     Arc::new(proxy::mime::Table::prepare(table)?),
                 ))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()?;
+        let static_mime_tables = config
+            .proxy_mime_tables()
+            .map(|table| {
+                let mut headers = BTreeMap::new();
+                for (ext, mime) in &table.types {
+                    headers.insert(
+                        ext.clone(),
+                        http::HeaderValue::from_str(mime).map_err(io::Error::other)?,
+                    );
+                }
+                Ok((table.name.clone(), Arc::new(headers)))
             })
             .collect::<io::Result<BTreeMap<_, _>>>()?;
         let mut fpm = SortedTable::new();
@@ -334,8 +351,10 @@ impl Generation {
                 match &route.get_ref().handler {
                     Handler::Static {
                         root,
+                        file,
                         strip_prefix,
                         index,
+                        mime_table,
                         mime_types,
                         cache_control,
                         utf8_text,
@@ -371,7 +390,13 @@ impl Generation {
                                 } else {
                                     None
                                 },
-                            )?,
+                            )?
+                            .with_fixed_file(file.clone())
+                            .with_mime_table(
+                                mime_table
+                                    .as_deref()
+                                    .and_then(|name| static_mime_tables.get(name).cloned()),
+                            ),
                         );
                     }
                     Handler::Proxy { upstream, .. } | Handler::ApacheFallback { upstream, .. } => {
@@ -403,6 +428,8 @@ impl Generation {
                         path_info,
                         authorization,
                         front_controller,
+                        strip_trailing_slash,
+                        rewrites,
                         static_fallback,
                         approved_scripts,
                         environment,
@@ -422,7 +449,13 @@ impl Generation {
                                     files_policy.utf8_text,
                                     &files_policy.representation,
                                     None,
-                                )?,
+                                )?
+                                .with_mime_table(
+                                    files_policy
+                                        .mime_table
+                                        .as_deref()
+                                        .and_then(|name| static_mime_tables.get(name).cloned()),
+                                ),
                             );
                         }
                         let upstream = config
@@ -440,6 +473,7 @@ impl Generation {
                             *front_controller,
                         )?;
                         mapping.set_environment(environment);
+                        mapping.set_rewrites(rewrites, *strip_trailing_slash)?;
                         if !approved_scripts.is_empty() {
                             let files = files
                                 .get(&(site_index, route_index))
@@ -572,6 +606,15 @@ impl Generation {
                             .get(&key)
                             .map(|group| group.response_timeout(default_progress))
                     });
+                let websocket_timeout_seconds = websocket_pools
+                    .get(&key)
+                    .map(|pool| pool.response_timeout(default_progress))
+                    .or_else(|| {
+                        websocket_balancers
+                            .get(&key)
+                            .map(|group| group.response_timeout(default_progress))
+                    })
+                    .or(response_timeout_seconds);
                 flags.push(RouteFlags {
                     is_streaming,
                     is_fpm,
@@ -579,6 +622,7 @@ impl Generation {
                     is_admin: admin.contains_key(&key),
                     is_static: matches!(route.get_ref().handler, Handler::Static { .. }),
                     response_timeout_seconds,
+                    websocket_timeout_seconds,
                 });
                 let cached_redirect = match &route.get_ref().handler {
                     Handler::Redirect {
@@ -624,18 +668,62 @@ impl Generation {
     }
 }
 
+/// Quota bucket key: exact IPv4 address (with IPv4-mapped IPv6 normalized)
+/// and `/64` prefix for IPv6 so a single `/64` allocation cannot multiply per-peer caps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum PeerKey {
+    V4(std::net::Ipv4Addr),
+    V6Prefix(u64),
+}
+
+impl PeerKey {
+    pub(super) fn from_ip(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(v4) => Self::V4(v4),
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => Self::V4(v4),
+                None => Self::V6Prefix((u128::from(v6) >> 64) as u64),
+            },
+        }
+    }
+}
+
 #[repr(align(128))]
 #[derive(Default)]
 pub(super) struct Peer {
     connections: AtomicU32,
     requests: AtomicU32,
+    handshakes: AtomicU32,
+    auth_in_flight: AtomicU32,
+}
+
+pub(super) struct PeerHandshakeGuard {
+    peer: Arc<Peer>,
+}
+
+impl Drop for PeerHandshakeGuard {
+    fn drop(&mut self) {
+        self.peer.handshakes.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Peer {
     #[inline]
+    pub(super) fn try_acquire_handshake(self: &Arc<Self>, limit: u32) -> Option<PeerHandshakeGuard> {
+        self.handshakes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| PeerHandshakeGuard {
+                peer: Arc::clone(self),
+            })
+    }
+
+    #[inline]
     fn try_acquire_request(&self, limit: u32) -> Result<(), StatusCode> {
         self.requests
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                 (current < limit).then_some(current + 1)
             })
             .map(|_| ())
@@ -644,7 +732,7 @@ impl Peer {
 
     #[inline]
     fn release_request(&self) {
-        self.requests.fetch_sub(1, Ordering::Release);
+        self.requests.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -662,11 +750,12 @@ struct State {
     fpm_responses: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
+    auxiliary_buffers: Arc<Semaphore>,
     blocking: Arc<Semaphore>,
     authentication: Arc<Semaphore>,
     tunnel_checks: Arc<Semaphore>,
     health_checks: Arc<Semaphore>,
-    peers: Mutex<BTreeMap<IpAddr, Arc<Peer>>>,
+    peers: Mutex<BTreeMap<PeerKey, Arc<Peer>>>,
     limits: Limits,
     stop: CancellationToken,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
@@ -798,6 +887,7 @@ impl State {
                 usize::try_from(limits.buffered_bytes)
                     .map_err(|_| failure("buffer budget exceeds platform"))?,
             )),
+            auxiliary_buffers: Arc::new(Semaphore::new(auxiliary_buffer_budget(&limits))),
             blocking: Arc::new(Semaphore::new(
                 generation.config.runtime().blocking_tasks as usize,
             )),
@@ -831,10 +921,11 @@ impl State {
                 .saturating_mul(2)
                 .saturating_add(self.limits.stream_buffer_bytes.saturating_mul(2)),
         )?;
-        let peer_slot = self.acquire_peer_connection(peer)?;
+        let key = PeerKey::from_ip(peer);
+        let peer_slot = self.acquire_peer_connection(key)?;
         Ok(ConnectionLease {
             state: self.clone(),
-            peer,
+            peer: key,
             peer_slot,
             _permit: permit,
             _buffer: buffer,
@@ -858,37 +949,37 @@ impl State {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
-    fn acquire_peer_connection(&self, ip: IpAddr) -> Result<Arc<Peer>, StatusCode> {
+    fn acquire_peer_connection(&self, ip: PeerKey) -> Result<Arc<Peer>, StatusCode> {
         let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
         let entry = peers.entry(ip).or_insert_with(|| Arc::new(Peer::default()));
-        let current = entry.connections.load(Ordering::Relaxed);
+        let current = entry.connections.load(Ordering::SeqCst);
         if current >= self.limits.per_peer_connections {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        entry.connections.store(current + 1, Ordering::Relaxed);
+        entry.connections.store(current + 1, Ordering::SeqCst);
         Ok(Arc::clone(entry))
     }
-    fn release_peer_connection(&self, ip: IpAddr) {
+    fn release_peer_connection(&self, ip: PeerKey) {
         let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(peer) = peers.get(&ip) {
-            let next = peer.connections.load(Ordering::Relaxed).saturating_sub(1);
-            peer.connections.store(next, Ordering::Relaxed);
-            if next == 0 && peer.requests.load(Ordering::Acquire) == 0 {
+            let next = peer.connections.load(Ordering::SeqCst).saturating_sub(1);
+            peer.connections.store(next, Ordering::SeqCst);
+            if next == 0 && peer.requests.load(Ordering::SeqCst) == 0 {
                 peers.remove(&ip);
             }
         }
     }
-    fn release_peer_request(&self, ip: IpAddr, slot: &Peer) {
+    fn release_peer_request(&self, ip: PeerKey, slot: &Peer) {
         slot.release_request();
-        // Only touch the global peers map if this peer has zero connections
-        // remaining and needs map eviction (rare: request outliving connection).
-        if slot.connections.load(Ordering::Acquire) == 0
-            && slot.requests.load(Ordering::Acquire) == 0
+        // SeqCst cross-loads pair with release_peer_connection's SeqCst store/load
+        // so both sides cannot miss a simultaneous transition to zero.
+        if slot.connections.load(Ordering::SeqCst) == 0
+            && slot.requests.load(Ordering::SeqCst) == 0
         {
             let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(peer) = peers.get(&ip)
-                && peer.connections.load(Ordering::Acquire) == 0
-                && peer.requests.load(Ordering::Acquire) == 0
+                && peer.connections.load(Ordering::SeqCst) == 0
+                && peer.requests.load(Ordering::SeqCst) == 0
             {
                 peers.remove(&ip);
             }
@@ -1042,11 +1133,42 @@ impl State {
             .try_acquire_many_owned(count)
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
     }
+
+    #[cfg(feature = "experimental-phpd")]
+    fn auxiliary_buffer(
+        self: &Arc<Self>,
+        count: u32,
+    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), StatusCode> {
+        let aux = self
+            .auxiliary_buffers
+            .clone()
+            .try_acquire_many_owned(count)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let primary = self.buffer(count)?;
+        Ok((primary, aux))
+    }
+}
+
+fn auxiliary_buffer_budget(limits: &Limits) -> usize {
+    let per_conn = u64::from(limits.header_bytes)
+        .saturating_mul(2)
+        .saturating_add(u64::from(limits.stream_buffer_bytes).saturating_mul(2));
+    let half = limits.buffered_bytes / 2;
+    let floor_reserve = per_conn
+        .saturating_mul(2)
+        .saturating_add(u64::from(limits.stream_buffer_bytes).saturating_mul(2));
+    let desired_reserve = half.min(per_conn.saturating_mul(u64::from(limits.connections)));
+    let budget = if limits.buffered_bytes >= floor_reserve.saturating_add(16 * 1024 * 1024) {
+        limits.buffered_bytes.saturating_sub(desired_reserve)
+    } else {
+        limits.buffered_bytes.saturating_sub(floor_reserve.min(half))
+    };
+    usize::try_from(budget).unwrap_or(usize::MAX)
 }
 
 struct ConnectionLease {
     state: Arc<State>,
-    peer: IpAddr,
+    peer: PeerKey,
     peer_slot: Arc<Peer>,
     _permit: OwnedSemaphorePermit,
     _buffer: OwnedSemaphorePermit,
@@ -1063,7 +1185,7 @@ enum RequestAdmission {
 }
 struct RequestLease {
     state: Arc<State>,
-    peer: IpAddr,
+    peer: PeerKey,
     peer_slot: Arc<Peer>,
     admission: RequestAdmission,
     id: u64,
@@ -1126,9 +1248,12 @@ struct RequestContext {
     private_response: std::cell::Cell<bool>,
     prepared: Option<Representation>,
     resolved_script: Option<String>,
+    rewritten_query: Option<String>,
     static_selected: bool,
     endpoints: SocketIdentity,
     client_ip: IpAddr,
+    forwarded_untrusted_private: bool,
+    deferred_denial: Option<StatusCode>,
     body_limit: u64,
     http1_keepalive_requests: Option<u32>,
     upload_policy: config::UploadPolicy,
@@ -1172,13 +1297,25 @@ impl RequestContext {
         seconds(timeout)
     }
 
+    pub(super) fn websocket_timeout(&self) -> Duration {
+        let default = self.lease.state.limits.progress_timeout_seconds;
+        let timeout = self
+            .route_flags()
+            .and_then(|flags| flags.websocket_timeout_seconds)
+            .unwrap_or(default);
+        seconds(timeout)
+    }
+
     fn needs_prepare_handler(&self) -> bool {
+        if self.is_tarpit() {
+            return false;
+        }
         if let Some(meta) = self.generation.sites_meta.get(self.site)
             && (meta.has_auth || meta.has_read_only)
         {
             return true;
         }
-        if self.is_tarpit() || self.agent_policy {
+        if self.agent_policy {
             return false;
         }
         self.route_flags().is_some_and(|flags| {
@@ -1195,6 +1332,7 @@ impl RequestContext {
                 &self.headers,
                 self.lease.state.blocking.clone(),
                 self.lease.state.authentication.clone(),
+                Some(&self.lease.peer_slot.auth_in_flight),
             )
             .await
         {
@@ -1227,11 +1365,13 @@ impl RequestContext {
         Ok(StaticRequest {
             access: crate::static_files::ResourceAccess {
                 client_ip: self.client_ip,
+                forwarded_untrusted_private: self.forwarded_untrusted_private,
                 peer: self.endpoints.peer,
                 local: self.endpoints.local,
                 private_response: &self.private_response,
             },
             buffers: self.lease.state.buffers.clone(),
+            auxiliary_buffers: self.lease.state.auxiliary_buffers.clone(),
             method: &self.method,
             uri: &self.uri,
             target: &self.target,
@@ -1251,17 +1391,26 @@ impl RequestContext {
         if let Some(denial) = self.authenticate().await {
             return Some(denial);
         }
-        if let Some(Some(guard)) = self.generation.read_only.get(self.site)
-            && !guard.exempt(&self.method, self.target.file_path())
-        {
-            let check = guard.clone().check(self.lease.state.blocking.clone());
-            let result = tokio::select! {
-                _ = self.lease.state.stop.cancelled() => Err(StatusCode::SERVICE_UNAVAILABLE),
-                _ = self.generation.retired.cancelled() => Err(StatusCode::MISDIRECTED_REQUEST),
-                result = tokio::time::timeout(seconds(self.lease.state.limits.progress_timeout_seconds), check) => result.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE)),
+        if let Some(status) = self.deferred_denial {
+            return Some(empty(status));
+        }
+        if let Some(Some(guard)) = self.generation.read_only.get(self.site) {
+            let is_ws = proxy::websocket::requested(&self.headers);
+            let exempt = if is_ws {
+                guard.path_exempt(self.target.file_path())
+            } else {
+                guard.exempt(&self.method, self.target.file_path())
             };
-            if let Err(status) = result {
-                return Some(empty(status));
+            if !exempt {
+                let check = guard.clone().check(self.lease.state.blocking.clone());
+                let result = tokio::select! {
+                    _ = self.lease.state.stop.cancelled() => Err(StatusCode::SERVICE_UNAVAILABLE),
+                    _ = self.generation.retired.cancelled() => Err(StatusCode::MISDIRECTED_REQUEST),
+                    result = tokio::time::timeout(seconds(self.lease.state.limits.progress_timeout_seconds), check) => result.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE)),
+                };
+                if let Err(status) = result {
+                    return Some(empty(status));
+                }
             }
         }
         if self.is_tarpit() || self.agent_policy {
@@ -1288,12 +1437,48 @@ impl RequestContext {
         let files = self.generation.files.get(&key)?;
         enum Selection {
             Static(Option<Representation>),
-            Script(String),
+            Script(String, Option<String>),
+            Redirect(String),
         }
-        let approved = self.generation.fpm.get(&key)?.approved_scripts.clone();
+        let mapping = self.generation.fpm.get(&key)?;
+        let approved = mapping.approved_scripts.clone();
         let approved_mode = !approved.is_empty();
+        // 1. Evaluate unconditional FastCGI rewrites before static lookup.
+        for rw in &mapping.rewrites {
+            if !rw.if_missing
+                && let Some(query) = rw.matches(&self.target.route_path, self.uri.query())
+            {
+                let script = rw.script.clone();
+                if routing::protected(&script, &self.generation.config.sites().nth(self.site)?.well_known)
+                    || !self.static_request().ok()?.permits_resolved(&script)
+                {
+                    return Some(self.error_or_empty(StatusCode::FORBIDDEN).await);
+                }
+                self.resolved_script = Some(script);
+                self.rewritten_query = Some(query);
+                return match fpm::parameters(self, 0) {
+                    Ok(_) => None,
+                    Err(status) => Some(self.error_or_empty(status).await),
+                };
+            }
+        }
+        let strip_trailing_slash = mapping.strip_trailing_slash;
         let selection = async {
             let request = self.static_request()?;
+            if strip_trailing_slash
+                && self.target.route_path.len() > 1
+                && self.target.route_path.ends_with('/')
+                && !files
+                    .is_directory(&self.target, self.lease.state.blocking.clone())
+                    .await?
+            {
+                let trimmed = self.target.route_path.trim_end_matches('/');
+                let location = match self.uri.query() {
+                    Some(q) if !q.is_empty() => format!("{trimmed}?{q}"),
+                    _ => trimmed.to_owned(),
+                };
+                return Ok(Selection::Redirect(location));
+            }
             let Handler::Fastcgi {
                 script_name,
                 path_info,
@@ -1312,7 +1497,7 @@ impl RequestContext {
                     )
                     .await?
             {
-                return Ok(Selection::Script(name));
+                return Ok(Selection::Script(name, None));
             }
             let selected = files
                 .prepare_controller(
@@ -1332,23 +1517,58 @@ impl RequestContext {
             result = tokio::time::timeout(seconds(self.lease.state.limits.progress_timeout_seconds), selection) => result.unwrap_or(Err(StatusCode::GATEWAY_TIMEOUT)),
         };
         match result {
+            Ok(Selection::Redirect(location)) => {
+                let mut response = empty(StatusCode::MOVED_PERMANENTLY);
+                response.local_error = false;
+                if let Ok(val) = HeaderValue::from_str(&location) {
+                    response.headers.insert(header::LOCATION, val);
+                    Some(response)
+                } else {
+                    Some(empty(StatusCode::BAD_REQUEST))
+                }
+            }
             Ok(Selection::Static(Some(response))) => {
                 self.static_selected = true;
                 self.prepared = Some(response);
                 None
             }
             Ok(Selection::Static(None)) => {
+                // 2. Evaluate if_missing FastCGI rewrites before default controller.
+                if let Some(mapping) = self.generation.fpm.get(&key) {
+                    for rw in &mapping.rewrites {
+                        if rw.if_missing
+                            && let Some(query) =
+                                rw.matches(&self.target.route_path, self.uri.query())
+                        {
+                            self.resolved_script = Some(rw.script.clone());
+                            self.rewritten_query = Some(query);
+                            return match fpm::parameters(self, 0) {
+                                Ok(_) => None,
+                                Err(status) => Some(self.error_or_empty(status).await),
+                            };
+                        }
+                    }
+                }
                 if approved_mode {
-                    fpm::parameters(self, 0).err().map(empty)
+                    match fpm::parameters(self, 0) {
+                        Ok(_) => None,
+                        Err(status) => Some(self.error_or_empty(status).await),
+                    }
                 } else {
                     None
                 }
             }
-            Ok(Selection::Script(name)) => {
+            Ok(Selection::Script(name, query)) => {
                 self.resolved_script = Some(name);
-                fpm::parameters(self, 0).err().map(empty)
+                if let Some(q) = query {
+                    self.rewritten_query = Some(q);
+                }
+                match fpm::parameters(self, 0) {
+                    Ok(_) => None,
+                    Err(status) => Some(self.error_or_empty(status).await),
+                }
             }
-            Err(status) => Some(empty(status)),
+            Err(status) => Some(self.error_or_empty(status).await),
         }
     }
 
@@ -1444,11 +1664,14 @@ impl RequestContext {
             return Err(StatusCode::BAD_REQUEST);
         }
         let host = routing::hostname_cow(&headers, &uri, version)?;
-        let site_index = generation
-            .site_for_normalized(&host, endpoints.listener)
-            .ok_or(StatusCode::NOT_FOUND)?;
+        let site_index = if sni.is_some() {
+            generation.site_for_normalized_tls(&host, endpoints.listener)
+        } else {
+            generation.site_for_normalized(&host, endpoints.listener)
+        }
+        .ok_or(StatusCode::NOT_FOUND)?;
         if let Some(sni) = sni
-            && generation.site_for(sni, endpoints.listener) != Some(site_index)
+            && generation.site_for_tls(sni, endpoints.listener) != Some(site_index)
         {
             return Err(StatusCode::MISDIRECTED_REQUEST);
         }
@@ -1482,9 +1705,21 @@ impl RequestContext {
         let mut policy_private = site.basic_auth.is_some()
             || site.access.allow.is_some()
             || !site.access.deny.is_empty();
+        if sni.is_none() && site.requires_tls() {
+            return Err(fail(
+                StatusCode::MISDIRECTED_REQUEST,
+                response_policy,
+                None,
+                false,
+                policy_private,
+            ));
+        }
         let http1_keepalive_requests = site.limits.http1_keepalive_requests;
-        let client_ip = crate::client_ip::resolve(site.client_ip.as_ref(), peer, &headers)
-            .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+        let resolved_client =
+            crate::client_ip::resolve_detailed(site.client_ip.as_ref(), peer, &headers)
+                .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+        let client_ip = resolved_client.ip;
+        let forwarded_untrusted_private = resolved_client.forwarded_untrusted_private;
         if !site.access.permits(client_ip) {
             return Err(fail(
                 StatusCode::FORBIDDEN,
@@ -1517,10 +1752,13 @@ impl RequestContext {
         if site.merge_slashes {
             target.merge_slashes();
         }
+        let defer_auth_oracles = site.basic_auth.is_some();
+        let mut deferred_denial: Option<StatusCode> = None;
         match routing::check_and_guarded_url(
             &site.url_access,
             &target,
             client_ip,
+            forwarded_untrusted_private,
             endpoints.peer,
             endpoints.local,
         ) {
@@ -1532,8 +1770,11 @@ impl RequestContext {
                 return Err(fail(status, response_policy, None, false, policy_private));
             }
         }
+        if let Some(status) = query_guard_status(&site.query_guards, &target.route_path, uri.query()) {
+            return Err(fail(status, response_policy, None, false, policy_private));
+        }
         let selected = generation.route_indices[site_index]
-            .select_target(site, &target, &host)
+            .select_target(site, &target, &host, method.as_str())
             .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
         let agent_policy = site.agent_policy.is_some()
             && crate::agent::path(&target.route_path)
@@ -1551,58 +1792,9 @@ impl RequestContext {
             && !selected.is_some_and(|(_, route)| matches!(route.handler, Handler::Tarpit { .. }))
             && routing::protected(target.file_path(), &site.well_known)
         {
-            return Err(fail(
-                StatusCode::FORBIDDEN,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
-        }
-        if selected.is_none() && !agent_policy {
-            return Err(fail(
-                StatusCode::NOT_FOUND,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
-        }
-        let route_index = selected.map(|(index, _)| index);
-        let route = selected.map(|(_, route)| route);
-        if sni.is_none() && site.requires_tls() {
-            return Err(fail(
-                StatusCode::MISDIRECTED_REQUEST,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
-        }
-        let upload_policy = route
-            .map(|r| r.upload)
-            .unwrap_or_default()
-            .resolve(site.limits.upload.resolve(limits.upload));
-        if route.is_some_and(|r| !r.access.permits(client_ip)) {
-            return Err(fail(
-                StatusCode::FORBIDDEN,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
-        }
-        if agent_policy && !matches!(method, Method::GET | Method::HEAD) {
-            return Err(fail(
-                StatusCode::METHOD_NOT_ALLOWED,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
-        }
-        match route.map(|r| &r.handler) {
-            Some(Handler::Deny) => {
+            if defer_auth_oracles {
+                deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
+            } else {
                 return Err(fail(
                     StatusCode::FORBIDDEN,
                     response_policy,
@@ -1610,6 +1802,82 @@ impl RequestContext {
                     policy_agent,
                     policy_private,
                 ));
+            }
+        }
+        if selected.is_none() && !agent_policy {
+            if defer_auth_oracles {
+                deferred_denial.get_or_insert(StatusCode::NOT_FOUND);
+            } else {
+                return Err(fail(
+                    StatusCode::NOT_FOUND,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
+        }
+        let route_index = selected.map(|(index, _)| index);
+        let route = selected.map(|(_, route)| route);
+        let body_limit = route
+            .and_then(|r| r.body_bytes)
+            .unwrap_or(body_limit);
+        if body_limit == 0 && headers.contains_key(header::TRANSFER_ENCODING) {
+            if defer_auth_oracles {
+                deferred_denial.get_or_insert(StatusCode::PAYLOAD_TOO_LARGE);
+            } else {
+                return Err(fail(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
+        }
+        let upload_policy = route
+            .map(|r| r.upload)
+            .unwrap_or_default()
+            .resolve(site.limits.upload.resolve(limits.upload));
+        if route.is_some_and(|r| !r.access.permits(client_ip)) {
+            if defer_auth_oracles {
+                deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
+            } else {
+                return Err(fail(
+                    StatusCode::FORBIDDEN,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
+        }
+        if agent_policy && !matches!(method, Method::GET | Method::HEAD) {
+            if defer_auth_oracles {
+                deferred_denial.get_or_insert(StatusCode::METHOD_NOT_ALLOWED);
+            } else {
+                return Err(fail(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
+        }
+        match route.map(|r| &r.handler) {
+            Some(Handler::Deny) => {
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
+                } else {
+                    return Err(fail(
+                        StatusCode::FORBIDDEN,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
             }
             Some(
                 Handler::Proxy {
@@ -1619,24 +1887,32 @@ impl RequestContext {
                     websocket: false, ..
                 },
             ) if proxy::websocket::requested(&headers) => {
-                return Err(fail(
-                    StatusCode::BAD_REQUEST,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(StatusCode::BAD_REQUEST);
+                } else {
+                    return Err(fail(
+                        StatusCode::BAD_REQUEST,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
             }
             Some(Handler::Static { .. })
                 if site.read_only.is_none() && !matches!(method, Method::GET | Method::HEAD) =>
             {
-                return Err(fail(
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(StatusCode::METHOD_NOT_ALLOWED);
+                } else {
+                    return Err(fail(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
             }
             _ => {}
         }
@@ -1697,13 +1973,17 @@ impl RequestContext {
                     )
                 })?;
             if length > body_limit {
-                return Err(fail(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(StatusCode::PAYLOAD_TOO_LARGE);
+                } else {
+                    return Err(fail(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
             }
         }
         if expect_count > 0 && (expect_count > 1 || !expect_valid) {
@@ -1716,10 +1996,21 @@ impl RequestContext {
             ));
         }
         let tag = route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { tag_peer: true }));
-        let tagged = state.tarpits.divert(generation.id, site_index, peer, tag);
+        let is_trusted_proxy_ip = site
+            .client_ip
+            .as_ref()
+            .is_some_and(|policy| policy.trusted_proxies.iter().any(|net| net.contains(&client_ip)));
+        let can_tag = tag && !is_trusted_proxy_ip;
+        let tagged = if is_trusted_proxy_ip {
+            false
+        } else {
+            state
+                .tarpits
+                .divert(generation.id, site_index, client_ip, can_tag)
+        };
         let admission =
             if tagged || route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { .. })) {
-                RequestAdmission::Tarpit(state.tarpits.acquire(peer).map_err(|s| {
+                RequestAdmission::Tarpit(state.tarpits.acquire(client_ip).map_err(|s| {
                     fail(
                         s,
                         response_policy,
@@ -1801,7 +2092,7 @@ impl RequestContext {
         };
         let lease = RequestLease {
             state: state.clone(),
-            peer,
+            peer: PeerKey::from_ip(peer),
             peer_slot: peer_slot.clone(),
             admission,
             id,
@@ -1818,9 +2109,12 @@ impl RequestContext {
             private_response: std::cell::Cell::new(policy_private),
             prepared: None,
             resolved_script: None,
+            rewritten_query: None,
             static_selected: false,
             endpoints,
             client_ip,
+            forwarded_untrusted_private,
+            deferred_denial,
             body_limit,
             http1_keepalive_requests,
             upload_policy,
@@ -1842,7 +2136,8 @@ impl RequestContext {
         };
         // Approved script identity is resolved by prepare_handler before body
         // admission. Fixed mappings can still validate their URL immediately.
-        if context.is_streaming()
+        if context.deferred_denial.is_none()
+            && context.is_streaming()
             && context.route_flags().is_some_and(|flags| flags.is_fpm)
             && context.route.is_some_and(|route| {
                 context
@@ -1853,14 +2148,18 @@ impl RequestContext {
             })
             && let Err(status) = fpm::parameters(&context, 0)
         {
-            context.lease.status = status.as_u16();
-            return Err(fail(
-                status,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
+            if defer_auth_oracles {
+                context.deferred_denial.get_or_insert(status);
+            } else {
+                context.lease.status = status.as_u16();
+                return Err(fail(
+                    status,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
         }
         Ok(context)
     }
@@ -1928,6 +2227,14 @@ impl RequestContext {
         let Some(route) = site.routes.get(key.1).map(|entry| entry.get_ref()) else {
             return Some(Err(StatusCode::INTERNAL_SERVER_ERROR));
         };
+        if let Handler::Status { status } = &route.handler {
+            let Ok(code) = StatusCode::from_u16(*status) else {
+                return Some(Err(StatusCode::INTERNAL_SERVER_ERROR));
+            };
+            let mut response = empty(code);
+            response.local_error = *status >= 400;
+            return Some(Ok(response));
+        }
         if let Handler::Redirect {
             status,
             authority_policy,
@@ -1973,14 +2280,45 @@ impl RequestContext {
         None
     }
 
+    async fn error_or_empty(&self, status: StatusCode) -> Representation {
+        render_static_error_document(
+            &self.generation,
+            self.site,
+            status,
+            &self.method,
+            &self.lease.state,
+        )
+        .await
+        .unwrap_or_else(|| empty(status))
+    }
+
     async fn representation_static(&self) -> Result<Representation, StatusCode> {
         let key = self.route_key()?;
-        self.generation
+        let result = self
+            .generation
             .files
             .get(&key)
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
             .prepare(self.static_request()?, self.lease.state.blocking.clone())
-            .await
+            .await;
+        match result {
+            Ok(rep) => Ok(rep),
+            Err(status) => {
+                if let Some(doc) = render_static_error_document(
+                    &self.generation,
+                    self.site,
+                    status,
+                    &self.method,
+                    &self.lease.state,
+                )
+                .await
+                {
+                    Ok(doc)
+                } else {
+                    Err(status)
+                }
+            }
+        }
     }
 
     async fn representation(
@@ -2035,6 +2373,68 @@ impl RequestContext {
             _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
         }
     }
+}
+
+fn query_guard_status(
+    guards: &[config::QueryGuard],
+    path: &str,
+    query: Option<&str>,
+) -> Option<StatusCode> {
+    if guards.is_empty() {
+        return None;
+    }
+    let query = query?;
+    if query.is_empty() {
+        return None;
+    }
+    for guard in guards {
+        if guard.exact_path != path {
+            continue;
+        }
+        let all_match = guard.require_all_params.iter().all(|param| {
+            query.split('&').any(|pair| {
+                pair.split_once('=')
+                    .is_some_and(|(k, _)| k.eq_ignore_ascii_case(param))
+            })
+        });
+        if all_match {
+            return StatusCode::from_u16(guard.status).ok();
+        }
+    }
+    None
+}
+
+async fn render_static_error_document(
+    generation: &Generation,
+    site_index: usize,
+    status: StatusCode,
+    method: &Method,
+    state: &State,
+) -> Option<Representation> {
+    let site = generation.config.sites().nth(site_index)?;
+    let doc = site
+        .error_documents
+        .iter()
+        .find(|d| d.status == status.as_u16())?;
+    for (route_index, route) in site.routes.iter().enumerate() {
+        let route = route.get_ref();
+        let matches_root = route.prefix.as_deref() == Some("/") && route.exact.is_none();
+        if matches_root
+            && let Some(files) = generation.files.get(&(site_index, route_index))
+        {
+            return files
+                .prepare_error_document(
+                    &doc.path,
+                    status,
+                    method,
+                    state.blocking.clone(),
+                    state.buffers.clone(),
+                    state.auxiliary_buffers.clone(),
+                )
+                .await;
+        }
+    }
+    None
 }
 
 fn empty(status: StatusCode) -> Representation {

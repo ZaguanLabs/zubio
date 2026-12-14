@@ -468,9 +468,12 @@ async fn serve_client(
         }
     };
     if result.is_err() || worker.requests >= config.max_requests {
-        worker.stop(result.is_err()).await;
+        // Apply crash-loop backoff only for worker failures/timeouts (502/504),
+        // not remote client aborts (499), so client disconnects cannot lock out the pool.
+        let backoff = matches!(result, Err(502 | 504));
+        worker.stop(backoff).await;
         // Only successful planned retirement can use a spare. Failure/cancel
-        // backoff and no-replay policy remain unchanged. Reap precedes the take,
+        // and no-replay policy remain unchanged. Reap precedes the take,
         // so refilling cannot exceed workers + one physical process.
         if result.is_ok()
             && worker.entrypoint == 0

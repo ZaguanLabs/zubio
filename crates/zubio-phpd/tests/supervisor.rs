@@ -364,7 +364,12 @@ async fn warm_spare_is_unexecuted_until_retirement_and_never_adds_a_slot() -> io
     assert_eq!(fixture.request("/ok").await?.status, 503);
     zubio_phpd::protocol::cancel(&mut stalled).await?;
     assert_eq!(Response::read(&mut stalled).await?.status, 499);
-    // A prepared spare cannot bypass the failed worker's restart backoff.
+    // Client cancellation must reap the poisoned worker without locking out the pool
+    // via crash-loop backoff (so remote disconnects cannot DoS workers).
+    let recovered = fixture.request("/ok").await?;
+    assert_eq!(recovered.status, 200);
+    // An actual worker crash still enforces restart backoff even when a spare exists.
+    assert_eq!(fixture.request("/crash").await?.status, 502);
     assert_eq!(fixture.request("/ok").await?.status, 502);
     let pids = marked_pids(&fixture, "started-")?;
     for pid in &pids {

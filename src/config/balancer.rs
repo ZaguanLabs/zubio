@@ -6,6 +6,7 @@ pub struct Balancer {
     pub members: Vec<BalancerMember>,
     pub failure_statuses: Vec<u16>,
     pub retry_seconds: u32,
+    pub passive_fails: u16,
     pub health: Option<HealthCheck>,
 }
 

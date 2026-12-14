@@ -1,7 +1,7 @@
 //! Explicitly retire finite source PHP execution on an unchanged static root.
 use super::{Issue, StaticDeployment, args, issue, name, rule, scalar, value};
 use crate::discovery::{Report, SourceKind};
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 
 pub(super) fn index(name: &str, v2: bool) -> bool {
     name.bytes()
@@ -25,8 +25,8 @@ pub(in crate::migration::proxy) fn rules(
             policy,
             "zubio_retired_static_php_v1" | "zubio_retired_static_php_v2"
         )
-        || deployment.alias_policy.is_some()
-        || !deployment.aliases.is_empty()
+        || ((deployment.alias_policy.is_some() || !deployment.aliases.is_empty())
+            && deployment.alias_policy.as_deref() != Some(super::ALIAS_V2))
     {
         return Err(fail(
             "E_STATIC_PHP_RETIREMENT_CONTRACT",
@@ -44,7 +44,12 @@ pub(in crate::migration::proxy) fn rules(
             "require one literal source document root",
         )
     })?;
-    if Path::new(root) != deployment.root {
+    if !super::root_matches(
+        source,
+        root,
+        &deployment.root,
+        super::retires_indexes_multiviews(deployment.directory_policy.as_deref()),
+    ) {
         return Err(fail(
             "E_STATIC_PHP_RETIREMENT_ROOT",
             "the source and target static root must agree; relocation needs independent application evidence",

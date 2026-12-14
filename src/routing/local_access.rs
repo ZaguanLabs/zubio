@@ -47,6 +47,7 @@ pub(crate) fn check_and_guarded(
     rules: &[UrlAccess],
     target: &Target,
     client: IpAddr,
+    forwarded_untrusted_private: bool,
     peer: SocketAddr,
     local: SocketAddr,
 ) -> Result<bool, StatusCode> {
@@ -59,8 +60,9 @@ pub(crate) fn check_and_guarded(
     } else {
         0
     };
-    let is_local =
-        client.is_loopback() || (client == normalize(local.ip()) && client_scope == scope(local));
+    let is_local = !forwarded_untrusted_private
+        && (client.is_loopback()
+            || (client == normalize(local.ip()) && client_scope == scope(local)));
     let file_path = collapse_slashes(target.file_path());
     let same = file_path.as_ref() == target.route_path.as_str();
     let mut is_guarded = false;
@@ -91,10 +93,19 @@ pub(crate) fn check(
     rules: &[UrlAccess],
     target: &Target,
     client: IpAddr,
+    forwarded_untrusted_private: bool,
     peer: SocketAddr,
     local: SocketAddr,
 ) -> Result<(), StatusCode> {
-    check_and_guarded(rules, target, client, peer, local).map(|_| ())
+    check_and_guarded(
+        rules,
+        target,
+        client,
+        forwarded_untrusted_private,
+        peer,
+        local,
+    )
+    .map(|_| ())
 }
 
 fn scope(address: SocketAddr) -> u32 {
@@ -125,6 +136,7 @@ mod tests {
             rules,
             target,
             client,
+            false,
             SocketAddr::new(client, 1234),
             SocketAddr::new(local, 80),
         )
@@ -255,6 +267,7 @@ mod tests {
                     &rules,
                     &target,
                     client.parse()?,
+                    false,
                     peer.parse()?,
                     local.parse()?
                 )

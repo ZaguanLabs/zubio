@@ -44,6 +44,7 @@ pub(super) fn supports_options(source: &Report, r: &Rule) -> bool {
 pub(super) struct Tree {
     pub levels: Vec<Option<usize>>,
     pub authorization: usize,
+    pub descendant_rules: BTreeSet<usize>,
 }
 
 pub(super) fn namespace(source: &Report, ids: &[usize], markdown: bool) -> bool {
@@ -133,13 +134,16 @@ fn scalar_is(
         .is_some_and(|v| v.eq_ignore_ascii_case(expected)))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan(
     source: &Report,
     scope: usize,
     ids: &[usize],
     root: &Path,
+    target_root: Option<&Path>,
     access_files: bool,
     nofollow_defaults: bool,
+    retire_indexes_multiviews: bool,
     markdown: bool,
 ) -> Result<Tree, Issue> {
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
@@ -149,12 +153,21 @@ pub(super) fn plan(
             "literal directory inheritance requires a static document-root namespace without aliases or URL/handler translation",
         ));
     }
-    let mut directories = ids
+    let all_directories = ids
         .iter()
         .filter_map(|id| rule(source, *id))
         .filter(|r| r.block && name(source, r) == "directory")
         .collect::<Vec<&Rule>>();
-    for dir in &directories {
+    let mut directories = Vec::new();
+    let mut descendant_rules = BTreeSet::new();
+    let matches_root_ancestor = |p: &Path| {
+        root.starts_with(p) || target_root.is_some_and(|tr| tr.starts_with(p))
+    };
+    let matches_root_descendant = |p: &Path| {
+        (p.starts_with(root) && p != root)
+            || target_root.is_some_and(|tr| p.starts_with(tr) && p != tr)
+    };
+    for dir in &all_directories {
         if !directory(source, dir) || !matches!(dir.code, "R_BEHAVIOR" | "E_UNSUPPORTED") {
             return Err(fail(
                 "E_DIRECTORY_TREE",
@@ -162,7 +175,40 @@ pub(super) fn plan(
             ));
         }
         let path = Path::new(&args(source, dir.id)[0]);
-        if !root.starts_with(path) {
+        if matches_root_ancestor(path) {
+            directories.push(*dir);
+        } else if retire_indexes_multiviews && matches_root_descendant(path) {
+            // Under v3 no-follow, a descendant directory with only Require all granted
+            // and safe no-exec Options (Indexes/FollowSymLinks/MultiViews) is safely covered.
+            let children: Vec<_> = ids
+                .iter()
+                .filter_map(|id| rule(source, *id))
+                .filter(|r| r.parent == Some(dir.id))
+                .collect();
+            let mut local_opt = options::State::default();
+            let ok = !children.is_empty()
+                && children.iter().all(|c| {
+                    !c.block
+                        && matches!(c.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
+                        && match name(source, c).as_str() {
+                            "require" => args(source, c.id) == ["all", "granted"],
+                            "options" => {
+                                supports_options(source, c)
+                                    && local_opt.merge(args(source, c.id)).is_ok()
+                                    && local_opt.safe_without_exec()
+                            }
+                            _ => false,
+                        }
+                });
+            if !ok {
+                return Err(fail(
+                    "E_DIRECTORY_TREE",
+                    "descendant or unresolved disjoint directories need separate policy conversion",
+                ));
+            }
+            descendant_rules.insert(dir.id);
+            descendant_rules.extend(children.iter().map(|c| c.id));
+        } else {
             return Err(fail(
                 "E_DIRECTORY_TREE",
                 "descendant or unresolved disjoint directories need separate policy conversion",
@@ -253,7 +299,8 @@ pub(super) fn plan(
                 "effective Options None is required at every directory boundary",
             ));
         }
-        if path != root || !access_files {
+        let at_doc_root = path == root || target_root.is_some_and(|tr| path == tr);
+        if !at_doc_root || !access_files {
             for key in ["allowoverride", "allowoverridelist"] {
                 let declaration = scalar(source, scope, ids, key, &levels)?;
                 if !(value(source, declaration).is_some_and(|v| v.eq_ignore_ascii_case("none"))
@@ -267,10 +314,17 @@ pub(super) fn plan(
             }
         }
     }
+    let options_ok = if retire_indexes_multiviews {
+        options_state.safe_without_exec()
+    } else {
+        options_state.safe()
+    };
     if nofollow_defaults
-        && (!options_state.safe()
+        && (!options_ok
             || ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
-                name(source, r) == "options" && !r.parent.is_some_and(|p| levels.contains(&Some(p)))
+                name(source, r) == "options"
+                    && !r.parent.is_some_and(|p| levels.contains(&Some(p)))
+                    && !descendant_rules.contains(&r.id)
             }))
     {
         return Err(fail(
@@ -312,5 +366,6 @@ pub(super) fn plan(
     Ok(Tree {
         levels,
         authorization,
+        descendant_rules,
     })
 }

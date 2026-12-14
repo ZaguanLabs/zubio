@@ -12,11 +12,35 @@ pub(super) struct Plan {
     pub location: String,
     pub authority_policy: config::RedirectAuthority,
     pub status: u16,
+    pub status_only: bool,
     pub append_path: bool,
     pub query: RedirectQuery,
     pub rules: BTreeSet<usize>,
     pub response_headers: Vec<ResponseHeader>,
     pub header_rules: BTreeSet<usize>,
+}
+
+fn status_only_code(text: &str) -> Option<u16> {
+    let code = match text.to_ascii_lowercase().as_str() {
+        "gone" => 410,
+        _ => text.parse().ok()?,
+    };
+    [403, 404, 410, 503].contains(&code).then_some(code)
+}
+
+pub(super) fn apache_status_only<'a>(source: &'a Report, r: &Rule) -> Option<(u16, &'a str)> {
+    if r.block || !(r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+    {
+        return None;
+    }
+    if name(source, r) != "redirect" {
+        return None;
+    }
+    let [code, path] = args(source, r.id) else {
+        return None;
+    };
+    let code = status_only_code(code)?;
+    config::valid_redirect_prefix(path).then_some((code, path))
 }
 
 fn status(text: &str) -> Option<u16> {
@@ -103,7 +127,9 @@ pub(super) fn supports(source: &Report, r: &Rule) -> bool {
         return true;
     }
     match source.source_kind {
-        SourceKind::Apache => apache_target(source, r).is_some(),
+        SourceKind::Apache => {
+            apache_target(source, r).is_some() || apache_status_only(source, r).is_some()
+        }
         SourceKind::Nginx => nginx_target(source, r).is_some() || location(source, r).is_some(),
     }
 }
@@ -165,18 +191,80 @@ pub(super) fn root_location(
     Ok(Some(roots[0].id))
 }
 
+pub(super) const V2_POLICY: &str = "zubio_redirect_v2";
+
+pub(super) fn apache_v2_target<'a>(
+    source: &'a Report,
+    r: &Rule,
+) -> Option<(bool, u16, String, &'a str)> {
+    if r.block || !(r.parent.is_none() || parent_name(source, r).as_deref() == Some("virtualhost"))
+    {
+        return None;
+    }
+    let a = args(source, r.id);
+    match (name(source, r).as_str(), a) {
+        ("redirectmatch", [code, pattern, target]) => {
+            let status_code = status(code)?;
+            let inner = pattern.strip_prefix('^')?.strip_suffix('$')?;
+            if !inner.starts_with('/')
+                || inner.len() > 1024
+                || !inner.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.')
+                })
+                || !config::valid_redirect_prefix(inner)
+                || !config::valid_redirect(target)
+                || target.contains('$')
+            {
+                return None;
+            }
+            Some((true, status_code, inner.to_owned(), target))
+        }
+        ("redirect", [code, path, target]) if target.starts_with('/') => {
+            let status_code = status(code)?;
+            if config::valid_redirect_prefix(path)
+                && config::valid_redirect(target)
+                && !target.contains('$')
+            {
+                Some((true, status_code, path.clone(), target))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<Plan>, Issue> {
+    plan_with_options(source, scope, ids, false, false)
+}
+
+pub(super) fn plan_with_policy(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    v2_headers: bool,
+) -> Result<Vec<Plan>, Issue> {
+    plan_with_options(source, scope, ids, v2_headers, false)
+}
+
+pub(super) fn plan_with_options(
+    source: &Report,
+    scope: usize,
+    ids: &[usize],
+    v2_headers: bool,
+    v2_redirects: bool,
+) -> Result<Vec<Plan>, Issue> {
     let mut result = Vec::new();
     let mut bytes = 0usize;
     let fail = |id, code, reason| issue(scope, Some(id), code, reason);
-    let mut add = |r: &Rule,
+        let mut add = |r: &Rule,
                    exact: bool,
                    path: &str,
                    status: u16,
-                   target: &str,
+                   target: Option<&str>,
                    header_levels: &[Option<usize>]|
      -> Result<(), Issue> {
-        bytes = bytes.saturating_add(target.len());
+        bytes = bytes.saturating_add(target.map_or(0, str::len));
         if result.len() >= 128 || bytes > 65536 || ids.len() > 4096 {
             return Err(fail(
                 r.id,
@@ -185,7 +273,7 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
             ));
         }
         let (response_headers, header_rules) =
-            response_headers::plan(source, scope, ids, header_levels)?;
+            response_headers::plan_with_policy(source, scope, ids, header_levels, v2_headers)?;
         let mut rules = BTreeSet::from([r.id]);
         if source.source_kind == SourceKind::Nginx
             && let Some(parent) = r.parent.and_then(|id| rule(source, id))
@@ -214,9 +302,10 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
             authority_policy: config::RedirectAuthority::Configured,
             exact,
             path: path.into(),
-            location: target.into(),
+            location: target.unwrap_or_default().into(),
             status,
-            append_path: source.source_kind == SourceKind::Apache,
+            status_only: target.is_none(),
+            append_path: source.source_kind == SourceKind::Apache && !exact,
             query: if source.source_kind == SourceKind::Apache {
                 RedirectQuery::PreserveIfAbsent
             } else {
@@ -237,7 +326,13 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
                     .filter(|r| r.parent == level)
                 {
                     if let Some((code, path, target)) = apache_target(source, r) {
-                        add(r, false, path, code, target, &[None, Some(scope)])?;
+                        add(r, false, path, code, Some(target), &[None, Some(scope)])?;
+                    } else if let Some((code, path)) = apache_status_only(source, r) {
+                        add(r, false, path, code, None, &[None, Some(scope)])?;
+                    } else if v2_redirects
+                        && let Some((exact, code, path, target)) = apache_v2_target(source, r)
+                    {
+                        add(r, exact, &path, code, Some(target), &[None, Some(scope)])?;
                     }
                 }
             }
@@ -252,7 +347,7 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
                         "return requires a qualified literal absolute HTTP(S) redirect",
                     )
                 })?;
-                add(r, false, "/", code, target, &[None, http, Some(scope)])?;
+                add(r, false, "/", code, Some(target), &[None, http, Some(scope)])?;
             } else {
                 for loc in ids
                     .iter()
@@ -281,7 +376,7 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
                         exact,
                         path,
                         code,
-                        target,
+                        Some(target),
                         &[None, http, Some(scope), Some(loc.id)],
                     )?;
                 }
@@ -315,21 +410,34 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
             ));
         }
         if source.source_kind == SourceKind::Apache {
-            if ids
+            let proxy_passes: Vec<_> = ids
                 .iter()
                 .filter_map(|id| rule(source, *id))
-                .any(|r| name(source, r) == "proxypass")
-            {
-                return Err(fail(
-                    scope,
-                    "E_REDIRECT_PHASE",
-                    "Apache Redirect plus ProxyPass hook ordering remains unresolved; use a qualified single content policy",
-                ));
+                .filter(|r| name(source, r) == "proxypass")
+                .collect();
+            if !proxy_passes.is_empty() {
+                let disjoint = v2_redirects
+                    && result.iter().all(|redir| {
+                        redir.exact
+                            && proxy_passes.iter().all(|pp| {
+                                args(source, pp.id).first().is_some_and(|p| {
+                                    !crate::routing::path_prefix(&redir.path, p)
+                                })
+                            })
+                    });
+                if !disjoint {
+                    return Err(fail(
+                        scope,
+                        "E_REDIRECT_PHASE",
+                        "Apache Redirect plus ProxyPass hook ordering remains unresolved; use a qualified single content policy",
+                    ));
+                }
             }
             for (index, earlier) in result.iter().enumerate() {
-                if result[index + 1..]
-                    .iter()
-                    .any(|later| crate::routing::path_prefix(&later.path, &earlier.path))
+                if !earlier.exact
+                    && result[index + 1..]
+                        .iter()
+                        .any(|later| crate::routing::path_prefix(&later.path, &earlier.path))
                 {
                     return Err(fail(
                         scope,
@@ -355,6 +463,9 @@ pub(super) fn plan(source: &Report, scope: usize, ids: &[usize]) -> Result<Vec<P
 }
 
 pub(super) fn emit_handler(plan: &Plan) -> std::io::Result<String> {
+    if plan.status_only {
+        return Ok(format!("        status {}\n", plan.status));
+    }
     let target = config::quote(&plan.location);
     Ok(format!(
         "        redirect {} {target} {{\n            authority_policy {}\n            append_path {}\n            query {}\n        }}\n",

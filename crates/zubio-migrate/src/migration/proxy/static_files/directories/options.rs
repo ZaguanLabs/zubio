@@ -86,6 +86,10 @@ impl State {
         self.bits & (INDEXES | INCLUDES | CGI | MULTI) == 0
     }
 
+    pub(super) fn safe_without_exec(self) -> bool {
+        self.bits & (INCLUDES | CGI) == 0
+    }
+
     pub(super) fn permits_rewrite(self) -> bool {
         self.bits & (LINKS | OWNER) != 0
     }
