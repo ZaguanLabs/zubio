@@ -638,7 +638,7 @@ pub(super) async fn serve(
             || !codec.borrow().keep_alive()
             || state.stop.is_cancelled()
             || generation.retired.is_cancelled();
-        send(
+        let close = send(
             WriteHalfRef::Full(&mut io),
             &codec,
             &mut output,
@@ -684,7 +684,7 @@ async fn serve_tarpit(
         biased;
         _ = state.stop.cancelled() => return Ok(()),
         _ = generation.retired.cancelled() => return Ok(()),
-        result = tokio::time::timeout_at(deadline, send(WriteHalfRef::Split(&mut writer), codec, output, representation, true, state, Some(context))) => result,
+        result = tokio::time::timeout_at(deadline, send(WriteHalfRef::Split(&mut writer), codec, output, representation, true, state, Some(context))) => result.map(|inner| inner.map(|_| ())),
         // One byte or EOF cancels; never accumulate unconsumed input.
         _ = reader.read(&mut byte) => return Ok(()),
     };
@@ -742,7 +742,7 @@ async fn serve_websocket(
     context.lease.status = representation.status.as_u16();
     let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
     if let Payload::Upgrade(upstream) = payload {
-        send(
+        let _ = send(
             WriteHalfRef::Full(&mut io),
             codec,
             output,
@@ -758,7 +758,7 @@ async fn serve_websocket(
         return result;
     }
     representation.payload = payload;
-    send(
+    let _ = send(
         WriteHalfRef::Full(&mut io),
         codec,
         output,
@@ -981,7 +981,7 @@ async fn exchange(
                 .unwrap_or_else(empty);
             context.lease.status = representation.status.as_u16();
             let close = behavior.close || representation.close || !body_done.get();
-            send(
+            let close = send(
                 WriteHalfRef::Split(writer),
                 codec,
                 output_buf,
@@ -1041,7 +1041,7 @@ async fn exchange(
                 ));
             }
             context.lease.status = status.as_u16();
-            send(
+            let _ = send(
                 WriteHalfRef::Split(writer),
                 codec,
                 output_buf,
@@ -1242,6 +1242,7 @@ fn encode_response_head_locked(
     representation: &Representation,
     size: BodySize,
     close: bool,
+    no_chunking: bool,
     output: &mut BytesMut,
 ) -> io::Result<()> {
     let mut response = actix_http::Response::with_body(
@@ -1249,6 +1250,9 @@ fn encode_response_head_locked(
             .map_err(io::Error::other)?,
         (),
     );
+    if no_chunking {
+        response.head_mut().no_chunking(true);
+    }
     if close {
         response
             .head_mut()
@@ -1267,9 +1271,17 @@ fn encode_response_head(
     representation: &Representation,
     size: BodySize,
     close: bool,
+    no_chunking: bool,
     output: &mut BytesMut,
 ) -> io::Result<()> {
-    encode_response_head_locked(&mut codec.borrow_mut(), representation, size, close, output)
+    encode_response_head_locked(
+        &mut codec.borrow_mut(),
+        representation,
+        size,
+        close,
+        no_chunking,
+        output,
+    )
 }
 
 #[cold]
@@ -1282,7 +1294,7 @@ async fn send_error(
     state: &State,
     context: Option<&mut RequestContext>,
 ) -> io::Result<()> {
-    send(
+    let _ = send(
         WriteHalfRef::Full(io),
         codec,
         output,
@@ -1291,7 +1303,8 @@ async fn send_error(
         state,
         context,
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 async fn send(
@@ -1302,7 +1315,7 @@ async fn send(
     close: bool,
     state: &State,
     mut context: Option<&mut RequestContext>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let close = close || representation.close;
     let discard_body = context
         .as_deref_mut()
@@ -1355,6 +1368,13 @@ async fn send(
                 BodySize::Sized,
             )
         };
+        let http10 = context
+            .as_deref()
+            .is_some_and(|context| context.version == http::Version::HTTP_10);
+        // RFC 9112 §6.1: HTTP/1.0 responses must not use Transfer-Encoding: chunked.
+        // Without a known Content-Length, send raw bytes and delimit via EOF.
+        let no_chunking = http10 && size == BodySize::Stream;
+        let close = close || no_chunking;
         output.clear();
         let reserve = 512 + inline_data.as_ref().map_or(0, bytes::Bytes::len);
         if output.capacity() < reserve {
@@ -1362,7 +1382,14 @@ async fn send(
         }
         {
             let mut locked = codec.borrow_mut();
-            encode_response_head_locked(&mut locked, &representation, size, close, output)?;
+            encode_response_head_locked(
+                &mut locked,
+                &representation,
+                size,
+                close,
+                no_chunking,
+                output,
+            )?;
             if let Some(context) = context.as_deref_mut() {
                 context.lease.mark_committed();
             }
@@ -1377,7 +1404,7 @@ async fn send(
         }
         write(io, output, state).await?;
         output.clear();
-        return Ok(());
+        return Ok(close);
     }
 
     Box::pin(send_streaming(
@@ -1400,7 +1427,7 @@ async fn send_streaming(
     close: bool,
     state: &State,
     mut context: Option<&mut RequestContext>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let payload = std::mem::replace(&mut representation.payload, Payload::Empty);
     let mut body = match payload
         .prepare(
@@ -1453,11 +1480,18 @@ async fn send_streaming(
             BodySize::Sized,
         )
     };
+    let http10 = context
+        .as_deref()
+        .is_some_and(|context| context.version == http::Version::HTTP_10);
+    // RFC 9112 §6.1: HTTP/1.0 responses must not use Transfer-Encoding: chunked.
+    // Without a known Content-Length, send raw bytes and delimit via EOF.
+    let no_chunking = http10 && size == BodySize::Stream;
+    let close = close || no_chunking;
     output.clear();
     if output.capacity() < 2048 {
         output.reserve(2048);
     }
-    encode_response_head(codec, &representation, size, close, output)?;
+    encode_response_head(codec, &representation, size, close, no_chunking, output)?;
     if let Some(context) = context.as_deref_mut() {
         context.lease.mark_committed();
     }
@@ -1500,5 +1534,58 @@ async fn send_streaming(
     codec.borrow_mut().encode(Message::Chunk(None), output)?;
     write(io, output, state).await?;
     output.clear();
-    Ok(())
+    Ok(close)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn http10_stream_disables_chunked_and_forces_close() -> io::Result<()> {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut codec = ProtocolCodec::new(actix_http::ServiceConfig::default());
+                let mut req = BytesMut::from(
+                    "GET / HTTP/1.0\r\nHost: example.test\r\nConnection: Keep-Alive\r\n\r\n",
+                );
+                let decoded = codec.decode(&mut req).map_err(io::Error::other)?;
+                assert!(decoded.is_some());
+                assert!(codec.keep_alive());
+
+                let representation = Representation {
+                    status: StatusCode::OK,
+                    headers: http::HeaderMap::new(),
+                    payload: Payload::Empty,
+                    close: false,
+                    local_error: false,
+                };
+                let mut out = BytesMut::new();
+                encode_response_head_locked(
+                    &mut codec,
+                    &representation,
+                    BodySize::Stream,
+                    true,
+                    true,
+                    &mut out,
+                )?;
+                codec.encode(
+                    Message::Chunk(Some(bytes::Bytes::from_static(b"hello world"))),
+                    &mut out,
+                )?;
+                codec.encode(Message::Chunk(None), &mut out)?;
+
+                let wire = std::str::from_utf8(&out).map_err(io::Error::other)?;
+                let (head, body) = wire
+                    .split_once("\r\n\r\n")
+                    .ok_or_else(|| io::Error::other("missing header terminator"))?;
+                let head_lower = head.to_ascii_lowercase();
+                assert!(head.starts_with("HTTP/1.0 200 OK\r\n"));
+                assert!(!head_lower.contains("transfer-encoding"));
+                assert!(!head_lower.contains("keep-alive"));
+                assert_eq!(body, "hello world");
+                Ok(())
+            })
+            .await
+    }
 }
