@@ -1,95 +1,175 @@
 # Zubio
 
-A focused Rust web server for the workloads on `fidelity`, with conservative
-Apache/nginx migration. Unix sockets and TCP are first-class HTTP upstreams.
+A focused, security-first web server written in safe Rust (`#![forbid(unsafe_code)]`), with strict native `.conf` configuration, bounded resource budgets, and conservative Apache/nginx migration tooling.
 
-Implemented checkpoints provide strict native configuration, bounded read-only
-Apache/nginx inspection, HTTP/1.1 + TLS HTTP/2 static serving, and fixed HTTP
-proxying over TCP/Unix sockets with bounded pooling, streaming and HTTP/1.1
-WebSockets, plus fixed-script PHP-FPM with bounded uploads over both transports.
-Private status/reload, local `doctor` diagnostics and bounded behavioral comparison
-are available, with explicit disposable mode for deterministic uploads/WebDAV.
-Initial conversion supports static files, literal redirects, approved PHP entries
-and fixed-root HTTP proxies from Apache and nginx,
-including the literal IP/response-header subsets, plus explicit whole-site Apache
-fallback. Access logging and per-site upload caps are implemented. The
-[MVP completion audit](docs/MVP_COMPLETION_AUDIT.md) now establishes a feature-
-complete candidate for [user acceptance testing](docs/MVP_UAT.md). Use the
-[current private candidate and validation record](docs/MVP_UAT_SPLIT_COOKIES.md);
-older packages containing B3/B4 retain historical status. **MVP implementation is
-complete; functional user acceptance is next.** All five private test profiles
-have deployment evidence; public cutover remains pending. The order is functional
-acceptance, controlled test deployment with rollback, then performance measurement
-and tuning. Broader conversion is post-MVP.
+Zubio serves static files, reverse proxies (Unix sockets, TCP, and verified HTTPS hosts), and PHP-FPM applications natively — with **no Apache or nginx runtime dependency**.
 
-**Current private acceptance candidate:** the [B4 cookie fix](docs/MVP_UAT_SPLIT_COOKIES.md)
-passes source validation and actual Nextcloud login/file workflows in Brave.
-The earlier `72d2562` executable/package contains B4 and retains historical
-status; its reproducibility result does not qualify the new private build.
+## Features
 
-Zubio now builds four executables with separate package dependencies:
-`zubio` serves traffic, `zubioctl` administers it, `zubio-migrate` imports source
-configuration, and `zubio-verify` compares behavior. See
-[the binary layout and command mapping](docs/BINARY_LAYOUT.md). Native validation
-and all serving modules remain together in the runtime.
+- **HTTP/1.1 & TLS HTTP/2**: Strict SNI enforcement, per-site ALPN, TLS 1.2/1.3 via `rustls`, and stateful session resumption.
+- **Confined Static Serving**: `O_NOFOLLOW` / `openat2` path confinement, exact single-file mounts, shared `mime_table`, custom error documents, optional Markdown-to-HTML rendering, and generated agent policy.
+- **Reverse Proxying & Load Balancing**: First-class Unix socket, TCP, and verified HTTPS DNS upstreams (with SSRF/DNS-rebinding protection), bounded connection pooling, streaming/SSE, HTTP/1.1 WebSockets, weighted health-checked balancers, and optional WireGuard tunnel enforcement.
+- **Native PHP-FPM (FastCGI)**: Unix socket and TCP transports, explicit `approved_scripts` allowlists, linear-time zero-regex segment rewrites, and bounded request/response spooling. *(An optional experimental [`zubio-phpd`](docs/EXPERIMENTAL_PHPD.md) embed companion is available outside default builds.)*
+- **Defense in Depth**: Mandatory hidden/backup/script-source protection, bcrypt Basic Auth, trusted `client_ip` chain parsing, pre-body `url_access` guards, optional tarpits, structured JSON logging, and a private Unix control socket for zero-downtime transactional reloads.
+- **Bounded by Design**: Strict limits on connections, concurrency, headers, bodies, buffered bytes, and anonymous `O_TMPFILE` spooling. Unknown config keys and unsafe paths fail closed.
 
-An optional [experimental `zubio-phpd` companion](docs/EXPERIMENTAL_PHPD.md)
-supervises standalone PHP 8.5 embed workers over a private bounded protocol.
-It is excluded from default workspace members. The `experimental-phpd` feature
-enables opt-in native routing through the separate protocol-only Rust library.
-Default builds reject that configuration; PHP-FPM remains the supported
-production PHP backend.
+## Workspace Binaries
 
-Installing and running native Zubio sites does **not** require Apache or nginx.
-Zubio supplies its own bounded error responses and does not load those servers'
-icons, manuals, CGI programs or configuration. PHP applications require their
-chosen PHP-FPM service; proxy applications require their own backend. Optional
-Apache fallback deliberately requires that backend, and development comparison
-tests need the source server being compared. Neither is a native installation
-prerequisite. Certificate renewal must also use an independently configured
-provider or a challenge route explicitly served by Zubio.
+Zubio builds four separate executables so the serving runtime carries no migration or verification dependencies:
 
-For AI agents, the portable [Zubio skill](skills/zubio/SKILL.md) covers commands,
-configuration, operations and recovery, migration, architecture and development.
-Install the entire `skills/zubio` folder in your agent's skills directory, keeping
-its references and templates together. For Codex, copy or symlink it into
-`${CODEX_HOME:-$HOME/.codex}/skills/zubio`, then refresh skill discovery or start
-a new session and invoke `$zubio`. Its instructions require checking the actual
-installed build before assuming a source feature is deployed.
+| Binary | Purpose |
+| --- | --- |
+| `zubio` | Web server daemon (`zubio run --config PATH`) |
+| `zubioctl` | Preflight validation (`check`), host diagnostics (`doctor`), live `status`, and transactional `reload` |
+| `zubio-migrate` | Offline Apache/nginx inspection (`--inspect`) and conservative config conversion (`--dry-run`) |
+| `zubio-verify` | Bounded behavioral comparison harness against a baseline server |
 
-The non-root systemd service and deployment/rollback procedures are in
-[OPERATIONS.md](docs/OPERATIONS.md) and [ROLLBACK.md](docs/ROLLBACK.md).
+See [BINARY_LAYOUT.md](docs/BINARY_LAYOUT.md) for package boundaries and installation details.
+
+> **Note:** `zubio-phpd` is excluded from default workspace members and gated behind `--features experimental-phpd`. PHP-FPM is the supported production PHP backend.
+
+## Quick Start
+
+Requires **Rust 1.95.0** (2024 edition) on **Linux**.
+
+### Build and validate
 
 ```console
-cargo build --workspace --bins --locked
-cargo run -p zubioctl --locked -- check --config config/zubio.example.conf --schema-only
-cargo run -p zubio-migrate --locked -- nginx --source /snapshot/nginx/nginx.conf --inspect --json
+cargo build --release --workspace --bins --locked
+./target/release/zubioctl check --config config/zubio.example.conf --schema-only
 ```
 
-The example uses placeholder `.test` names and endpoints. Current inspection
-reports intentionally exit 1 and declare deployment blocked: configuration
-conversion and effective security analysis remain incomplete. The verifier checks
-only an explicit deterministic corpus, not complete equivalence.
+### Example configuration
 
-- [Implementation progress](docs/PROGRESS.md)
-- [Specification](docs/ZUBIO_PROJECT_SPEC.md)
-- [MVP implementation plan](docs/MVP_IMPLEMENTATION_PLAN.md)
-- [Configuration and CLI](docs/CONFIGURATION.md)
-- [Safety policy](docs/SAFETY_POLICY.md) and [dependency review](docs/DEPENDENCY_REVIEW.md)
-- [Daemon security and performance audit](docs/DAEMON_SECURITY_PERFORMANCE_AUDIT.md)
-- [Post-audit hardening and qualification](docs/DAEMON_HARDENING.md)
-- [Offline release reproducibility](docs/REPRODUCIBLE_BUILD.md)
-- [Inventory](docs/INVENTORY.md) and [baseline evidence](docs/BASELINE.md)
-- [Migration workflow and current limits](docs/MIGRATION.md)
-- [Initial native conversion and deployment contract](docs/CONVERSION.md)
-- [Nextcloud fallback evidence and qualification](docs/NEXTCLOUD_FALLBACK.md)
-- [CoreX identity, live transport checks and isolated fixture](docs/COREX_QUALIFICATION.md)
-- [Behavioral verification and manifest](docs/VERIFICATION.md)
-- [Frontend worker architecture and qualification](docs/FRONTEND_WORKERS.md)
-- [Opt-in tarpits and canary routes](docs/TARPITS.md)
-- [Static Markdown variants and generated agent policy](docs/AGENT_SERVING.md)
+Zubio uses a strict brace-block `.conf` format (`#` comments, no `=` or `;` separators, fail-closed schema validation). See [config/zubio.example.conf](config/zubio.example.conf) and [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the full reference.
 
-Use Rust 1.95.0 (2024 edition). Zubio-owned code forbids unsafe Rust; reviewed
-dependencies may contain unsafe/native internals behind safe APIs. Before a
-milestone push run formatting, safety enforcement, Clippy, tests, release build,
-cargo-audit and cargo-deny as documented in the safety policy.
+```conf
+schema 1
+
+runtime {
+    directory "/run/zubio"
+}
+
+listener http 127.0.0.1:8080
+
+upstream app http {
+    authority "app.example.test"
+    tcp 127.0.0.1:3000
+}
+
+upstream corex http {
+    authority "corex.example.test"
+    unix "/run/corex/corex.sock"
+}
+
+site "app.example.test" {
+    origin "http://app.example.test"
+
+    route / {
+        proxy app
+    }
+}
+
+site "corex.example.test" {
+    origin "http://corex.example.test"
+
+    route / {
+        proxy corex
+    }
+}
+```
+
+### Run and operate
+
+```console
+# Full preflight (verifies runtime dir, TLS files, static roots, sockets)
+zubioctl check --config /etc/zubio/zubio.conf
+zubioctl doctor --config /etc/zubio/zubio.conf
+
+# Start the server
+zubio run --config /etc/zubio/zubio.conf
+
+# Inspect status or perform a transactional reload over the private control socket
+zubioctl status --config /etc/zubio/zubio.conf
+zubioctl reload --config /etc/zubio/zubio.conf
+```
+
+For production systemd units, privilege separation, certificate renewal, and rollback procedures, see [OPERATIONS.md](docs/OPERATIONS.md) and [ROLLBACK.md](docs/ROLLBACK.md).
+
+## Migrating from Apache or nginx
+
+`zubio-migrate` reads offline configuration snapshots without binding ports, loading modules, or modifying source files:
+
+```console
+# Inspect an Apache or nginx snapshot
+zubio-migrate apache --source /snapshot/httpd/conf/httpd.conf \
+    --root /snapshot/httpd --server-root /snapshot/httpd --inspect
+
+zubio-migrate nginx --source /snapshot/nginx/nginx.conf \
+    --root /snapshot/nginx --inspect --json --report /protected/report.json
+
+# Compile supported sites into a new private staging directory (no activation)
+zubio-migrate apache --source /snapshot/httpd/conf/httpd.conf \
+    --root /snapshot/httpd --server-root /snapshot/httpd \
+    --dry-run --deployment /path/to/deployment.toml --output /path/to/staging
+```
+
+Native sites run without Apache or nginx installed (optional `apache_fallback` exists only for staged delegation). Certificate renewal uses an explicit ACME HTTP-01 route served by Zubio or an external provider. See [MIGRATION.md](docs/MIGRATION.md), [CONVERSION.md](docs/CONVERSION.md), and [VERIFICATION.md](docs/VERIFICATION.md).
+
+## AI Agent Skill
+
+A portable agent skill covering Zubio's CLI, configuration schema, operations, recovery, migration, and development workflow lives in [`skills/zubio/`](skills/zubio/SKILL.md).
+
+Install the entire `skills/zubio` directory (keeping `references/` and `assets/` alongside `SKILL.md`):
+
+```console
+ln -s "$PWD/skills/zubio" "${CODEX_HOME:-$HOME/.codex}/skills/zubio"
+```
+
+## Development & Safety Checks
+
+All Zubio-owned Rust crates forbid `unsafe` code (`#![forbid(unsafe_code)]`) and deny `unwrap()` / `expect()` via workspace Clippy lints (reviewed upstream dependencies may encapsulate unsafe code behind safe APIs).
+
+Run the full verification suite before pushing:
+
+```console
+cargo fmt --all -- --check
+python3 scripts/check_safety.py
+python3 scripts/check_runtime_boundary.py
+python3 -m unittest discover -s scripts/tests
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline
+cargo build --workspace --bins --release --locked --offline
+cargo audit
+cargo deny check
+```
+
+## Documentation
+
+### Configuration & Architecture
+- [Configuration & CLI reference](docs/CONFIGURATION.md)
+- [Binary layout & package boundaries](docs/BINARY_LAYOUT.md)
+- [Daemon CLI grammar](docs/DAEMON_CLI.md)
+- [Frontend worker architecture](docs/FRONTEND_WORKERS.md)
+- [Static Markdown & agent serving](docs/AGENT_SERVING.md)
+- [Opt-in tarpits & canary routes](docs/TARPITS.md)
+- [Experimental `zubio-phpd` companion](docs/EXPERIMENTAL_PHPD.md)
+- [Project specification](docs/ZUBIO_PROJECT_SPEC.md)
+
+### Operations & Security
+- [Operations & systemd deployment](docs/OPERATIONS.md)
+- [Rollback procedure](docs/ROLLBACK.md)
+- [Safety policy](docs/SAFETY_POLICY.md) & [dependency review](docs/DEPENDENCY_REVIEW.md)
+- [Daemon security & performance audit](docs/DAEMON_SECURITY_PERFORMANCE_AUDIT.md)
+- [Post-audit hardening](docs/DAEMON_HARDENING.md)
+- [Reproducible offline builds](docs/REPRODUCIBLE_BUILD.md)
+
+### Migration & Verification
+- [Migration workflow](docs/MIGRATION.md)
+- [Native conversion contract](docs/CONVERSION.md)
+- [Behavioral verification harness](docs/VERIFICATION.md)
+- [Implementation history & progress](docs/PROGRESS.md)
+
+## License
+
+Licensed under the [Apache License, Version 2.0](Cargo.toml).
