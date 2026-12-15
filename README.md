@@ -4,6 +4,16 @@ A focused, security-first web server written in safe Rust (`#![forbid(unsafe_cod
 
 Zubio serves static files, reverse proxies (Unix sockets, TCP, and verified HTTPS hosts), and PHP-FPM applications natively — with **no Apache or nginx runtime dependency**.
 
+## Why "Zubio"?
+
+In Basque (*Euskara*), ***zubi*** means **"bridge"** — traced by linguists to Proto-Basque *\*zur* ("wood") + *\*bide* ("path"), literally a sturdy crossing built to carry travelers safely from one side to the other. Tack on **I/O**, and you get **Zubio**: a bridge for input and output.
+
+It turns out to be a fitting name for a web server:
+
+- **Bridges connect two worlds**: Zubio spans the gap between the noisy, untrusted internet and your static files, Unix sockets, TCP/HTTPS upstreams, and PHP-FPM pools.
+- **Bridges have load limits**: Rather than buckling under a spike, Zubio enforces strict bounds on connections, concurrency, buffers, and spooling — and fails closed when something looks off.
+- **Standalone by nature**: Basque is Europe's only surviving language isolate, getting along just fine with no living relatives. Zubio takes the same hint — no Apache or nginx runtime required.
+
 ## Features
 
 - **HTTP/1.1 & TLS HTTP/2**: Strict SNI enforcement, per-site ALPN, TLS 1.2/1.3 via `rustls`, and stateful session resumption.
