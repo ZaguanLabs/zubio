@@ -41,17 +41,20 @@ pub(crate) struct StoredFile {
     file: std::fs::File,
     _disk: Vec<OwnedSemaphorePermit>,
     _slot: Option<OwnedSemaphorePermit>,
+    _peer: Option<Box<dyn Send + Sync + 'static>>,
 }
 impl StoredFile {
     pub(crate) fn reserved(
         file: std::fs::File,
         disk: Vec<OwnedSemaphorePermit>,
         slot: OwnedSemaphorePermit,
+        peer: Option<Box<dyn Send + Sync + 'static>>,
     ) -> Self {
         Self {
             file,
             _disk: disk,
             _slot: Some(slot),
+            _peer: peer,
         }
     }
 }
@@ -90,6 +93,7 @@ impl Payload {
                         file,
                         _disk: vec![],
                         _slot: None,
+                        _peer: None,
                     }),
                     pending: None,
                     offset,
@@ -307,6 +311,7 @@ mod tests {
             file,
             vec![disk.clone().acquire_many_owned(16).await?],
             slots.clone().acquire_owned().await?,
+            None,
         );
         let blocking = Arc::new(Semaphore::new(1));
         let jobs = blocking.clone();

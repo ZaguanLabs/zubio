@@ -1807,11 +1807,13 @@ impl ValidatedConfig {
                         || site.local_errors.iter().any(|p| p.status == doc.status)
                         || !valid_route_path(&doc.path)
                         || doc.path == "/"
+                        || crate::routing::protected(&doc.path, &site.well_known)
+                        || crate::routing::script_source(&doc.path)
                 })
             {
                 add(
                     "E_ERROR_DOCUMENT",
-                    "error_documents accepts up to eight unique 4xx/5xx statuses not duplicated by local_errors with canonical non-root local paths",
+                    "error_documents accepts up to eight unique 4xx/5xx statuses not duplicated by local_errors with canonical non-root non-protected non-script local paths",
                     entry.span(),
                 );
             }
@@ -2547,12 +2549,16 @@ impl ValidatedConfig {
                             .iter()
                             .filter_map(|s| s.get_ref().tls.as_ref())
                             .any(|tls| tls.material_paths().any(|path| path.starts_with(root)))
+                            || d.sites
+                                .iter()
+                                .filter_map(|s| s.get_ref().basic_auth.as_ref())
+                                .any(|auth| auth.user_file.starts_with(root))
                             || d.runtime.directory.starts_with(root)
                             || d.runtime.spool_directory().starts_with(root)
                         {
                             add(
                                 "E_SECRET_ROOT",
-                                "static roots must not contain TLS material or the runtime directory",
+                                "static roots must not contain TLS material, authentication files, or the runtime directory",
                                 route_entry.span(),
                             );
                         }

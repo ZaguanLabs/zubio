@@ -9,6 +9,7 @@ fn memory_response_permits_follow_all_transport_clones() -> Result<(), Box<dyn s
         bytes: b"buffered response".to_vec(),
         _memory: memory.clone().try_acquire_many_owned(1024)?,
         _slot: slots.clone().try_acquire_owned()?,
+        _peer: None,
     });
     let transport = bytes.slice(..8);
     drop(bytes);

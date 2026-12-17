@@ -7,10 +7,7 @@ use std::{
     ffi::OsString,
     io,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -52,25 +49,6 @@ struct FileFingerprint {
 struct VerifiedEntry {
     fingerprint: Option<FileFingerprint>,
     expires: Instant,
-}
-
-pub(crate) struct PeerAuthGuard<'a> {
-    counter: &'a AtomicU32,
-}
-
-impl Drop for PeerAuthGuard<'_> {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-pub(crate) fn try_acquire_peer_auth(counter: &AtomicU32) -> Option<PeerAuthGuard<'_>> {
-    counter
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-            (current == 0).then_some(1)
-        })
-        .ok()
-        .map(|_| PeerAuthGuard { counter })
 }
 
 fn invalid() -> io::Error {
@@ -363,12 +341,12 @@ impl Prepared {
         );
     }
 
-    pub(crate) async fn check(
+    pub(crate) async fn check<G: Send + 'static>(
         &self,
         headers: &HeaderMap,
         blocking: Arc<Semaphore>,
         authentication: Arc<Semaphore>,
-        peer_auth: Option<&AtomicU32>,
+        acquire_peer_auth: impl FnOnce() -> Option<G>,
     ) -> Result<bool, StatusCode> {
         let Some(credentials) = Credentials::read(headers) else {
             return Ok(false);
@@ -401,12 +379,7 @@ impl Prepared {
                 return Ok(true);
             }
         }
-        let _peer_guard = match peer_auth {
-            Some(counter) => Some(
-                try_acquire_peer_auth(counter).ok_or(StatusCode::TOO_MANY_REQUESTS)?,
-            ),
-            None => None,
-        };
+        let peer_guard = acquire_peer_auth().ok_or(StatusCode::TOO_MANY_REQUESTS)?;
         let auth_permit = tokio::time::timeout(AUTH_WAIT, authentication.acquire_owned())
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
@@ -416,6 +389,7 @@ impl Prepared {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let database = self.database.clone();
         let (valid, fingerprint) = tokio::task::spawn_blocking(move || {
+            let _peer_guard = peer_guard;
             let _auth_permit = auth_permit;
             let _permit = permit;
             database.verify_with_fingerprint(&credentials)
@@ -481,7 +455,7 @@ mod tests {
                     &headers("fixture", b"fixture-password")?,
                     quota.clone(),
                     Arc::new(Semaphore::new(2)),
-                    None,
+                    || Some(()),
                 )
                 .await
                 .map_err(|error| io::Error::other(format!(
@@ -498,7 +472,7 @@ mod tests {
                             &headers(user, password)?,
                             quota.clone(),
                             Arc::new(Semaphore::new(2)),
-                            None,
+                            || Some(()),
                         )
                         .await
                         .map_err(|error| io::Error::other(format!(
@@ -530,7 +504,9 @@ mod tests {
         ] {
             assert!(
                 !auth
-                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)), None)
+                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)), || {
+                        Some(())
+                    })
                     .await
                     .map_err(|error| io::Error::other(format!(
                         "fixture asynchronous operation failed: {error}"
@@ -542,7 +518,9 @@ mod tests {
             input.insert(header::AUTHORIZATION, HeaderValue::from_str(value)?);
             assert!(
                 !auth
-                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)), None)
+                    .check(&input, quota.clone(), Arc::new(Semaphore::new(2)), || {
+                        Some(())
+                    })
                     .await
                     .map_err(|error| io::Error::other(format!(
                         "fixture asynchronous operation failed: {error}"
@@ -557,7 +535,7 @@ mod tests {
                 &headers("fixture", b"fixture-password")?,
                 quota.clone(),
                 Arc::new(Semaphore::new(2)),
-                None,
+                || Some(()),
             )
             .await,
             Err(StatusCode::SERVICE_UNAVAILABLE)
@@ -603,7 +581,7 @@ mod tests {
                 &headers("fixture", b"fixture-password")?,
                 storage.clone(),
                 authentication.clone(),
-                None,
+                || Some(()),
             )
             .await,
             Err(StatusCode::SERVICE_UNAVAILABLE)
@@ -615,7 +593,7 @@ mod tests {
                 &headers("fixture", b"fixture-password")?,
                 storage.clone(),
                 authentication.clone(),
-                None,
+                || Some(()),
             )
             .await,
             Ok(true)
@@ -628,20 +606,19 @@ mod tests {
                 &headers("fixture", b"fixture-password")?,
                 storage.clone(),
                 authentication.clone(),
-                None,
+                || Some(()),
             )
             .await,
             Ok(true)
         );
         drop(held_again);
         // A single peer already holding an in-flight bcrypt check is rejected fast.
-        let peer_counter = AtomicU32::new(1);
         assert_eq!(
             auth.check(
                 &headers("fixture", b"wrong-password")?,
                 storage.clone(),
                 authentication.clone(),
-                Some(&peer_counter),
+                || None::<()>,
             )
             .await,
             Err(StatusCode::TOO_MANY_REQUESTS)
@@ -699,13 +676,30 @@ mod tests {
             entered.await.map_err(|error| {
                 io::Error::other(format!("fixture asynchronous operation failed: {error}"))
             })?;
+            let peer_active = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            struct CounterGuard(Arc<std::sync::atomic::AtomicU32>);
+            impl Drop for CounterGuard {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
             let work = {
                 let auth = auth.clone();
                 let quota = quota.clone();
+                let peer_active = peer_active.clone();
                 let headers = headers("fixture", b"fixture-password")?;
                 tokio::spawn(async move {
-                    auth.check(&headers, quota, Arc::new(Semaphore::new(2)), None)
-                        .await
+                    auth.check(&headers, quota, Arc::new(Semaphore::new(2)), move || {
+                        peer_active
+                            .fetch_update(
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                                |c| (c == 0).then_some(1),
+                            )
+                            .ok()
+                            .map(|_| CounterGuard(peer_active))
+                    })
+                    .await
                 })
             };
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -720,6 +714,7 @@ mod tests {
             work.abort();
             assert!(work.await.is_err());
             assert_eq!(quota.available_permits(), 0);
+            assert_eq!(peer_active.load(std::sync::atomic::Ordering::SeqCst), 1);
             release.send(())?;
             blocker.await.map_err(|error| {
                 io::Error::other(format!("fixture asynchronous operation failed: {error}"))
@@ -730,6 +725,15 @@ mod tests {
                     io::Error::other(format!("fixture asynchronous operation failed: {error}"))
                 })??;
             drop(permit);
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while peer_active.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .map_err(|error| {
+                io::Error::other(format!("fixture asynchronous operation failed: {error}"))
+            })?;
             Ok::<(), Box<dyn std::error::Error>>(())
         })?;
         Ok(())

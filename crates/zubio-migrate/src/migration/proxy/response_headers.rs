@@ -136,38 +136,35 @@ pub(super) fn plan_with_policy(
         SourceKind::Apache => {
             // The supported always table contains only literal sets. The normal
             // table contains only unsets. Under explicit v2 policy, onsuccess `set`
-            // and `always append` are also retained in bounded order.
-            let mut fields: BTreeMap<String, (Option<String>, bool)> = BTreeMap::new();
-            let mut v2_ops: Vec<ResponseHeader> = Vec::new();
-            for level in levels {
-                for r in ids
-                    .iter()
-                    .filter_map(|id| rule(source, *id))
-                    .filter(|r| r.parent == *level && name(source, r) == "header")
-                {
-                    let allowed = if v2 {
-                        supports_v2(source, r)
-                    } else {
-                        supports(source, r)
-                    };
-                    if !allowed {
-                        return Err(issue(
-                            scope,
-                            Some(r.id),
-                            "E_HEADER_POLICY",
-                            "Apache response header requires literal always set or unconditional onsuccess unset in a known server scope",
-                        ));
-                    }
-                    mapped.insert(r.id);
-                    if mapped.len() > 256 {
-                        return Err(fail());
-                    }
-                    let a = args(source, r.id);
-                    if v2 {
+            // and `always append` are retained in exact declaration order so an
+            // earlier global `Header set` can never overwrite a later vhost
+            // `Header always set` or `Header unset`.
+            if v2 {
+                let mut seen_names: BTreeSet<String> = BTreeSet::new();
+                for level in levels {
+                    for r in ids
+                        .iter()
+                        .filter_map(|id| rule(source, *id))
+                        .filter(|r| r.parent == *level && name(source, r) == "header")
+                    {
+                        if !supports_v2(source, r) {
+                            return Err(issue(
+                                scope,
+                                Some(r.id),
+                                "E_HEADER_POLICY",
+                                "Apache response header requires literal always set, always append, onsuccess set or unconditional onsuccess unset in a known server scope",
+                            ));
+                        }
+                        mapped.insert(r.id);
+                        if mapped.len() > 256 {
+                            return Err(fail());
+                        }
+                        let a = args(source, r.id);
                         match a {
                             [set, n, v] if set.eq_ignore_ascii_case("set") => {
                                 let n = header_name(source, n).ok_or_else(fail)?;
-                                v2_ops.push(ResponseHeader {
+                                seen_names.insert(n.clone());
+                                effective.push(ResponseHeader {
                                     name: n,
                                     operation: HeaderOperation::Set,
                                     value: Some(v.trim_matches(' ').to_owned()),
@@ -175,52 +172,100 @@ pub(super) fn plan_with_policy(
                                         200, 201, 204, 206, 301, 302, 303, 304, 307, 308,
                                     ]),
                                 });
-                                continue;
                             }
                             [always, append, n, v]
                                 if always.eq_ignore_ascii_case("always")
                                     && append.eq_ignore_ascii_case("append") =>
                             {
                                 let n = header_name(source, n).ok_or_else(fail)?;
-                                v2_ops.push(ResponseHeader {
+                                seen_names.insert(n.clone());
+                                effective.push(ResponseHeader {
                                     name: n,
                                     operation: HeaderOperation::Add,
                                     value: Some(v.trim_matches(' ').to_owned()),
                                     statuses: None,
                                 });
-                                continue;
                             }
-                            _ => {}
+                            [always, set, n, v]
+                                if always.eq_ignore_ascii_case("always")
+                                    && set.eq_ignore_ascii_case("set") =>
+                            {
+                                let n = header_name(source, n).ok_or_else(fail)?;
+                                let operation = if seen_names.contains(&n) {
+                                    HeaderOperation::Set
+                                } else {
+                                    HeaderOperation::Prepend
+                                };
+                                seen_names.insert(n.clone());
+                                effective.push(ResponseHeader {
+                                    name: n,
+                                    operation,
+                                    value: Some(v.trim_matches(' ').to_owned()),
+                                    statuses: None,
+                                });
+                            }
+                            _ => {
+                                let n = header_name(source, &a[a.len() - 1]).ok_or_else(fail)?;
+                                seen_names.insert(n.clone());
+                                effective.push(ResponseHeader {
+                                    name: n,
+                                    operation: HeaderOperation::Remove,
+                                    value: None,
+                                    statuses: None,
+                                });
+                            }
                         }
                     }
-                    let (n, v) = if a.len() == 4 {
-                        (&a[2], Some(a[3].trim_matches(' ').to_owned()))
-                    } else {
-                        (&a[a.len() - 1], None)
-                    };
-                    let n = header_name(source, n).ok_or_else(fail)?;
-                    let entry = fields.entry(n).or_insert((None, false));
-                    if let Some(v) = v {
-                        entry.0 = Some(v);
-                    } else {
-                        entry.1 = true;
+                }
+            } else {
+                let mut fields: BTreeMap<String, (Option<String>, bool)> = BTreeMap::new();
+                for level in levels {
+                    for r in ids
+                        .iter()
+                        .filter_map(|id| rule(source, *id))
+                        .filter(|r| r.parent == *level && name(source, r) == "header")
+                    {
+                        if !supports(source, r) {
+                            return Err(issue(
+                                scope,
+                                Some(r.id),
+                                "E_HEADER_POLICY",
+                                "Apache response header requires literal always set or unconditional onsuccess unset in a known server scope",
+                            ));
+                        }
+                        mapped.insert(r.id);
+                        if mapped.len() > 256 {
+                            return Err(fail());
+                        }
+                        let a = args(source, r.id);
+                        let (n, v) = if a.len() == 4 {
+                            (&a[2], Some(a[3].trim_matches(' ').to_owned()))
+                        } else {
+                            (&a[a.len() - 1], None)
+                        };
+                        let n = header_name(source, n).ok_or_else(fail)?;
+                        let entry = fields.entry(n).or_insert((None, false));
+                        if let Some(v) = v {
+                            entry.0 = Some(v);
+                        } else {
+                            entry.1 = true;
+                        }
                     }
                 }
+                for (name, (value, unset)) in fields {
+                    let operation = match (value.is_some(), unset) {
+                        (true, true) => HeaderOperation::Set,
+                        (true, false) => HeaderOperation::Prepend,
+                        _ => HeaderOperation::Remove,
+                    };
+                    effective.push(ResponseHeader {
+                        name,
+                        operation,
+                        value,
+                        statuses: None,
+                    });
+                }
             }
-            for (name, (value, unset)) in fields {
-                let operation = match (value.is_some(), unset) {
-                    (true, true) => HeaderOperation::Set,
-                    (true, false) => HeaderOperation::Prepend,
-                    _ => HeaderOperation::Remove,
-                };
-                effective.push(ResponseHeader {
-                    name,
-                    operation,
-                    value,
-                    statuses: None,
-                });
-            }
-            effective.extend(v2_ops);
         }
         SourceKind::Nginx => {
             let mut inherited = "on";

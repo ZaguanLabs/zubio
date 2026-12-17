@@ -25,7 +25,6 @@ pub(in super::super) fn rules(
     scope: usize,
     ids: &[usize],
     markdown: bool,
-    retire_userdir_glob: bool,
 ) -> BTreeSet<usize> {
     if !super::namespace(source, ids, markdown) {
         return BTreeSet::new();
@@ -60,8 +59,7 @@ pub(in super::super) fn rules(
                 && (r.parent.is_none() || r.parent == Some(scope))
                 && args(source, r.id).len() == 1
                 && (directory(source, r) || methods.contains(&r.id))
-                && (excludes(&args(source, r.id)[0], root)
-                    || (retire_userdir_glob && methods.contains(&r.id)))
+                && excludes(&args(source, r.id)[0], root)
         })
         .collect();
     if sections.len() > 128 {

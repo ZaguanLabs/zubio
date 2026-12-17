@@ -125,6 +125,18 @@ pub(super) fn plan(
                 "each proxy static alias requires exactly one matching vhost-local <Directory>",
             ));
         };
+        // Reject any descendant <Directory> restrictions beneath the alias target
+        // rather than letting inactive_for_root_proxy silently discard them.
+        if let Some(descendant) = ids.iter().filter_map(|id| rule(source, *id)).find(|r| {
+            static_files::directory(source, r)
+                && Path::new(&args(source, r.id)[0]).starts_with(target_root)
+                && Path::new(&args(source, r.id)[0]) != target_root
+        }) {
+            return Err(fail(
+                descendant.id,
+                "descendant <Directory> restrictions beneath a proxy static alias are not supported",
+            ));
+        }
 
         let mut mount_rules = BTreeSet::from([exclusion.id, alias_rule.id, dir_rule.id]);
         let mut options_none = false;
@@ -271,6 +283,7 @@ pub(super) fn plan(
             separator_rules: BTreeSet::new(),
             access_files: None,
             aliases: vec![],
+            sealed_denied_prefixes: vec![],
         };
 
         mounts.push(Mount {

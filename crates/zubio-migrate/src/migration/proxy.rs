@@ -1647,11 +1647,20 @@ fn application_file_view(
     }
     let mut files = selection.files.clone()?;
     let protected = protected_files::rules(source);
+    let loc_rules = mapped_location_header_rules(source, scope, ids, selection);
+    let err_rules = mapped_error_document_rules(source, scope, ids, selection);
+    let url_view: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !loc_rules.contains(id))
+        .collect();
     let url = match selection.url_local_policy.as_deref() {
         None => None,
-        Some("zubio_php_url_local_v1") => Some(url_local::static_plan(source, scope, ids).ok()?),
+        Some("zubio_php_url_local_v1") => {
+            Some(url_local::static_plan(source, scope, &url_view).ok()?)
+        }
         Some("zubio_php_url_deny_v1") => {
-            Some(url_local::static_plan_with_deny(source, scope, ids).ok()?)
+            Some(url_local::static_plan_with_deny(source, scope, &url_view).ok()?)
         }
         _ => return None,
     };
@@ -1667,6 +1676,8 @@ fn application_file_view(
                 && url.as_ref().is_none_or(|p| !p.rules.contains(id))
                 && charset.as_ref().is_none_or(|p| !p.rules.contains(id))
                 && !recursion.contains(id)
+                && !loc_rules.contains(id)
+                && !err_rules.contains(id)
                 && !rule(source, *id).is_some_and(|r| {
                     let n = name(source, r);
                     (v2_redirects
@@ -2341,12 +2352,18 @@ fn url_local_plan(
         return Ok(Some(plan));
     }
     if policy == "zubio_php_url_local_v1" || policy == "zubio_php_url_deny_v1" {
+        let loc_rules = mapped_location_header_rules(source, scope, ids, selection);
+        let url_view: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !loc_rules.contains(id))
+            .collect();
         let plan = if policy == "zubio_php_url_deny_v1" {
-            url_local::static_plan_with_deny(source, scope, ids)?
+            url_local::static_plan_with_deny(source, scope, &url_view)?
         } else {
-            url_local::static_plan(source, scope, ids)?
+            url_local::static_plan(source, scope, &url_view)?
         };
-        let content: Vec<_> = ids
+        let content: Vec<_> = url_view
             .iter()
             .copied()
             .filter(|id| !plan.rules.contains(id))
@@ -3425,6 +3442,9 @@ fn build_plan(
         name_policy,
         ..
     } = selection;
+    let alias_v2 = files
+        .as_ref()
+        .is_some_and(|f| f.alias_policy.as_deref() == Some(static_files::ALIAS_V2));
     let mut php_application =
         php::application::plan(source, scope, ids, php_deployment.as_ref(), files.as_mut())?;
     let application_content_ids;
@@ -3843,7 +3863,8 @@ fn build_plan(
             files,
         )?;
         if !plan.aliases.is_empty()
-            && (php_deployment.is_some() || (!alias_v2 && !redirects.is_empty()))
+            && ((php_deployment.is_some() && !(alias_v2 && php_application.is_some()))
+                || (!alias_v2 && !redirects.is_empty()))
         {
             return Err(fail(
                 "E_ALIAS_PHASE",
@@ -4002,17 +4023,38 @@ fn build_plan(
             "authenticated PHP conversion requires a separately qualified CGI identity policy",
         ));
     }
-    let php = if php_application.is_some() {
-        let allowed_redirects = redirects.is_empty() || (v2_redirects && redirects.iter().all(|r| r.exact));
+    let php = if let Some(app) = &php_application {
+        let static_htaccess = matches!(
+            &handler,
+            HandlerPlan::Static(files)
+                if files.access_files.as_ref().is_some_and(|p| p.static_htaccess)
+        );
+        let allowed_redirects = redirects.is_empty()
+            || (v2_redirects
+                && redirects.iter().all(|r| {
+                    r.exact
+                        || (static_htaccess
+                            && r.path != "/"
+                            && !app
+                                .names
+                                .iter()
+                                .any(|script| crate::routing::path_prefix(script, &r.path)))
+                }));
         let allowed_proxies = proxies.is_empty()
             || (mapped_paths && !proxies.iter().any(|p| p.path == "/"));
         if !allowed_proxies
             || !allowed_redirects
-            || !matches!(&handler, HandlerPlan::Static(files) if files.aliases.is_empty() && files.basic_auth.is_none() && files.access_files.as_ref().is_none_or(|p| p.directories.is_empty()))
+            || !matches!(
+                &handler,
+                HandlerPlan::Static(files)
+                    if (files.aliases.is_empty() || alias_v2)
+                        && files.basic_auth.is_none()
+                        && files.access_files.as_ref().is_none_or(|p| p.directories.is_empty())
+            )
         {
             return Err(fail(
                 "E_PHP_APPLICATION",
-                "a PHP application requires one qualified whole-root static namespace without other handlers, aliases, authentication or access-file snapshots",
+                "a PHP application requires one qualified whole-root static namespace without other handlers, unconfigured aliases, authentication or access-file snapshots",
             ));
         }
         Vec::new()
@@ -5177,13 +5219,14 @@ pub(super) fn emit(
                 &mut text,
                 8,
                 &plan.response_headers,
-                !plan.header_rules.is_empty(),
+                !plan.header_rules.is_empty() || !plan.response_headers.is_empty(),
             )?;
             emit_access(
                 &mut text,
                 &plan.access,
                 !plan.access_rules.is_empty()
-                    || matches!(&plan.handler, HandlerPlan::Static(files) if files.access_files.is_some()),
+                    || (plan.php_application.is_none()
+                        && matches!(&plan.handler, HandlerPlan::Static(files) if files.access_files.is_some())),
             )?;
             match &plan.handler {
                 HandlerPlan::Absent => {}
@@ -5299,7 +5342,7 @@ pub(super) fn emit(
                 &mut text,
                 8,
                 &redirect.response_headers,
-                !redirect.header_rules.is_empty(),
+                !redirect.header_rules.is_empty() || !redirect.response_headers.is_empty(),
             )?;
             text.push_str(&redirects::emit_handler(redirect)?);
             text.push_str("    }\n");
@@ -5325,7 +5368,7 @@ pub(super) fn emit(
                 &mut text,
                 8,
                 &plan.response_headers,
-                !plan.header_rules.is_empty(),
+                !plan.header_rules.is_empty() || !plan.response_headers.is_empty(),
             )?;
             emit_access(&mut text, &plan.access, !plan.access_rules.is_empty())?;
             text.push_str("        status 200\n    }\n");
@@ -5376,6 +5419,12 @@ pub(super) fn emit(
             }
         }
         if let HandlerPlan::Static(files) = &plan.handler {
+            for denied_prefix in &files.sealed_denied_prefixes {
+                text.push_str(&format!(
+                    "\n    route {} {{\n        deny\n    }}\n",
+                    config::quote(denied_prefix)
+                ));
+            }
             for mount in &files.aliases {
                 let directive = if mount.exact { "exact" } else { "route" };
                 text.push_str(&format!(
@@ -5410,7 +5459,7 @@ pub(super) fn emit(
                     &mut text,
                     8,
                     &plan.response_headers,
-                    !plan.header_rules.is_empty(),
+                    !plan.header_rules.is_empty() || !plan.response_headers.is_empty(),
                 )?;
                 emit_access(&mut text, &directory.access, true)?;
                 text.push_str(&static_files::emit(files, false, shared_static_mime)?);

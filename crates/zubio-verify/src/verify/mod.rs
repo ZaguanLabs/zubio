@@ -137,14 +137,15 @@ pub fn run(options: Options) -> io::Result<Report> {
                 report.cases.push(compare(case, left, right));
             }
         };
-        if tokio::time::timeout(Duration::from_millis(manifest.run_timeout_ms), work)
-            .await
-            .is_err()
-        {
-            report.issues.push(Issue {
-                code: "E_VERIFY_RUN_TIMEOUT",
-                case: Some(report.cases.len() + 1),
-            });
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_millis(manifest.run_timeout_ms)) => {
+                report.issues.push(Issue {
+                    code: "E_VERIFY_RUN_TIMEOUT",
+                    case: Some(report.cases.len() + 1),
+                });
+            }
+            _ = work => {}
         }
     });
     report.passed = report.issues.is_empty()

@@ -28,10 +28,54 @@ fn public_client(ip: IpAddr) -> bool {
     }
 }
 
+fn private_unicast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+        }
+        IpAddr::V6(ip) => {
+            let first = ip.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Resolved {
     pub ip: IpAddr,
+    pub untrusted_hop: Option<IpAddr>,
     pub forwarded_untrusted_private: bool,
+}
+
+impl Resolved {
+    /// Both the resolved identity and any untrusted non-public forwarded hop must
+    /// satisfy IP access controls: an untrusted LAN/loopback client behind a
+    /// loopback proxy cannot inherit `127.0.0.1`, and an external proxy cannot
+    /// forge private/loopback addresses into an internal `allow` list.
+    pub(crate) fn permits(self, access: &crate::config::Access) -> bool {
+        access.permits(self.ip) && self.untrusted_hop.is_none_or(|hop| access.permits(hop))
+    }
+
+    /// Effective client identity reported downstream (`REMOTE_ADDR`,
+    /// `X-Forwarded-For`, `Forwarded`, `client_ip_header`) and tracked by tarpit.
+    /// When a non-public trusted proxy (such as loopback) forwards an untrusted
+    /// private unicast client, report that private client instead of the proxy's
+    /// own address so backends never mistake it for localhost and tarpit tracks
+    /// the actual client.
+    pub(crate) fn effective_ip(self) -> IpAddr {
+        if let Some(hop) = self.untrusted_hop
+            && !public_client(self.ip)
+            && private_unicast(hop)
+        {
+            hop
+        } else {
+            self.ip
+        }
+    }
 }
 
 pub(crate) fn resolve_detailed(
@@ -43,6 +87,7 @@ pub(crate) fn resolve_detailed(
     let Some(policy) = policy else {
         return Ok(Resolved {
             ip: peer,
+            untrusted_hop: None,
             forwarded_untrusted_private: false,
         });
     };
@@ -50,6 +95,7 @@ pub(crate) fn resolve_detailed(
     if !trusted(peer) {
         return Ok(Resolved {
             ip: peer,
+            untrusted_hop: None,
             forwarded_untrusted_private: false,
         });
     }
@@ -57,6 +103,7 @@ pub(crate) fn resolve_detailed(
     let Some(value) = values.next() else {
         return Ok(Resolved {
             ip: peer,
+            untrusted_hop: None,
             forwarded_untrusted_private: false,
         });
     };
@@ -66,6 +113,7 @@ pub(crate) fn resolve_detailed(
     let value = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut current = peer;
     let mut current_trusted = true; // `peer` was verified trusted above.
+    let mut untrusted_hop = None;
     let mut forwarded_untrusted_private = false;
     let mut count = 0;
     let mut consuming = true;
@@ -92,6 +140,7 @@ pub(crate) fn resolve_detailed(
             } else if trusted(candidate) {
                 // Explicitly configured internal/private proxy hop: continue walking leftward.
             } else {
+                untrusted_hop = Some(candidate);
                 if !candidate.is_loopback() {
                     forwarded_untrusted_private = true;
                 }
@@ -103,6 +152,7 @@ pub(crate) fn resolve_detailed(
     }
     Ok(Resolved {
         ip: current,
+        untrusted_hop,
         forwarded_untrusted_private,
     })
 }
@@ -238,13 +288,55 @@ mod tests {
         assert_eq!(detailed.ip, "198.51.100.7".parse::<IpAddr>()?);
         assert!(!detailed.forwarded_untrusted_private);
 
-        // Untrusted LAN/Docker/WireGuard client behind loopback proxy flags non-local.
+        // Untrusted LAN/Docker/WireGuard client behind loopback proxy flags non-local,
+        // reports the real private IP downstream, and cannot inherit 127.0.0.1 in ACLs.
         headers.insert("x-forwarded-for", "10.0.0.99".parse()?);
         let detailed = resolve_detailed(Some(&p), peer, &headers).map_err(|s| s.to_string())?;
         assert_eq!(detailed.ip, peer);
+        assert_eq!(detailed.untrusted_hop, Some("10.0.0.99".parse()?));
+        assert_eq!(detailed.effective_ip(), "10.0.0.99".parse::<IpAddr>()?);
         assert!(detailed.forwarded_untrusted_private);
 
-        // Loopback forwarded hop does not set forwarded_untrusted_private.
+        let allow_loopback = crate::config::Access {
+            allow: Some(vec!["127.0.0.1/32".parse()?]),
+            deny: vec![],
+        };
+        let deny_lan = crate::config::Access {
+            allow: None,
+            deny: vec!["10.0.0.0/8".parse()?],
+        };
+        assert!(!detailed.permits(&allow_loopback));
+        assert!(!detailed.permits(&deny_lan));
+
+        // Untrusted loopback hop behind a /32 loopback proxy cannot inherit 127.0.0.1 in ACLs.
+        let strict_loopback = ClientIp {
+            header: ClientIpHeader::ForwardedFor,
+            trusted_proxies: vec!["127.0.0.1/32".parse()?],
+        };
+        headers.insert("x-forwarded-for", "127.0.0.2".parse()?);
+        let detailed = resolve_detailed(Some(&strict_loopback), peer, &headers)
+            .map_err(|s| s.to_string())?;
+        assert_eq!(detailed.untrusted_hop, Some("127.0.0.2".parse()?));
+        assert!(!detailed.forwarded_untrusted_private);
+        assert!(!detailed.permits(&allow_loopback));
+
+        // Public trusted proxy cannot forge private/loopback identities downstream or into ACLs.
+        let public_proxy = ClientIp {
+            header: ClientIpHeader::ForwardedFor,
+            trusted_proxies: vec!["203.0.113.0/24".parse()?],
+        };
+        let allow_lan = crate::config::Access {
+            allow: Some(vec!["10.0.0.0/8".parse()?]),
+            deny: vec![],
+        };
+        headers.insert("x-forwarded-for", "10.0.0.99".parse()?);
+        let detailed = resolve_detailed(Some(&public_proxy), "203.0.113.2".parse()?, &headers)
+            .map_err(|s| s.to_string())?;
+        assert_eq!(detailed.effective_ip(), "203.0.113.2".parse::<IpAddr>()?);
+        assert!(!detailed.permits(&allow_lan));
+        assert!(!detailed.permits(&allow_loopback));
+
+        // Loopback forwarded hop within trusted 127.0.0.0/8 does not set forwarded_untrusted_private.
         headers.insert("x-forwarded-for", "127.0.0.2".parse()?);
         let detailed = resolve_detailed(Some(&p), peer, &headers).map_err(|s| s.to_string())?;
         assert_eq!(detailed.ip, peer);

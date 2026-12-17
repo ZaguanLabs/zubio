@@ -494,9 +494,27 @@ impl Pool {
                             "host upstream requires verified TLS",
                         ));
                     };
-                    let mut addrs = tokio::net::lookup_host((host.as_str(), *port)).await?;
+                    let dns_permit = state
+                        .blocking
+                        .clone()
+                        .try_acquire_owned()
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "blocking pool exhausted for upstream DNS resolution",
+                            )
+                        })?;
+                    let host_owned = host.clone();
+                    let port_val = *port;
+                    let addrs = tokio::task::spawn_blocking(move || {
+                        let _permit = dns_permit;
+                        std::net::ToSocketAddrs::to_socket_addrs(&(host_owned.as_str(), port_val))
+                            .map(Iterator::collect::<Vec<_>>)
+                    })
+                    .await
+                    .map_err(|_| io::Error::other("upstream DNS task failed"))??;
                     let mut chosen = None;
-                    for addr in &mut addrs {
+                    for addr in addrs {
                         if is_public_ip(addr.ip()) {
                             chosen = Some(addr);
                             break;
@@ -531,7 +549,10 @@ impl Pool {
                 self.connect_failures.record(&error);
                 return Err(if error.kind() == io::ErrorKind::TimedOut {
                     StatusCode::GATEWAY_TIMEOUT
-                } else if self.tunnel.is_some() && error.kind() == io::ErrorKind::WouldBlock {
+                } else if error.kind() == io::ErrorKind::WouldBlock
+                    && (self.tunnel.is_some()
+                        || matches!(self.endpoint, Endpoint::Host { .. }))
+                {
                     StatusCode::SERVICE_UNAVAILABLE
                 } else {
                     StatusCode::BAD_GATEWAY
@@ -804,12 +825,58 @@ fn is_public_ip(ip: std::net::IpAddr) -> bool {
                 return is_public_ip(std::net::IpAddr::V4(v4));
             }
             let seg = v6.segments();
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80
-                || (seg[0] == 0x2001 && seg[1] == 0x0db8))
+            // Allowlist global unicast 2000::/3 (automatically excludes ::/96,
+            // ::1, 64:ff9b::/96 NAT64, 100::/64 discard, fc00::/7 ULA, fe80::/10
+            // link-local, fec0::/10 site-local, ff00::/8 multicast) and exclude
+            // special-purpose ranges inside 2000::/3 (Teredo, benchmarking,
+            // ORCHID/ORCHIDv2, documentation, and 6to4).
+            (seg[0] & 0xe000) == 0x2000
+                && !(seg[0] == 0x2001 && seg[1] == 0x0000)
+                && !(seg[0] == 0x2001 && seg[1] == 0x0002 && seg[2] == 0x0000)
+                && !(seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0010)
+                && !(seg[0] == 0x2001 && (seg[1] & 0xfff0) == 0x0020)
+                && !(seg[0] == 0x2001 && seg[1] == 0x0db8)
+                && seg[0] != 0x2002
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_ip;
+    use std::net::IpAddr;
+
+    #[test]
+    fn ipv6_allowlist_blocks_special_purpose_and_translation_ranges()
+    -> Result<(), std::net::AddrParseError> {
+        for blocked in [
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::10.0.0.1",
+            "2002:7f00:1::1",
+            "2001:0::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:db8::1",
+            "fec0::1",
+            "100::1",
+            "::ffff:127.0.0.1",
+            "::127.0.0.1",
+            "fc00::1",
+            "fe80::1",
+            "::1",
+            "::",
+            "ff02::1",
+            "100.64.0.1",
+            "198.18.0.1",
+        ] {
+            let ip: IpAddr = blocked.parse()?;
+            assert!(!is_public_ip(ip), "{blocked} must not be treated as public");
+        }
+        for allowed in ["2606:4700:4700::1111", "2001:4860:4860::8888", "1.1.1.1"] {
+            let ip: IpAddr = allowed.parse()?;
+            assert!(is_public_ip(ip), "{allowed} should be public");
+        }
+        Ok(())
     }
 }

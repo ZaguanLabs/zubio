@@ -134,18 +134,30 @@ async fn respond_on(
                 ..
             }
     );
-    // Reject raw dot segments when forwarding verbatim URIs on sites with
-    // multiple routes or URL-level access guards, so an upstream parser cannot
-    // disagree with Zubio's normalized route/ACL decision.
-    if forwards_raw_target
-        && (site.routes.len() > 1 || !site.url_access.is_empty())
-        && context
-            .uri
-            .path()
-            .split('/')
-            .any(|segment| matches!(segment, "." | ".."))
-    {
-        return Err(StatusCode::BAD_REQUEST);
+    // Reject dot segments when forwarding verbatim URIs whenever:
+    // - any dot segment used percent-encoding (`%2e`/`%2E`),
+    // - the site has path-dependent policies (multiple routes, url_access,
+    //   query_guards, read_only exemptions, or redirects), or
+    // - a non-delegated ProxyTarget::Original path touches a protected segment
+    //   before dot-collapse (e.g., `/.env/../public`).
+    // This prevents an upstream parser from disagreeing with Zubio's normalized
+    // route/ACL/protection decision.
+    if forwards_raw_target && context.target.has_dot_segments {
+        let is_delegated = matches!(
+            &route.get_ref().handler,
+            crate::config::Handler::ApacheFallback { .. }
+        );
+        let has_path_policies = site.routes.len() > 1
+            || !site.url_access.is_empty()
+            || !site.query_guards.is_empty()
+            || site.read_only.is_some()
+            || site.agent_policy.is_some();
+        if context.target.has_encoded_dot_segments
+            || has_path_policies
+            || (!is_delegated && crate::routing::raw_path_has_protected_segment(context.uri.path()))
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
     }
     let path_policy = context.generation.proxy_paths.get(&context.route_key()?);
     let can_reuse_uri = path_policy.is_none()
@@ -265,6 +277,10 @@ async fn respond_on(
         request
             .headers_mut()
             .insert(header::CONTENT_LENGTH, http::HeaderValue::from(length));
+    } else if matches!(context.method, http::Method::GET | http::Method::HEAD) {
+        // Hyper forces Encoder::length(0) and drops unknown-length bodies on GET/HEAD
+        // without polling Upload; reject explicitly rather than silently discarding data.
+        return Err(StatusCode::BAD_REQUEST);
     }
     if let Some(negotiation) = websocket {
         negotiation.apply(request.headers_mut())?;
@@ -373,7 +389,18 @@ async fn respond_on(
     {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    let reusable = !headers::closes(&head.headers, head.version);
+    let chunked = head
+        .headers
+        .get_all(header::TRANSFER_ENCODING)
+        .iter()
+        .next()
+        .is_some();
+    let bodyless_response = matches!(
+        head.status,
+        StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED
+    ) || context.method == http::Method::HEAD;
+    let close_delimited = !bodyless_response && length.is_none() && !chunked;
+    let reusable = !headers::closes(&head.headers, head.version) && !close_delimited;
     let upload_complete = || {
         upload_state
             .as_ref()

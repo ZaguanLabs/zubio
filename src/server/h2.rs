@@ -105,7 +105,14 @@ where
                         *head.headers_mut() = representation.headers;
                         if let Ok(mut send) = response.send_response(head, data.is_none())
                             && let Some(data) = data
-                        { let _ = send.send_data(data, true); }
+                        {
+                            send.reserve_capacity(1);
+                            if send.capacity() > 0 {
+                                let _ = send.send_data(data, true);
+                            } else {
+                                send.send_reset(::h2::Reason::CANCEL);
+                            }
+                        }
                         // Dropping the receive stream cancels unread request data.
                     }
                 }

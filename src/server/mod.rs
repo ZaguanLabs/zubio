@@ -695,6 +695,8 @@ pub(super) struct Peer {
     requests: AtomicU32,
     handshakes: AtomicU32,
     auth_in_flight: AtomicU32,
+    spool_uploads: AtomicU32,
+    fpm_responses: AtomicU32,
 }
 
 pub(super) struct PeerHandshakeGuard {
@@ -703,20 +705,136 @@ pub(super) struct PeerHandshakeGuard {
 
 impl Drop for PeerHandshakeGuard {
     fn drop(&mut self) {
-        self.peer.handshakes.fetch_sub(1, Ordering::AcqRel);
+        self.peer.handshakes.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct PeerAuthGuard {
+    state: Arc<State>,
+    peer: PeerKey,
+    slot: Arc<Peer>,
+}
+
+impl Drop for PeerAuthGuard {
+    fn drop(&mut self) {
+        self.slot.auth_in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.state.maybe_evict_peer(self.peer, &self.slot);
+    }
+}
+
+struct PeerSpoolGuard {
+    state: Arc<State>,
+    peer: PeerKey,
+    slot: Arc<Peer>,
+}
+
+impl Drop for PeerSpoolGuard {
+    fn drop(&mut self) {
+        self.slot.spool_uploads.fetch_sub(1, Ordering::SeqCst);
+        self.state.maybe_evict_peer(self.peer, &self.slot);
+    }
+}
+
+struct PeerFpmResponseGuard {
+    state: Arc<State>,
+    peer: PeerKey,
+    slot: Arc<Peer>,
+}
+
+impl Drop for PeerFpmResponseGuard {
+    fn drop(&mut self) {
+        self.slot.fpm_responses.fetch_sub(1, Ordering::SeqCst);
+        self.state.maybe_evict_peer(self.peer, &self.slot);
+    }
+}
+
+/// Cap any single peer to a bounded share of global FastCGI spool / buffered
+/// response slots while leaving small test configurations (`<= 4`) unthrottled.
+#[inline]
+fn per_peer_spool_limit(global: u32) -> u32 {
+    if global <= 4 {
+        global
+    } else {
+        (global / 8).clamp(2, 8)
     }
 }
 
 impl Peer {
     #[inline]
+    fn is_idle(&self) -> bool {
+        self.connections.load(Ordering::SeqCst) == 0
+            && self.requests.load(Ordering::SeqCst) == 0
+            && self.handshakes.load(Ordering::SeqCst) == 0
+            && self.auth_in_flight.load(Ordering::SeqCst) == 0
+            && self.spool_uploads.load(Ordering::SeqCst) == 0
+            && self.fpm_responses.load(Ordering::SeqCst) == 0
+    }
+
+    #[inline]
     pub(super) fn try_acquire_handshake(self: &Arc<Self>, limit: u32) -> Option<PeerHandshakeGuard> {
         self.handshakes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                 (current < limit).then_some(current + 1)
             })
             .ok()
             .map(|_| PeerHandshakeGuard {
                 peer: Arc::clone(self),
+            })
+    }
+
+    #[inline]
+    fn try_acquire_auth(
+        state: &Arc<State>,
+        peer: PeerKey,
+        slot: &Arc<Self>,
+    ) -> Option<PeerAuthGuard> {
+        slot.auth_in_flight
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current == 0).then_some(1)
+            })
+            .ok()
+            .map(|_| PeerAuthGuard {
+                state: Arc::clone(state),
+                peer,
+                slot: Arc::clone(slot),
+            })
+    }
+
+    #[inline]
+    fn try_acquire_spool_upload(
+        state: &Arc<State>,
+        peer: PeerKey,
+        slot: &Arc<Self>,
+        limit: u32,
+    ) -> Option<PeerSpoolGuard> {
+        slot.spool_uploads
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| PeerSpoolGuard {
+                state: Arc::clone(state),
+                peer,
+                slot: Arc::clone(slot),
+            })
+    }
+
+    #[inline]
+    fn try_acquire_fpm_response(
+        state: &Arc<State>,
+        peer: PeerKey,
+        slot: &Arc<Self>,
+        limit: u32,
+    ) -> Option<PeerFpmResponseGuard> {
+        slot.fpm_responses
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| PeerFpmResponseGuard {
+                state: Arc::clone(state),
+                peer,
+                slot: Arc::clone(slot),
             })
     }
 
@@ -959,31 +1077,32 @@ impl State {
         entry.connections.store(current + 1, Ordering::SeqCst);
         Ok(Arc::clone(entry))
     }
+    fn maybe_evict_peer(&self, ip: PeerKey, slot: &Arc<Peer>) {
+        // SeqCst cross-loads pair with every per-peer counter decrement so
+        // concurrent drops cannot miss the final transition to idle.
+        if slot.is_idle() {
+            let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(peer) = peers.get(&ip)
+                && Arc::ptr_eq(peer, slot)
+                && peer.is_idle()
+            {
+                peers.remove(&ip);
+            }
+        }
+    }
     fn release_peer_connection(&self, ip: PeerKey) {
         let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(peer) = peers.get(&ip) {
             let next = peer.connections.load(Ordering::SeqCst).saturating_sub(1);
             peer.connections.store(next, Ordering::SeqCst);
-            if next == 0 && peer.requests.load(Ordering::SeqCst) == 0 {
+            if peer.is_idle() {
                 peers.remove(&ip);
             }
         }
     }
-    fn release_peer_request(&self, ip: PeerKey, slot: &Peer) {
+    fn release_peer_request(&self, ip: PeerKey, slot: &Arc<Peer>) {
         slot.release_request();
-        // SeqCst cross-loads pair with release_peer_connection's SeqCst store/load
-        // so both sides cannot miss a simultaneous transition to zero.
-        if slot.connections.load(Ordering::SeqCst) == 0
-            && slot.requests.load(Ordering::SeqCst) == 0
-        {
-            let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(peer) = peers.get(&ip)
-                && peer.connections.load(Ordering::SeqCst) == 0
-                && peer.requests.load(Ordering::SeqCst) == 0
-            {
-                peers.remove(&ip);
-            }
-        }
+        self.maybe_evict_peer(ip, slot);
     }
     #[inline]
     fn active_requests(&self) -> usize {
@@ -1327,12 +1446,15 @@ impl RequestContext {
     /// Runs before 100 Continue, request-body consumption or upstream acquisition.
     async fn authenticate(&self) -> Option<Representation> {
         let policy = self.generation.auth.get(self.site)?.as_ref()?;
+        let state = self.lease.state.clone();
+        let peer_key = self.lease.peer;
+        let peer_slot = self.lease.peer_slot.clone();
         let status = match policy
             .check(
                 &self.headers,
                 self.lease.state.blocking.clone(),
                 self.lease.state.authentication.clone(),
-                Some(&self.lease.peer_slot.auth_in_flight),
+                move || Peer::try_acquire_auth(&state, peer_key, &peer_slot),
             )
             .await
         {
@@ -1506,9 +1628,6 @@ impl RequestContext {
                     script_name,
                 )
                 .await?;
-            if selected.is_none() && !self.static_request()?.permits_resolved(script_name) {
-                return Err(StatusCode::FORBIDDEN);
-            }
             Ok(Selection::Static(selected))
         };
         let result = tokio::select! {
@@ -1540,7 +1659,19 @@ impl RequestContext {
                             && let Some(query) =
                                 rw.matches(&self.target.route_path, self.uri.query())
                         {
-                            self.resolved_script = Some(rw.script.clone());
+                            let script = rw.script.clone();
+                            let well_known = &self
+                                .generation
+                                .config
+                                .sites()
+                                .nth(self.site)?
+                                .well_known;
+                            if routing::protected(&script, well_known)
+                                || !self.static_request().ok()?.permits_resolved(&script)
+                            {
+                                return Some(self.error_or_empty(StatusCode::FORBIDDEN).await);
+                            }
+                            self.resolved_script = Some(script);
                             self.rewritten_query = Some(query);
                             return match fpm::parameters(self, 0) {
                                 Ok(_) => None,
@@ -1548,6 +1679,15 @@ impl RequestContext {
                             };
                         }
                     }
+                }
+                let default_allowed = self.static_request().ok().is_some_and(|req| {
+                    matches!(
+                        &req.site.routes[key.1].get_ref().handler,
+                        Handler::Fastcgi { script_name, .. } if req.permits_resolved(script_name)
+                    )
+                });
+                if !default_allowed {
+                    return Some(self.error_or_empty(StatusCode::FORBIDDEN).await);
                 }
                 if approved_mode {
                     match fpm::parameters(self, 0) {
@@ -1718,9 +1858,9 @@ impl RequestContext {
         let resolved_client =
             crate::client_ip::resolve_detailed(site.client_ip.as_ref(), peer, &headers)
                 .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
-        let client_ip = resolved_client.ip;
+        let client_ip = resolved_client.effective_ip();
         let forwarded_untrusted_private = resolved_client.forwarded_untrusted_private;
-        if !site.access.permits(client_ip) {
+        if !resolved_client.permits(&site.access) {
             return Err(fail(
                 StatusCode::FORBIDDEN,
                 response_policy,
@@ -1770,8 +1910,12 @@ impl RequestContext {
                 return Err(fail(status, response_policy, None, false, policy_private));
             }
         }
-        if let Some(status) = query_guard_status(&site.query_guards, &target.route_path, uri.query()) {
-            return Err(fail(status, response_policy, None, false, policy_private));
+        if let Some(status) = query_guard_status(&site.query_guards, &target, uri.query()) {
+            if defer_auth_oracles {
+                deferred_denial.get_or_insert(status);
+            } else {
+                return Err(fail(status, response_policy, None, false, policy_private));
+            }
         }
         let selected = generation.route_indices[site_index]
             .select_target(site, &target, &host, method.as_str())
@@ -1839,7 +1983,7 @@ impl RequestContext {
             .map(|r| r.upload)
             .unwrap_or_default()
             .resolve(site.limits.upload.resolve(limits.upload));
-        if route.is_some_and(|r| !r.access.permits(client_ip)) {
+        if route.is_some_and(|r| !resolved_client.permits(&r.access)) {
             if defer_auth_oracles {
                 deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
             } else {
@@ -2284,6 +2428,7 @@ impl RequestContext {
         render_static_error_document(
             &self.generation,
             self.site,
+            &self.host,
             status,
             &self.method,
             &self.lease.state,
@@ -2307,6 +2452,7 @@ impl RequestContext {
                 if let Some(doc) = render_static_error_document(
                     &self.generation,
                     self.site,
+                    &self.host,
                     status,
                     &self.method,
                     &self.lease.state,
@@ -2375,9 +2521,120 @@ impl RequestContext {
     }
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn query_guard_path_matches(exact_path: &str, path: &str) -> bool {
+    if exact_path == path {
+        return true;
+    }
+    // Subdirectory guards such as `/sub` also protect `/sub/`.
+    exact_path.len() > 1
+        && !exact_path.ends_with('/')
+        && path.len() == exact_path.len() + 1
+        && path.starts_with(exact_path)
+        && path.ends_with('/')
+}
+
+fn rest_has_closing_bracket(rest: &[u8]) -> bool {
+    let mut i = 0;
+    while let Some(&b) = rest.get(i) {
+        if b == b']' {
+            return true;
+        }
+        if b == b'%'
+            && let Some(hi) = rest.get(i + 1).copied().and_then(hex_nibble)
+            && let Some(lo) = rest.get(i + 2).copied().and_then(hex_nibble)
+        {
+            if hi * 16 + lo == b']' {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn query_key_matches(raw_key: &str, param: &str) -> bool {
+    if raw_key.eq_ignore_ascii_case(param) {
+        return true;
+    }
+    let param_bytes = param.as_bytes();
+    let bytes = raw_key.as_bytes();
+    let mut exact_pos = 0usize;
+    let mut exact_ok = true;
+    let mut php_pos = 0usize;
+    let mut php_ok = true;
+    let mut php_leading = true;
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let decoded = if b == b'%'
+            && let Some(hi) = bytes.get(i + 1).copied().and_then(hex_nibble)
+            && let Some(lo) = bytes.get(i + 2).copied().and_then(hex_nibble)
+        {
+            i += 3;
+            hi * 16 + lo
+        } else if b == b'+' {
+            i += 1;
+            b' '
+        } else {
+            i += 1;
+            b
+        };
+        if exact_ok {
+            if param_bytes
+                .get(exact_pos)
+                .is_some_and(|p| decoded.eq_ignore_ascii_case(p))
+            {
+                exact_pos += 1;
+            } else {
+                exact_ok = false;
+            }
+        }
+        if php_ok {
+            if php_leading && decoded == b' ' {
+                continue;
+            }
+            php_leading = false;
+            // PHP array syntax (`param[]=1` or `param[k]=1`) populates `$_GET['param']`.
+            if decoded == b'['
+                && php_pos == param_bytes.len()
+                && rest_has_closing_bracket(&bytes[i..])
+            {
+                return true;
+            }
+            // PHP's `$_GET` parser maps `.`, space, and unmatched `[` to `_`.
+            let mapped = match decoded {
+                b'.' | b' ' | b'[' => b'_',
+                other => other,
+            };
+            if param_bytes
+                .get(php_pos)
+                .is_some_and(|p| mapped.eq_ignore_ascii_case(p))
+            {
+                php_pos += 1;
+            } else {
+                php_ok = false;
+            }
+        }
+        if !exact_ok && !php_ok {
+            return false;
+        }
+    }
+    (exact_ok && exact_pos == param_bytes.len()) || (php_ok && php_pos == param_bytes.len())
+}
+
 fn query_guard_status(
     guards: &[config::QueryGuard],
-    path: &str,
+    target: &Target,
     query: Option<&str>,
 ) -> Option<StatusCode> {
     if guards.is_empty() {
@@ -2387,14 +2644,18 @@ fn query_guard_status(
     if query.is_empty() {
         return None;
     }
+    let collapsed = routing::collapse_slashes(target.file_path());
     for guard in guards {
-        if guard.exact_path != path {
+        let path_matches = query_guard_path_matches(&guard.exact_path, &target.route_path)
+            || (collapsed.as_ref() != target.route_path.as_str()
+                && query_guard_path_matches(&guard.exact_path, &collapsed));
+        if !path_matches {
             continue;
         }
         let all_match = guard.require_all_params.iter().all(|param| {
             query.split('&').any(|pair| {
-                pair.split_once('=')
-                    .is_some_and(|(k, _)| k.eq_ignore_ascii_case(param))
+                let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+                !key.is_empty() && query_key_matches(key, param)
             })
         });
         if all_match {
@@ -2407,6 +2668,7 @@ fn query_guard_status(
 async fn render_static_error_document(
     generation: &Generation,
     site_index: usize,
+    host: &str,
     status: StatusCode,
     method: &Method,
     state: &State,
@@ -2416,25 +2678,36 @@ async fn render_static_error_document(
         .error_documents
         .iter()
         .find(|d| d.status == status.as_u16())?;
+    let mut fallback = None;
     for (route_index, route) in site.routes.iter().enumerate() {
         let route = route.get_ref();
-        let matches_root = route.prefix.as_deref() == Some("/") && route.exact.is_none();
-        if matches_root
-            && let Some(files) = generation.files.get(&(site_index, route_index))
-        {
-            return files
-                .prepare_error_document(
-                    &doc.path,
-                    status,
-                    method,
-                    state.blocking.clone(),
-                    state.buffers.clone(),
-                    state.auxiliary_buffers.clone(),
-                )
-                .await;
+        if route.prefix.as_deref() != Some("/") || route.exact.is_some() {
+            continue;
+        }
+        if !generation.files.contains_key(&(site_index, route_index)) {
+            continue;
+        }
+        if !route.hosts.is_empty() {
+            if route.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+                fallback = Some(route_index);
+                break;
+            }
+        } else if fallback.is_none() {
+            fallback = Some(route_index);
         }
     }
-    None
+    let route_index = fallback?;
+    let files = generation.files.get(&(site_index, route_index))?;
+    files
+        .prepare_error_document(
+            &doc.path,
+            status,
+            method,
+            state.blocking.clone(),
+            state.buffers.clone(),
+            state.auxiliary_buffers.clone(),
+        )
+        .await
 }
 
 fn empty(status: StatusCode) -> Representation {
@@ -2468,6 +2741,7 @@ fn health_concurrency(limits: &Limits) -> usize {
 /// Run the currently implemented handlers. Unsupported handlers fail activation.
 #[cold]
 pub fn run(path: &Path) -> io::Result<()> {
+    let _ = crate::digest::process_key();
     let path = path.canonicalize()?;
     let generation = Arc::new(Generation::prepare(&path, 1, None)?);
     let runtime = Arc::new(
@@ -2562,7 +2836,11 @@ async fn serve(
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     tracing::info!(target: "zubio", event = "ready", generation = generation.id);
     drop(generation);
-    let mut retired: Vec<std::sync::Weak<Generation>> = Vec::new();
+    let retired = std::rc::Rc::new(tokio::sync::Mutex::new(
+        Vec::<std::sync::Weak<Generation>>::new(),
+    ));
+    let mut control_tasks = JoinSet::new();
+    let control_slots = Arc::new(Semaphore::new(16));
     // Control has its own backoff but does not contribute to frontend pressure.
     let mut control_backoff = acceptance::Backoff::new(Arc::new(AtomicU64::new(0)));
     let sessions = state.generation().tls_sessions.clone();
@@ -2579,8 +2857,12 @@ async fn serve(
             _ = state.stop.cancelled() => break,
             _ = signals.recv() => break,
             _ = interrupt.recv() => break,
-            _ = hangup.recv() => { let _ = reload(&state, &path, &mut retired).await; }
+            _ = hangup.recv() => {
+                let mut guard = retired.lock().await;
+                let _ = reload(&state, &path, &mut guard).await;
+            }
             _ = session_cleanup.tick(), if cleanup_sessions => sessions.sweep(),
+            Some(_) = control_tasks.join_next(), if !control_tasks.is_empty() => {}
             accepted = async { control_backoff.wait().await; control.listener.accept().await } => {
                 if let Err(error) = &accepted {
                     state.stats.0.control_accept_errors.fetch_add(1, Ordering::Relaxed);
@@ -2596,19 +2878,45 @@ async fn serve(
                 if let Ok((mut socket, _)) = accepted {
                     let failures = control_backoff.recovered();
                     if failures != 0 { tracing::info!(target: "zubio", event = "control_accept_recovered", failures); }
-                    // One bounded local command at a time; the socket is private to the service UID.
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    let mut command = [0; 16];
-                    let result = tokio::time::timeout(Duration::from_secs(2), async { let mut n = 0; loop { if n == command.len() { return Err(failure("control command too long")); } socket.read_exact(&mut command[n..n+1]).await?; n += 1; if command[n-1] == b'\n' { return Ok(n); } } }).await;
-                    let response = match result {
-                        Ok(Ok(n)) if &command[..n] == b"status\n" => state.status().encoded()?,
-                        Ok(Ok(n)) if &command[..n] == b"reload\n" => {
-                            let ok = reload(&state, &path, &mut retired).await.is_ok();
-                            serde_json::to_vec(&serde_json::json!({ "reloaded": ok, "generation": state.generation().id }))?
-                        }
-                        _ => b"{\"error\":\"invalid command\"}".to_vec(),
+                    let Ok(permit) = control_slots.clone().try_acquire_owned() else {
+                        drop(socket);
+                        continue;
                     };
-                    let _ = tokio::time::timeout(Duration::from_secs(2), socket.write_all(&response)).await;
+                    let state = state.clone();
+                    let path = path.to_owned();
+                    let retired = retired.clone();
+                    control_tasks.spawn_local(async move {
+                        let _permit = permit;
+                        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                        let mut command = [0; 16];
+                        let result = tokio::time::timeout(Duration::from_secs(2), async {
+                            let mut n = 0;
+                            loop {
+                                if n == command.len() {
+                                    return Err(failure("control command too long"));
+                                }
+                                socket.read_exact(&mut command[n..n + 1]).await?;
+                                n += 1;
+                                if command[n - 1] == b'\n' {
+                                    return Ok(n);
+                                }
+                            }
+                        })
+                        .await;
+                        let response = match result {
+                            Ok(Ok(n)) if &command[..n] == b"status\n" => {
+                                state.status().encoded().unwrap_or_else(|_| b"{\"error\":\"status overflow\"}".to_vec())
+                            }
+                            Ok(Ok(n)) if &command[..n] == b"reload\n" => {
+                                let mut guard = retired.lock().await;
+                                let ok = reload(&state, &path, &mut guard).await.is_ok();
+                                serde_json::to_vec(&serde_json::json!({ "reloaded": ok, "generation": state.generation().id }))
+                                    .unwrap_or_else(|_| b"{\"error\":\"encode failed\"}".to_vec())
+                            }
+                            _ => b"{\"error\":\"invalid command\"}".to_vec(),
+                        };
+                        let _ = tokio::time::timeout(Duration::from_secs(2), socket.write_all(&response)).await;
+                    });
                 }
             }
             ended = listeners.join_next(), if !listeners.is_empty() => {
@@ -2616,6 +2924,8 @@ async fn serve(
             }
         }
     }
+    control_tasks.abort_all();
+    while control_tasks.join_next().await.is_some() {}
     state.stop.cancel();
     tracing::info!(target: "zubio", event = "draining");
     let drain = async { while listeners.join_next().await.is_some() {} };

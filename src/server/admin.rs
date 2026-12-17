@@ -134,10 +134,14 @@ impl Page {
                             == 0
                 })
             })
-            || context
-                .headers
-                .get("sec-fetch-site")
-                .is_some_and(|v| v != "same-origin")
+            || {
+                let mut sec_fetch = context.headers.get_all("sec-fetch-site").iter();
+                match (sec_fetch.next(), sec_fetch.next()) {
+                    (_, Some(_)) => true,
+                    (Some(v), None) => v != "same-origin",
+                    (None, None) => false,
+                }
+            }
         {
             return Err(StatusCode::FORBIDDEN);
         }

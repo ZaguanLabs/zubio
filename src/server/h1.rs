@@ -391,6 +391,12 @@ pub(super) async fn serve(
                             None => continue,
                         }
                     } else {
+                        if input.is_empty() && input.capacity() > 4096 {
+                            input = BytesMut::new();
+                        }
+                        if output.capacity() > 4096 {
+                            output = BytesMut::new();
+                        }
                         let idle_deadline =
                             tokio::time::Instant::now() + seconds(limits.idle_timeout_seconds);
                         sleep.as_mut().reset(idle_deadline);
@@ -487,20 +493,10 @@ pub(super) async fn serve(
             Ok(context) => context,
             Err(status) => {
                 state.reject_request(status, "http1");
-                let mut response = if let Some(policy) = &response_policy {
-                    let method = if policy.head { Method::HEAD } else { Method::GET };
-                    super::render_static_error_document(
-                        &policy.generation,
-                        policy.site,
-                        status,
-                        &method,
-                        &state,
-                    )
-                    .await
-                    .unwrap_or_else(|| empty(status))
-                } else {
-                    empty(status)
-                };
+                // Only immutable preloaded `local_errors` (applied via `policy.apply`
+                // below) may be returned before request admission, matching HTTP/2.
+                // Never run blocking disk I/O or Markdown rendering outside quotas.
+                let mut response = empty(status);
                 if let Some(policy) = &response_policy {
                     let _ = policy.apply(&mut response);
                 }
@@ -793,12 +789,34 @@ async fn read_limited(
     (&mut io).take(allowed as u64).read_buf(input).await
 }
 
+/// RFC 9112 §2.2: reject bare LF in HTTP/1.1 request lines and header fields
+/// before handing buffered bytes to `actix-http`/`httparse`, stopping at `\r\n\r\n`
+/// so pipelined request-body bytes are never inspected as headers.
+#[inline]
+fn reject_bare_lf_in_head(buf: &[u8], limit: usize) -> Result<(), StatusCode> {
+    let scan = &buf[..buf.len().min(limit)];
+    let mut i = 0;
+    while i < scan.len() {
+        if scan[i] == b'\n' {
+            if i == 0 || scan[i - 1] != b'\r' {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            if i >= 3 && &scan[i - 3..=i] == b"\r\n\r\n" {
+                return Ok(());
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 #[inline]
 fn try_decode_head(
     codec: &Codec,
     input: &mut BytesMut,
     limit: usize,
 ) -> Result<Option<actix_http::Request>, StatusCode> {
+    reject_bare_lf_in_head(input, limit)?;
     let before = input.len();
     let decoded = codec
         .borrow_mut()
@@ -1327,13 +1345,21 @@ async fn send(
 
     // Fast path for inline/empty payloads: skip UnsyncBoxBody boxing and
     // coalesce response headers + body into a single write_all syscall.
+    // Only coalesce small inline payloads into the reusable per-connection
+    // `output` buffer; larger `Payload::Bytes` (such as multi-MiB buffered
+    // FastCGI responses) stream in bounded chunks so `output` never pins
+    // unaccounted multi-MiB heap allocations across keep-alive connections.
+    const INLINE_COALESCE_LIMIT: usize = 16 * 1024;
     let inline = match payload {
         Payload::Empty => Some(None),
         Payload::Bytes(data) => {
             if data.is_empty() {
                 Some(None)
-            } else {
+            } else if data.len() <= INLINE_COALESCE_LIMIT {
                 Some(Some(data))
+            } else {
+                representation.payload = Payload::Bytes(data);
+                None
             }
         }
         other => {
@@ -1404,6 +1430,9 @@ async fn send(
         }
         write(io, output, state).await?;
         output.clear();
+        if output.capacity() > INLINE_COALESCE_LIMIT {
+            *output = BytesMut::new();
+        }
         return Ok(close);
     }
 
@@ -1509,31 +1538,41 @@ async fn send_streaming(
         || seconds(state.limits.progress_timeout_seconds),
         RequestContext::response_timeout,
     );
+    let max_chunk = (state.limits.stream_buffer_bytes as usize).clamp(4096, 65_536);
     while let Some(frame) = tokio::time::timeout(frame_timeout, body.frame()).await? {
         let frame = frame?;
         if let Ok(data) = frame.into_data() {
-            let count = data.len() as u64;
-            codec
-                .borrow_mut()
-                .encode(Message::Chunk(Some(data)), output)?;
-            write(
-                match &mut io {
-                    WriteHalfRef::Full(io) => WriteHalfRef::Full(io),
-                    WriteHalfRef::Split(io) => WriteHalfRef::Split(io),
-                },
-                output,
-                state,
-            )
-            .await?;
-            output.clear();
-            if let Some(context) = context.as_deref_mut() {
-                context.lease.add_bytes(count);
+            let mut offset = 0usize;
+            while offset < data.len() {
+                let end = (offset + max_chunk).min(data.len());
+                let slice = data.slice(offset..end);
+                let count = slice.len() as u64;
+                codec
+                    .borrow_mut()
+                    .encode(Message::Chunk(Some(slice)), output)?;
+                write(
+                    match &mut io {
+                        WriteHalfRef::Full(io) => WriteHalfRef::Full(io),
+                        WriteHalfRef::Split(io) => WriteHalfRef::Split(io),
+                    },
+                    output,
+                    state,
+                )
+                .await?;
+                output.clear();
+                if let Some(context) = context.as_deref_mut() {
+                    context.lease.add_bytes(count);
+                }
+                offset = end;
             }
         }
     }
     codec.borrow_mut().encode(Message::Chunk(None), output)?;
     write(io, output, state).await?;
     output.clear();
+    if output.capacity() > 16 * 1024 {
+        *output = BytesMut::new();
+    }
     Ok(close)
 }
 
@@ -1584,6 +1623,86 @@ mod tests {
                 assert!(!head_lower.contains("transfer-encoding"));
                 assert!(!head_lower.contains("keep-alive"));
                 assert_eq!(body, "hello world");
+                Ok(())
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn large_inline_payload_streams_in_bounded_chunks_without_retaining_output_capacity()
+    -> io::Result<()> {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut codec = ProtocolCodec::new(actix_http::ServiceConfig::default());
+                let mut req = BytesMut::from(
+                    "GET /large HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                );
+                assert!(codec.decode(&mut req).map_err(io::Error::other)?.is_some());
+
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+                let addr = listener.local_addr()?;
+                let payload_bytes = vec![b'Z'; 256 * 1024];
+                let expected = payload_bytes.clone();
+                let reader = tokio::spawn(async move {
+                    let mut client = tokio::net::TcpStream::connect(addr).await?;
+                    let mut received = Vec::new();
+                    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received).await?;
+                    Ok::<Vec<u8>, io::Error>(received)
+                });
+                let (server_tcp, _) = listener.accept().await?;
+                let mut server_io = FrontendIo::Tcp(server_tcp);
+
+                let mut headers = http::HeaderMap::new();
+                headers.insert(
+                    header::CONTENT_LENGTH,
+                    http::HeaderValue::from(payload_bytes.len()),
+                );
+                let representation = Representation {
+                    status: StatusCode::OK,
+                    headers,
+                    payload: Payload::Bytes(bytes::Bytes::from(payload_bytes)),
+                    close: false,
+                    local_error: false,
+                };
+                let mut out = BytesMut::new();
+                let scratch = crate::fixtures::Scratch::new().map_err(io::Error::other)?;
+                let conf_path = scratch
+                    .write(
+                        "zubio.conf",
+                        &format!(
+                            "schema 1\nruntime {{\n    directory {:?}\n}}\nlistener plain 127.0.0.1:19080\nsite example.test {{\n    origin \"http://example.test\"\n    route / {{\n        deny\n    }}\n}}\n",
+                            scratch.path()
+                        ),
+                    )
+                    .map_err(io::Error::other)?;
+                let generation = Arc::new(super::super::Generation::prepare(&conf_path, 1, None)?);
+                let (writer, _guard) =
+                    tracing_appender::non_blocking::NonBlockingBuilder::default()
+                        .finish(io::sink());
+                let state = State::new(generation, writer.error_counter())?;
+                let codec_cell = Rc::new(RefCell::new(codec));
+                let _ = send(
+                    WriteHalfRef::Full(&mut server_io),
+                    &codec_cell,
+                    &mut out,
+                    representation,
+                    false,
+                    &state,
+                    None,
+                )
+                .await?;
+                drop(server_io);
+                assert!(
+                    out.capacity() <= 16 * 1024,
+                    "output buffer retained oversized capacity: {}",
+                    out.capacity()
+                );
+                let wire = reader.await.map_err(io::Error::other)??;
+                let sep = wire
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .ok_or_else(|| io::Error::other("missing header end"))?;
+                assert_eq!(&wire[sep + 4..], expected.as_slice());
                 Ok(())
             })
             .await

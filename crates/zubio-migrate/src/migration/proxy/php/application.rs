@@ -43,21 +43,33 @@ pub(in crate::migration::proxy) fn plan(
     let files = files.ok_or_else(|| {
         fail("PHP applications require an explicit unchanged static root contract")
     })?;
+    let alias_v2 = files.alias_policy.as_deref() == Some(super::super::static_files::ALIAS_V2);
     if source.source_kind != SourceKind::Apache
         || deployment.entries.is_empty()
         || deployment.entries.len() > 4096
         || ids.len() > 4096
         || files.php_policy.is_some()
-        || files.alias_policy.is_some()
-        || !files.aliases.is_empty()
+        || (files.alias_policy.is_some() && !alias_v2)
+        || (!files.aliases.is_empty() && !alias_v2)
         || files.access_policy.as_deref().is_some_and(|p| {
             p != "zubio_php_root_metadata_v1"
+                && p != super::super::static_files::STATIC_HTACCESS_POLICY
                 && !super::super::static_files::is_php_htaccess_policy(p)
         })
         || files.basic_auth.is_some()
     {
         return Err(fail(
-            "require Apache zubio_fastcgi_filesmatch_v1, 1..4096 explicit entries and one static root without PHP retirement, aliases, access-file snapshots or authentication",
+            "require Apache zubio_fastcgi_filesmatch_v1, 1..4096 explicit entries and one static root without PHP retirement, unconfigured aliases, unsupported access-file snapshots or authentication",
+        ));
+    }
+    if deployment.entries.iter().any(|entry| {
+        files
+            .aliases
+            .iter()
+            .any(|alias| crate::routing::path_prefix(&entry.path, &alias.path))
+    }) {
+        return Err(fail(
+            "approved PHP scripts must be disjoint from explicit static alias mounts",
         ));
     }
     let root = value(

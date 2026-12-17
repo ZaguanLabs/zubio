@@ -681,3 +681,185 @@ DirectoryIndex index.html
     assert_eq!(tables.values().next().copied(), Some(100));
     Ok(())
 }
+
+#[test]
+fn m08_m01_m02_m13_migration_security_regressions() -> Result {
+    // M-08: standalone_relay rejects unmatched extra <Location>, duplicate Require ip in <RequireAll>, and /0 CIDRs.
+    let extra_loc = format!(
+        "{TLS_RELAY_CONF}\n<Location /www.readynas.com/packages/admin/>\n    <RequireAll>\n        Require ip 10.0.0.1\n        Require method GET\n    </RequireAll>\n</Location>\n"
+    );
+    let dup_ip = TLS_RELAY_CONF.replace(
+        "Require ip 10.0.0.16",
+        "Require ip 10.0.0.16\n        Require ip 10.0.0.17",
+    );
+    let slash_zero = TLS_RELAY_CONF.replace("Require ip 10.0.0.16", "Require ip 0.0.0.0/0");
+    for bad in [extra_loc, dup_ip, slash_zero] {
+        let s = common::Scratch::new()?;
+        let rep = inspect_apache(&s, &bad)?;
+        let dep = relay_deployment(&rep.source_sha256);
+        let compiled = migration::compile_schema_only(rep, dep.as_bytes());
+        assert!(
+            !compiled.report.compatible && compiled.candidate().is_none(),
+            "unsafe standalone relay config unexpectedly compiled"
+        );
+    }
+
+    // M-01: zubio_alias_directories_v2 emits an explicit deny route for the sealed parent directory beneath DocumentRoot.
+    let s = common::Scratch::new()?;
+    s.write("etc/mime.types", "text/plain txt\n")?;
+    let alias_conf = r#"
+ServerRoot "/etc/httpd"
+Listen 127.0.0.1:80
+TypesConfig /etc/mime.types
+TraceEnable Off
+UseCanonicalName On
+UseCanonicalPhysicalPort Off
+DirectoryIndex index.html
+<Directory />
+    Options None
+    AllowOverride None
+    AllowOverrideList None
+    Require all denied
+</Directory>
+<VirtualHost 127.0.0.1:80>
+    ServerName alias.test
+    DocumentRoot /srv/site
+    <Directory /srv/site>
+        Options None
+        AllowOverride None
+        AllowOverrideList None
+        Require all granted
+    </Directory>
+    <Directory /srv/site/private>
+        Options None
+        AllowOverride None
+        AllowOverrideList None
+        Require all denied
+    </Directory>
+    Alias /exports/ /srv/site/private/exports/
+    <Directory /srv/site/private/exports>
+        Options None
+        AllowOverride None
+        AllowOverrideList None
+        Require all granted
+    </Directory>
+</VirtualHost>
+"#;
+    let rep = inspect_apache(&s, alias_conf)?;
+    let scope = rep
+        .rules
+        .iter()
+        .find(|r| r.block && r.directive.eq_ignore_ascii_case("virtualhost"))
+        .ok_or("missing vhost")?
+        .id;
+    let dep = format!(
+        "schema_version = 1\n\
+         source_sha256 = {:?}\n\
+         frontend_policy = \"zubio_strict_v1\"\n\
+         logging_policy = \"zubio_journal_v1\"\n\
+         service_policy = \"zubio_service_v1\"\n\
+         runtime_directory = \"/run/zubio\"\n\
+         [[listeners]]\n\
+         name = \"http\"\n\
+         address = \"127.0.0.1:8080\"\n\
+         https = false\n\
+         [[sites]]\n\
+         scope = {scope}\n\
+         listener = \"http\"\n\
+         mode = \"native\"\n\
+         public_origin = \"http://alias.test\"\n\
+         [sites.files]\n\
+         root = \"/srv/site\"\n\
+         representation_policy = \"zubio_static_v1\"\n\
+         directory_policy = \"zubio_directory_tree_v1\"\n\
+         alias_policy = \"zubio_alias_directories_v2\"\n\
+         [[sites.files.aliases]]\n\
+         path = \"/exports/\"\n\
+         root = \"/srv/site/private/exports\"\n",
+        rep.source_sha256
+    );
+    let compiled = migration::compile_schema_only(rep, dep.as_bytes());
+    let candidate = compiled
+        .candidate()
+        .ok_or_else(|| format!("alias v2 failed: {:?}", compiled.report.issues))?;
+    assert!(
+        candidate.contains("route \"/private\" {\n        deny\n    }"),
+        "M-01 regression: sealed parent /private deny route missing:\n{candidate}"
+    );
+    assert!(config::parse(Path::new("alias_v2.conf"), candidate).is_ok());
+
+    // M-13: zubio_response_headers_v2 preserves declaration order (earlier global Header set cannot overwrite later vhost Header always set).
+    let s2 = common::Scratch::new()?;
+    s2.write("etc/mime.types", "text/plain txt\n")?;
+    let hdr_conf = r#"
+ServerRoot "/etc/httpd"
+Listen 127.0.0.1:80
+TypesConfig /etc/mime.types
+TraceEnable Off
+UseCanonicalName On
+UseCanonicalPhysicalPort Off
+DirectoryIndex index.html
+<Directory />
+    Options None
+    AllowOverride None
+    AllowOverrideList None
+    Require all denied
+</Directory>
+Header set X-Frame-Options "SAMEORIGIN"
+<VirtualHost 127.0.0.1:80>
+    ServerName hdr.test
+    DocumentRoot /srv/hdr
+    Header always set X-Frame-Options "DENY"
+    <Directory /srv/hdr>
+        Options None
+        AllowOverride None
+        AllowOverrideList None
+        Require all granted
+    </Directory>
+</VirtualHost>
+"#;
+    let rep2 = inspect_apache(&s2, hdr_conf)?;
+    let scope2 = rep2
+        .rules
+        .iter()
+        .find(|r| r.block && r.directive.eq_ignore_ascii_case("virtualhost"))
+        .ok_or("missing vhost")?
+        .id;
+    let dep2 = format!(
+        "schema_version = 1\n\
+         source_sha256 = {:?}\n\
+         frontend_policy = \"zubio_strict_v1\"\n\
+         logging_policy = \"zubio_journal_v1\"\n\
+         service_policy = \"zubio_service_v1\"\n\
+         runtime_directory = \"/run/zubio\"\n\
+         [[listeners]]\n\
+         name = \"http\"\n\
+         address = \"127.0.0.1:8080\"\n\
+         https = false\n\
+         [[sites]]\n\
+         scope = {scope2}\n\
+         listener = \"http\"\n\
+         mode = \"native\"\n\
+         public_origin = \"http://hdr.test\"\n\
+         response_header_policy = \"zubio_response_headers_v2\"\n\
+         [sites.files]\n\
+         root = \"/srv/hdr\"\n\
+         representation_policy = \"zubio_static_v1\"\n\
+         directory_policy = \"zubio_directory_tree_v1\"\n",
+        rep2.source_sha256
+    );
+    let compiled2 = migration::compile_schema_only(rep2, dep2.as_bytes());
+    let candidate2 = compiled2
+        .candidate()
+        .ok_or_else(|| format!("headers v2 failed: {:?}", compiled2.report.issues))?;
+    let pos_sameorigin = candidate2
+        .find("SAMEORIGIN")
+        .ok_or("missing SAMEORIGIN header")?;
+    let pos_deny = candidate2.find("DENY").ok_or("missing DENY header")?;
+    assert!(
+        pos_sameorigin < pos_deny,
+        "M-13 regression: earlier global Header set appeared after later vhost Header always set:\n{candidate2}"
+    );
+    assert!(config::parse(Path::new("hdr_v2.conf"), candidate2).is_ok());
+    Ok(())
+}

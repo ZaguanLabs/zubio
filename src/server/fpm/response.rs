@@ -1,5 +1,7 @@
 //! Bounded full response storage. No downstream bytes until END_REQUEST validates.
-use super::super::{RequestContext, State, seconds};
+use super::super::{
+    Peer, PeerFpmResponseGuard, RequestContext, State, per_peer_spool_limit, seconds,
+};
 use crate::{
     config::FastcgiResponseBuffering,
     streaming::{Payload, StoredFile},
@@ -26,6 +28,7 @@ pub(super) struct Buffer {
     memory: OwnedSemaphorePermit,
     work: OwnedSemaphorePermit,
     slot: OwnedSemaphorePermit,
+    peer: PeerFpmResponseGuard,
     root: Arc<crate::source::ReadRoot>,
     options: FastcgiResponseBuffering,
     deadline: Instant,
@@ -36,6 +39,7 @@ struct HeldMemory {
     bytes: Vec<u8>,
     _memory: OwnedSemaphorePermit,
     _slot: OwnedSemaphorePermit,
+    _peer: Option<PeerFpmResponseGuard>,
 }
 impl AsRef<[u8]> for HeldMemory {
     fn as_ref(&self) -> &[u8] {
@@ -75,6 +79,13 @@ impl Buffer {
         options: FastcgiResponseBuffering,
     ) -> Result<Self, StatusCode> {
         let state = &context.lease.state;
+        let peer = Peer::try_acquire_fpm_response(
+            state,
+            context.lease.peer,
+            &context.lease.peer_slot,
+            per_peer_spool_limit(state.limits.fpm_buffered_responses),
+        )
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let slot = state
             .fpm_responses
             .clone()
@@ -90,6 +101,7 @@ impl Buffer {
             memory,
             work,
             slot,
+            peer,
             root: context
                 .generation
                 .spool_root
@@ -176,6 +188,7 @@ impl Buffer {
             memory,
             work,
             slot,
+            peer,
             length,
             ..
         } = self;
@@ -185,11 +198,12 @@ impl Buffer {
                 bytes,
                 _memory: memory,
                 _slot: slot,
+                _peer: Some(peer),
             })),
             Storage::Disk(file, leases) => {
                 drop(memory);
                 Payload::BufferedFile {
-                    file: StoredFile::reserved(file, leases, slot),
+                    file: StoredFile::reserved(file, leases, slot, Some(Box::new(peer))),
                     length,
                 }
             }

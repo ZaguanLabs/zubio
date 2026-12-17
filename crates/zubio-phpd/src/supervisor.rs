@@ -548,7 +548,21 @@ pub async fn run(config: Config, stop: CancellationToken) -> io::Result<()> {
                 if result.is_err() { break Err(io::Error::other("PHP client task failed")); }
             }
             result = listener.accept() => {
-                let socket = match result { Ok((socket, _)) => socket, Err(error) => break Err(error) };
+                let socket = match result {
+                    Ok((socket, _)) => socket,
+                    Err(error) => {
+                        match classify_accept_error(&error) {
+                            AcceptFailure::Transient => continue,
+                            AcceptFailure::Resource => {
+                                tokio::select! {
+                                    _ = stop.cancelled() => break Ok(()),
+                                    _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                                }
+                            }
+                            AcceptFailure::Fatal => break Err(error),
+                        }
+                    }
+                };
                 // Authenticate before client/worker admission, allocation, reads or request parsing.
                 if !matches!(socket.peer_cred(), Ok(credentials) if credentials.uid() == config.frontend_uid()) { drop(socket); continue; }
                 let Ok(permit) = clients.clone().try_acquire_owned() else { drop(socket); continue; };
@@ -583,6 +597,50 @@ pub async fn run(config: Config, stop: CancellationToken) -> io::Result<()> {
         worker.stop(false).await;
     }
     outcome
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AcceptFailure {
+    Transient,
+    Resource,
+    Fatal,
+}
+
+fn classify_accept_error(error: &io::Error) -> AcceptFailure {
+    use rustix::io::Errno;
+    if matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+    ) {
+        return AcceptFailure::Transient;
+    }
+    if let Some(code) = error.raw_os_error() {
+        let code = Errno::from_raw_os_error(code);
+        if matches!(
+            code,
+            Errno::MFILE | Errno::NFILE | Errno::NOBUFS | Errno::NOMEM
+        ) {
+            return AcceptFailure::Resource;
+        }
+        if matches!(
+            code,
+            Errno::INTR
+                | Errno::AGAIN
+                | Errno::CONNABORTED
+                | Errno::PROTO
+                | Errno::NETDOWN
+                | Errno::HOSTDOWN
+                | Errno::HOSTUNREACH
+                | Errno::OPNOTSUPP
+                | Errno::NETUNREACH
+        ) {
+            return AcceptFailure::Transient;
+        }
+    }
+    AcceptFailure::Fatal
 }
 
 #[cfg(test)]

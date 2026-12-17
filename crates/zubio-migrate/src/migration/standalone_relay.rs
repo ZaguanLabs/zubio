@@ -85,7 +85,7 @@ fn parse_cidr_or_ip(token: &str) -> Option<String> {
         IpAddr::V4(_) => 32,
         IpAddr::V6(_) => 128,
     };
-    (prefix <= max).then(|| format!("{ip}/{prefix}"))
+    (1..=max).contains(&prefix).then(|| format!("{ip}/{prefix}"))
 }
 
 fn parse_https_target(url: &str) -> Option<(String, u16, String)> {
@@ -660,23 +660,43 @@ pub(super) fn compile(
             }
             match a[0].to_ascii_lowercase().as_str() {
                 "ip" if a.len() >= 2 => {
+                    if loc_cidrs.contains_key(&prefix) {
+                        fail(
+                            &mut result,
+                            "E_RELAY_ACCESS",
+                            Some(r.id),
+                            "multiple Require ip lines inside <RequireAll> require intersection, not union",
+                        );
+                        return result;
+                    }
+                    let entry = loc_cidrs.entry(prefix.clone()).or_default();
                     for tok in &a[1..] {
                         let Some(cidr) = parse_cidr_or_ip(tok) else {
                             fail(&mut result, "E_RELAY_ACCESS", Some(r.id), "invalid Require ip address/CIDR");
                             return result;
                         };
-                        loc_cidrs.entry(prefix.clone()).or_default().push(cidr);
+                        entry.push(cidr);
                     }
                     mapped.insert(r.id, "sites[0].routes[0].access".into());
                 }
                 "method" if a.len() >= 2 => {
+                    if loc_methods.contains_key(&prefix) {
+                        fail(
+                            &mut result,
+                            "E_RELAY_METHOD",
+                            Some(r.id),
+                            "multiple Require method lines inside <RequireAll> require intersection, not union",
+                        );
+                        return result;
+                    }
+                    let entry = loc_methods.entry(prefix.clone()).or_default();
                     for m in &a[1..] {
                         let upper = m.to_ascii_uppercase();
                         if !matches!(upper.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS") {
                             fail(&mut result, "E_RELAY_METHOD", Some(r.id), "unsupported HTTP method in Require method");
                             return result;
                         }
-                        loc_methods.entry(prefix.clone()).or_default().push(upper);
+                        entry.push(upper);
                     }
                     mapped.insert(r.id, "sites[0].routes[0].methods".into());
                 }
@@ -754,7 +774,7 @@ pub(super) fn compile(
             response_timeout: resp_to,
             idle_connections: max_idle,
         } = pass;
-        if !loc_blocks.contains_key(&prefix) {
+        if loc_blocks.remove(&prefix).is_none() {
             fail(&mut result, "E_RELAY_ROUTE", Some(pass_id), "every relay ProxyPass prefix requires a matching guarded <Location> block");
             return result;
         }
@@ -803,6 +823,10 @@ pub(super) fn compile(
             strip_headers,
             reverse,
         });
+    }
+    if !loc_blocks.is_empty() {
+        fail(&mut result, "E_RELAY_ROUTE", None, "unmatched <Location> block in standalone TLS relay");
+        return result;
     }
     if !proxy_reverses.is_empty() {
         fail(&mut result, "E_RELAY_ROUTE", None, "unmatched ProxyPassReverse prefix");
@@ -912,9 +936,14 @@ pub(super) fn compile(
         config::quote(&listener.name)
     );
     for (idx, route) in routes.iter().enumerate() {
+        let route_keyword = if route.prefix.ends_with('/') {
+            "route literal"
+        } else {
+            "route"
+        };
         let _ = writeln!(
             &mut text,
-            "\n    route literal {} {{",
+            "\n    {route_keyword} {} {{",
             config::quote(&route.prefix)
         );
         let methods = route

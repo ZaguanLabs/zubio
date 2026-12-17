@@ -70,6 +70,7 @@ impl Names {
         }
     }
 
+    #[cfg(test)]
     pub fn find(&self, name: &str, listener: usize) -> Option<usize> {
         if !crate::config::valid_hostname(name) {
             return None;

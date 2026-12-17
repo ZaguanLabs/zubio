@@ -63,7 +63,12 @@ pub(crate) struct ResourceAccess<'a> {
 
 impl StaticRequest<'_> {
     pub(crate) fn permits_resolved(&self, path: &str) -> bool {
-        owns_resource(path, (self.site, self.host), self.route, self.access)
+        owns_resource(
+            path,
+            (self.site, self.host, self.method.as_str()),
+            self.route,
+            self.access,
+        )
     }
 }
 
@@ -388,7 +393,7 @@ impl StaticFiles {
             if accept.requests_markdown() {
                 self.markdown(
                     target,
-                    (site, host),
+                    (site, host, method.as_str()),
                     route,
                     well_known,
                     (&accept, blocking.clone()),
@@ -521,7 +526,14 @@ impl StaticFiles {
         }
         // An implicit index is another URL-addressable resource. Keep controller
         // selection below separate from ownership of its public URL.
-        if directory && !owns_resource(&self.public_path(&selected), (site, host), route, access) {
+        if directory
+            && !owns_resource(
+                &self.public_path(&selected),
+                (site, host, method.as_str()),
+                route,
+                access,
+            )
+        {
             return Err(StatusCode::FORBIDDEN);
         }
         if self.representation.deny_cgi_sources
@@ -800,7 +812,7 @@ impl StaticFiles {
     async fn markdown(
         &self,
         target: &Target,
-        owner: (&crate::config::Site, &str),
+        owner: (&crate::config::Site, &str, &str),
         route: usize,
         well_known: &[String],
         selection: (&crate::negotiation::Accept, Arc<Semaphore>),
@@ -921,7 +933,7 @@ impl StaticFiles {
     fn permitted_variant(
         &self,
         path: &Path,
-        owner: (&crate::config::Site, &str),
+        owner: (&crate::config::Site, &str, &str),
         route: usize,
         well_known: &[String],
         access: ResourceAccess<'_>,
@@ -1055,7 +1067,7 @@ fn markdown_path(path: &Path) -> Option<PathBuf> {
 }
 fn permitted_variant(
     path: &str,
-    owner: (&crate::config::Site, &str),
+    owner: (&crate::config::Site, &str, &str),
     route: usize,
     well_known: &[String],
     access: ResourceAccess<'_>,
@@ -1068,11 +1080,11 @@ fn permitted_variant(
 
 fn owns_resource(
     path: &str,
-    owner: (&crate::config::Site, &str),
+    owner: (&crate::config::Site, &str, &str),
     route: usize,
     access: ResourceAccess<'_>,
 ) -> bool {
-    let (site, host) = owner;
+    let (site, host, method) = owner;
     let raw = Target::from_file_path(path.to_owned());
     let uri = routing::canonical_proxy_path(&raw);
     routing::target(&uri).ok().is_some_and(|target| {
@@ -1088,7 +1100,7 @@ fn owns_resource(
             access.local,
         )
         .is_ok()
-            && routing::select_target(site, &target, host)
+            && routing::select_target_for_method(site, &target, host, Some(method))
                 .ok()
                 .flatten()
                 .map(|(index, _)| index)

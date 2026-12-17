@@ -293,18 +293,19 @@ pub(super) fn client_ip_header(
 }
 
 pub(in crate::server) fn closes(headers: &HeaderMap, version: Version) -> bool {
-    let mut has_close = false;
-    let mut has_keep_alive = false;
+    if version == Version::HTTP_10 {
+        // Never pool HTTP/1.0 upstream connections (avoids Hyper silently dropping
+        // chunked request bodies on reused HTTP/1.0 keep-alive sockets).
+        return true;
+    }
     for value in headers.get_all(header::CONNECTION) {
         if let Ok(value) = value.to_str() {
             for token in value.split(',').map(str::trim) {
                 if token.eq_ignore_ascii_case("close") {
-                    has_close = true;
-                } else if token.eq_ignore_ascii_case("keep-alive") {
-                    has_keep_alive = true;
+                    return true;
                 }
             }
         }
     }
-    has_close || (version == Version::HTTP_10 && !has_keep_alive)
+    false
 }

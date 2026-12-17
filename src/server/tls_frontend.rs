@@ -79,7 +79,7 @@ impl Frontend {
         let site = self
             .resolver
             .names
-            .find(
+            .find_tls(
                 hello.server_name().ok_or_else(|| failure("SNI required"))?,
                 0,
             )

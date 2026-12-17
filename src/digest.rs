@@ -2,12 +2,7 @@
 //! digests (in-memory auth verification cache keys and obfuscated ETag hashes).
 //! Zero external crates and zero `unsafe`.
 
-use std::{
-    collections::hash_map::RandomState,
-    hash::{BuildHasher, Hasher},
-    io::Read,
-    sync::OnceLock,
-};
+use std::sync::OnceLock;
 use zeroize::Zeroizing;
 
 const K: [u32; 64] = [
@@ -167,16 +162,14 @@ pub(crate) fn process_key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     KEY.get_or_init(|| {
         let mut key = [0u8; 32];
-        let filled = std::fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut key))
-            .is_ok();
-        if !filled {
-            // Fallback using OS-seeded RandomState instances if /dev/urandom is unavailable.
-            for (idx, chunk) in key.chunks_exact_mut(8).enumerate() {
-                let mut hasher = RandomState::new().build_hasher();
-                hasher.write_usize(idx);
-                chunk.copy_from_slice(&hasher.finish().to_ne_bytes());
-            }
+        // Use ring's OS CSPRNG (`getrandom(2)` on Linux, zero file descriptors)
+        // and fail closed rather than falling back to non-cryptographic hashing.
+        if crate::config::ring_provider()
+            .secure_random
+            .fill(&mut key)
+            .is_err()
+        {
+            std::process::abort();
         }
         key
     })

@@ -380,6 +380,7 @@ pub(super) fn plan(
     }
 
     let mut sealed_rules = BTreeSet::new();
+    let mut sealed_denied_prefixes = BTreeSet::new();
     let dir_mappings: Vec<&ResolvedMapping<'_>> =
         resolved_mappings.iter().filter(|m| m.file.is_none()).collect();
     if !v2 {
@@ -402,7 +403,8 @@ pub(super) fn plan(
         }
     } else {
         // Under v2, allow an alias subtree beneath DocumentRoot ONLY when its parent directory
-        // has an explicit deny-all <Directory> block sealing the enclosing directory.
+        // has an explicit deny-all <Directory> block sealing the enclosing directory — AND emit
+        // an explicit native deny route for that enclosing prefix so sibling files are never exposed.
         for m in &dir_mappings {
             let under_doc = m.source_dir.starts_with(doc_root_path)
                 || m.target_root.starts_with(&deployment.root);
@@ -420,6 +422,32 @@ pub(super) fn plan(
                         "subtree alias beneath DocumentRoot requires an explicit deny-all parent Directory",
                     ));
                 };
+                let sealed_path = Path::new(&args(source, sealed_dir.id)[0]);
+                let rel = sealed_path
+                    .strip_prefix(&deployment.root)
+                    .or_else(|_| sealed_path.strip_prefix(doc_root_path))
+                    .ok()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .and_then(|p| p.to_str())
+                    .map(|s| format!("/{s}"));
+                let Some(sealed_prefix) =
+                    rel.filter(|p| crate::config::valid_redirect_prefix(p) && p != "/")
+                else {
+                    return Err(fail(
+                        "E_ALIAS_OVERLAP",
+                        "sealed parent Directory beneath DocumentRoot must map to a canonical non-root URL prefix",
+                    ));
+                };
+                if resolved_mappings
+                    .iter()
+                    .any(|other| other.path.trim_end_matches('/') == sealed_prefix)
+                {
+                    return Err(fail(
+                        "E_ALIAS_OVERLAP",
+                        "alias mount path collides with its sealed deny-all parent Directory prefix",
+                    ));
+                }
+                sealed_denied_prefixes.insert(sealed_prefix);
                 sealed_rules.insert(sealed_dir.id);
                 for child in ids
                     .iter()
@@ -439,6 +467,26 @@ pub(super) fn plan(
                 return Err(fail(
                     "E_ALIAS_OVERLAP",
                     "directory alias target roots must be pairwise disjoint",
+                ));
+            }
+        }
+    }
+    // Never allow any alias (including AliasMatch single-file aliases) to bypass a physical
+    // <DirectoryMatch> denial under DocumentRoot.
+    let dirmatch_guards = super::protected_directory_guards(source, scope, ids, &deployment);
+    for guard in &dirmatch_guards {
+        let rel = guard.prefix.trim_start_matches('/');
+        let denied_src = doc_root_path.join(rel);
+        let denied_dst = deployment.root.join(rel);
+        for m in &resolved_mappings {
+            if m.source_dir.starts_with(&denied_src)
+                || m.target_root.starts_with(&denied_dst)
+                || m.source_dir.starts_with(&denied_dst)
+                || m.target_root.starts_with(&denied_src)
+            {
+                return Err(fail(
+                    "E_ALIAS_OVERLAP",
+                    "alias target intersects a physical DirectoryMatch denial",
                 ));
             }
         }
@@ -465,6 +513,7 @@ pub(super) fn plan(
     let (mut result, mut mapped) =
         super::plan_root(source, scope, &root_view, levels, deployment.clone(), None)?;
     mapped.extend(&sealed_rules);
+    result.sealed_denied_prefixes = sealed_denied_prefixes.into_iter().collect();
     let mut mime_entries = result.mime_types.len();
     for m in &resolved_mappings {
         let alias_alt = (m.target_root.as_path() != m.source_dir).then_some(m.target_root.as_path());

@@ -122,6 +122,27 @@ enum MatomoClass {
 }
 
 fn classify_matomo(asset: &Asset) -> Option<MatomoClass> {
+    let mut files_blocks = std::collections::BTreeMap::<usize, &[String]>::new();
+    let mut parents = std::collections::BTreeMap::<usize, Option<usize>>::new();
+    for r in &asset.rules {
+        parents.insert(r.id, r.parent);
+    }
+    for cap in &asset.captured {
+        if cap.block && cap.directive.eq_ignore_ascii_case("files") {
+            files_blocks.insert(cap.id, cap.arguments.as_slice());
+        }
+    }
+    let enclosing_files = |id: usize| -> Option<&[String]> {
+        let mut cur = parents.get(&id).copied().flatten();
+        while let Some(pid) = cur {
+            if let Some(a) = files_blocks.get(&pid) {
+                return Some(*a);
+            }
+            cur = parents.get(&pid).copied().flatten();
+        }
+        None
+    };
+
     let mut has_files_star = false;
     let mut files_star_deny = false;
     let mut files_star_grant = false;
@@ -201,11 +222,18 @@ fn classify_matomo(asset: &Asset) -> Option<MatomoClass> {
                 if cap.block {
                     return None;
                 }
+                let scope = enclosing_files(cap.id);
                 if a == ["all", "denied"] {
-                    files_star_deny = true;
+                    if scope.is_none() || scope == Some(&["*".to_owned()][..]) {
+                        files_star_deny = true;
+                    } else {
+                        return None;
+                    }
                 } else if a == ["all", "granted"] {
-                    if !has_safe_ext_grant && !has_archive_php_only {
+                    if scope == Some(&["*".to_owned()][..]) {
                         files_star_grant = true;
+                    } else if scope.is_none() {
+                        return None;
                     }
                 } else {
                     return None;
@@ -323,7 +351,8 @@ pub(super) fn compile_static(
         .iter()
         .find(|r| {
             r.root == source_root
-                && ((r.complete && r.resolved_root.as_deref().is_none_or(|p| p == source_root))
+                && r.complete
+                && (r.resolved_root.as_deref().is_none_or(|p| p == source_root)
                     || r.resolved_root.as_deref() == Some(target_root))
         })
         .ok_or_else(|| {
@@ -446,7 +475,13 @@ pub(super) fn compile_static(
                         });
                     }
                 }
-                MatomoClass::SafeStaticOnly | MatomoClass::AllowJsNoCache => {
+                MatomoClass::SafeStaticOnly => {
+                    return Err(fail(
+                        "E_ACCESS_FILE_POLICY",
+                        "Matomo extension allowlist (<Files \"*\"> Require all denied) cannot be approximated without dropping deny-by-default rules",
+                    ));
+                }
+                MatomoClass::AllowJsNoCache => {
                     for r in &asset.rules {
                         plan.extra_evals.push(AccessEvaluation {
                             scope,
@@ -1078,7 +1113,7 @@ pub(super) fn compile_php_nextcloud(
 ) -> Result<Plan, Issue> {
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let (asset_root, assets) =
-        collect_php_assets(source, scope, ids, source_root, levels, false, false)?;
+        collect_php_assets(source, scope, ids, source_root, levels, false, true)?;
     let mut plan = empty_php_plan();
     let mut saw_root = false;
 
@@ -1259,7 +1294,7 @@ pub(super) fn compile_php_nextcloud(
                         plan.fastcgi_rewrites.push(config::FastcgiRewrite {
                             pattern: "/.well-known/{rest+}".to_owned(),
                             optional_slash: false,
-                            if_missing: false,
+                            if_missing: true,
                             script: "/index.php".to_owned(),
                             query: vec![],
                             qsa: true,
@@ -1334,6 +1369,7 @@ fn compile_zrep_rewrite(
     pattern: &str,
     target: &str,
     if_missing: bool,
+    qsa: bool,
 ) -> Option<config::FastcgiRewrite> {
     let (raw_script, raw_query) = match target.split_once('?') {
         Some((s, q)) => (s, Some(q)),
@@ -1390,9 +1426,25 @@ fn compile_zrep_rewrite(
         if_missing,
         script,
         query,
-        qsa: true,
+        qsa,
     };
     rewrite.valid().then_some(rewrite)
+}
+
+fn parse_zrep_flags(flags: &str) -> Option<bool> {
+    let inner = flags.strip_prefix('[')?.strip_suffix(']')?;
+    let mut qsa = false;
+    for flag in inner.split(',') {
+        let f = flag.trim();
+        if f.eq_ignore_ascii_case("qsa") {
+            qsa = true;
+        } else if f.eq_ignore_ascii_case("l") || f.eq_ignore_ascii_case("nc") {
+            continue;
+        } else {
+            return None;
+        }
+    }
+    Some(qsa)
 }
 
 pub(super) fn compile_php_zrep(
@@ -1404,7 +1456,7 @@ pub(super) fn compile_php_zrep(
 ) -> Result<Plan, Issue> {
     let fail = |code, reason| issue(scope, Some(scope), code, reason);
     let (asset_root, mut assets) =
-        collect_php_assets(source, scope, ids, source_root, levels, false, false)?;
+        collect_php_assets(source, scope, ids, source_root, levels, false, true)?;
     // Process deepest directories first so subdirectory .htaccess rules precede root catch-all.
     assets.sort_by(|a, b| {
         let pa = Path::new(&a.source.path);
@@ -1460,14 +1512,14 @@ pub(super) fn compile_php_zrep(
             match key.as_str() {
                 "options" if is_safe_htaccess_options(a) => {}
                 "rewriteengine" if matches!(a, [v] if v.eq_ignore_ascii_case("on")) => {}
-                "rewritebase" if a == ["/"] => {}
+                "rewritebase" if prefix.is_empty() && a == ["/"] => {}
                 "errordocument" if a.len() == 2 => {}
                 "rewritecond" => {
                     pending_conds.push((cap.id, a));
                     continue;
                 }
                 "rewriterule" => {
-                    let [pattern, target, _flags] = a else {
+                    let [pattern, target, flags] = a else {
                         return Err(fail(
                             "E_ACCESS_FILE_POLICY",
                             "malformed RewriteRule in zrep .htaccess",
@@ -1513,6 +1565,12 @@ pub(super) fn compile_php_zrep(
                         });
                         continue;
                     }
+                    let qsa = parse_zrep_flags(flags).ok_or_else(|| {
+                        fail(
+                            "E_ACCESS_FILE_POLICY",
+                            "unsupported RewriteRule flags in zrep .htaccess (only L/QSA/NC internal rewrites are supported)",
+                        )
+                    })?;
                     let if_missing = match pending_conds.as_slice() {
                         [] => false,
                         [(_, c1), (_, c2)]
@@ -1530,15 +1588,13 @@ pub(super) fn compile_php_zrep(
                             ));
                         }
                     };
-                    let rewrite =
-                        compile_zrep_rewrite(&prefix, pattern, target, if_missing).ok_or_else(
-                            || {
-                                fail(
-                                    "E_ACCESS_FILE_POLICY",
-                                    "unsupported RewriteRule template in zrep .htaccess",
-                                )
-                            },
-                        )?;
+                    let rewrite = compile_zrep_rewrite(&prefix, pattern, target, if_missing, qsa)
+                        .ok_or_else(|| {
+                            fail(
+                                "E_ACCESS_FILE_POLICY",
+                                "unsupported RewriteRule template in zrep .htaccess",
+                            )
+                        })?;
                     if plan.fastcgi_rewrites.len() >= 32 {
                         return Err(fail(
                             "E_ACCESS_FILE_BUDGET",

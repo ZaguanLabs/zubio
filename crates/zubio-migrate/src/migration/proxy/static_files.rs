@@ -28,7 +28,7 @@ pub(super) use disabled_cgi::rules as cgi_rules;
 pub(super) use protected_directories::{
     guards as protected_directory_guards, rules as protected_directory_rules,
 };
-pub(super) use htaccess_rules::is_php_htaccess_policy;
+pub(super) use htaccess_rules::{STATIC_HTACCESS_POLICY, is_php_htaccess_policy};
 pub(super) use retired_php::rules as retired_php_rules;
 pub(super) use transport::inactive_tls as inactive_upstream_tls_rules;
 
@@ -77,6 +77,7 @@ pub(super) struct Plan {
     pub separator_rules: BTreeSet<usize>,
     pub access_files: Option<Box<access_files::Plan>>,
     pub aliases: Vec<Mount>,
+    pub sealed_denied_prefixes: Vec<String>,
 }
 
 pub(super) struct Mount {
@@ -1174,6 +1175,7 @@ fn plan_root(
             separator_rules,
             access_files,
             aliases: vec![],
+            sealed_denied_prefixes: vec![],
         },
         mapped,
     ))
@@ -1261,7 +1263,6 @@ pub(super) fn inactive_for_root(
             scope,
             &content,
             files.markdown_policy.as_deref() == Some("zubio_commonmark_v1"),
-            retires_indexes_multiviews(files.directory_policy.as_deref()),
         )
     } else {
         directories::inactive(

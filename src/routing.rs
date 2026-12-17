@@ -15,6 +15,8 @@ use crate::config::{PrefixMatch, Route, Site};
 pub(crate) struct Target {
     pub route_path: String,
     file_path: Option<String>,
+    pub has_dot_segments: bool,
+    pub has_encoded_dot_segments: bool,
 }
 
 impl Target {
@@ -22,6 +24,8 @@ impl Target {
         Self {
             route_path: String::new(),
             file_path: Some(file_path),
+            has_dot_segments: false,
+            has_encoded_dot_segments: false,
         }
     }
 
@@ -100,8 +104,11 @@ pub(crate) fn target_with_encoded_slashes(
         return Ok(Target {
             route_path: path.to_owned(),
             file_path: None,
+            has_dot_segments: false,
+            has_encoded_dot_segments: false,
         });
     }
+    let raw_path = path;
     let mut unreserved = Vec::with_capacity(path.len());
     let mut has_percent = false;
     let mut i = 0;
@@ -132,7 +139,17 @@ pub(crate) fn target_with_encoded_slashes(
         }
     }
     let path = String::from_utf8(unreserved).map_err(|_| StatusCode::BAD_REQUEST)?;
-    if path.contains("//") && path.split('/').any(|p| matches!(p, "." | "..")) {
+    let mut has_dot_segments = false;
+    let mut has_encoded_dot_segments = false;
+    for (raw_seg, dec_seg) in raw_path.split('/').skip(1).zip(path.split('/').skip(1)) {
+        if matches!(dec_seg, "." | "..") {
+            has_dot_segments = true;
+            if raw_seg != dec_seg {
+                has_encoded_dot_segments = true;
+            }
+        }
+    }
+    if path.contains("//") && has_dot_segments {
         // URI empty segments and filesystem separator collapsing can disagree
         // about the parent removed. Reject this ambiguous combination.
         return Err(StatusCode::BAD_REQUEST);
@@ -211,6 +228,8 @@ pub(crate) fn target_with_encoded_slashes(
     Ok(Target {
         route_path,
         file_path,
+        has_dot_segments,
+        has_encoded_dot_segments,
     })
 }
 
@@ -632,10 +651,6 @@ fn prefix_matches(route: &Route, path: &str) -> bool {
 /// Explicit host routes precede unrestricted routes. Within each class, exact
 /// and longest-path selection retain their usual precedence. Callers pass only
 /// the normalized name whose listener/site ownership has already been checked.
-pub(crate) fn select<'a>(site: &'a Site, path: &str, host: &str) -> Option<(usize, &'a Route)> {
-    select_for_method(site, path, host, None)
-}
-
 pub(crate) fn select_for_method<'a>(
     site: &'a Site,
     path: &str,
@@ -690,18 +705,19 @@ pub(crate) fn select_for_method<'a>(
 /// Every accepted spelling must select the same policy as its once-decoded,
 /// separator-collapsed resource path. Preserve the configured routing/forwarding
 /// spelling, but never let aliases switch handlers or bypass access guards.
-pub(crate) fn select_target<'a>(
+pub(crate) fn select_target_for_method<'a>(
     site: &'a Site,
     target: &Target,
     host: &str,
+    method: Option<&str>,
 ) -> Result<Option<(usize, &'a Route)>, StatusCode> {
-    let selected = select(site, &target.route_path, host);
+    let selected = select_for_method(site, &target.route_path, host, method);
     let file_path = target.file_path();
     if target.same_paths() && !file_path.contains("//") {
         return Ok(selected);
     }
     let resource_path = collapse_slashes(file_path);
-    let resource = select(site, &resource_path, host);
+    let resource = select_for_method(site, &resource_path, host, method);
     if selected.map(|(index, _)| index) != resource.map(|(index, _)| index) {
         if let Some((_, route)) = resource
             && non_ascii_exact_match(&target.route_path, &resource_path, route)
@@ -773,45 +789,88 @@ fn ends_with_ascii_ignore_case(haystack: &str, suffix: &str) -> bool {
     h.len() >= s.len() && h[h.len() - s.len()..].eq_ignore_ascii_case(s)
 }
 
+fn is_protected_segment(
+    index: usize,
+    segment: &str,
+    path: &str,
+    allowed_well_known: &[String],
+) -> bool {
+    let bytes = segment.as_bytes();
+    if bytes.first() == Some(&b'.') {
+        return !(index == 0
+            && segment == ".well-known"
+            && allowed_well_known.iter().any(|p| path_prefix(path, p)));
+    }
+    if bytes.last() == Some(&b'~') {
+        return true;
+    }
+    if !bytes.contains(&b'.') {
+        return false;
+    }
+    const EXTENSIONS: [&str; 22] = [
+        ".bak", ".backup", ".old", ".orig", ".save", ".swp", ".swo", ".sql", ".sql.gz", ".log",
+        ".env", ".sqlite", ".db", ".toml", ".conf", ".ini", ".yaml", ".yml", ".pem", ".key",
+        ".p12", ".pfx",
+    ];
+    if EXTENSIONS
+        .iter()
+        .any(|e| ends_with_ascii_ignore_case(segment, e))
+    {
+        return true;
+    }
+    const NAMES: [&str; 8] = [
+        "config.php",
+        "wp-config.php",
+        "composer.json",
+        "composer.lock",
+        "package.json",
+        "package-lock.json",
+        "yarn.lock",
+        "cargo.lock",
+    ];
+    NAMES.iter().any(|n| segment.eq_ignore_ascii_case(n))
+}
+
 pub fn protected(path: &str, allowed_well_known: &[String]) -> bool {
     path.trim_start_matches('/')
         .split('/')
         .enumerate()
+        .any(|(index, segment)| is_protected_segment(index, segment, path, allowed_well_known))
+}
+
+/// Checks whether any non-dot segment in a raw request path (after unreserved
+/// `%xx` decoding, prior to dot-segment collapsing) names a protected resource.
+/// Prevents verbatim proxy forwarding of paths like `/.env/../public`.
+pub(crate) fn raw_path_has_protected_segment(raw_path: &str) -> bool {
+    let bytes = raw_path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%'
+            && let Some(hi) = bytes.get(i + 1).copied().and_then(hex)
+            && let Some(lo) = bytes.get(i + 2).copied().and_then(hex)
+        {
+            let value = hi * 16 + lo;
+            if value.is_ascii_alphanumeric() || matches!(value, b'-' | b'.' | b'_' | b'~') {
+                decoded.push(value);
+            } else {
+                decoded.extend_from_slice(&bytes[i..i + 3]);
+            }
+            i += 3;
+        } else {
+            decoded.push(byte);
+            i += 1;
+        }
+    }
+    let Ok(decoded) = String::from_utf8(decoded) else {
+        return true;
+    };
+    decoded
+        .trim_start_matches('/')
+        .split('/')
+        .enumerate()
         .any(|(index, segment)| {
-            let bytes = segment.as_bytes();
-            if bytes.first() == Some(&b'.') {
-                return !(index == 0
-                    && segment == ".well-known"
-                    && allowed_well_known.iter().any(|p| path_prefix(path, p)));
-            }
-            if bytes.last() == Some(&b'~') {
-                return true;
-            }
-            if !bytes.contains(&b'.') {
-                return false;
-            }
-            const EXTENSIONS: [&str; 22] = [
-                ".bak", ".backup", ".old", ".orig", ".save", ".swp", ".swo", ".sql", ".sql.gz",
-                ".log", ".env", ".sqlite", ".db", ".toml", ".conf", ".ini", ".yaml", ".yml",
-                ".pem", ".key", ".p12", ".pfx",
-            ];
-            if EXTENSIONS
-                .iter()
-                .any(|e| ends_with_ascii_ignore_case(segment, e))
-            {
-                return true;
-            }
-            const NAMES: [&str; 8] = [
-                "config.php",
-                "wp-config.php",
-                "composer.json",
-                "composer.lock",
-                "package.json",
-                "package-lock.json",
-                "yarn.lock",
-                "cargo.lock",
-            ];
-            NAMES.iter().any(|n| segment.eq_ignore_ascii_case(n))
+            !matches!(segment, "." | "..") && is_protected_segment(index, segment, &decoded, &[])
         })
 }
 

@@ -259,18 +259,145 @@ impl CompiledRewrite {
             && let Some(q) = existing_query
             && !q.is_empty()
         {
-            if !out.is_empty() {
-                out.push('&');
+            // Strip client query parameters whose key collides with any validated
+            // rewrite parameter (covering raw, percent-decoded, and PHP-normalized
+            // keys so neither last-wins nor first-wins parsers can be overridden).
+            for pair in q.split('&') {
+                if pair.is_empty() {
+                    continue;
+                }
+                let raw_key = pair.split_once('=').map_or(pair, |(k, _)| k);
+                if self
+                    .query
+                    .iter()
+                    .any(|(k, _)| query_key_collides(raw_key, k))
+                {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.push('&');
+                }
+                out.push_str(pair);
             }
-            out.push_str(q);
         }
         out
     }
 }
 
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn rest_has_closing_bracket(rest: &[u8]) -> bool {
+    let mut i = 0;
+    while let Some(&b) = rest.get(i) {
+        if b == b']' {
+            return true;
+        }
+        if b == b'%'
+            && let Some(hi) = rest.get(i + 1).copied().and_then(hex_nibble)
+            && let Some(lo) = rest.get(i + 2).copied().and_then(hex_nibble)
+        {
+            if hi * 16 + lo == b']' {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn query_key_collides(raw_key: &str, protected_key: &str) -> bool {
+    if raw_key.eq_ignore_ascii_case(protected_key) {
+        return true;
+    }
+    let param_bytes = protected_key.as_bytes();
+    let bytes = raw_key.as_bytes();
+    let mut exact_pos = 0usize;
+    let mut exact_ok = true;
+    let mut php_pos = 0usize;
+    let mut php_ok = true;
+    let mut php_leading = true;
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let decoded = if b == b'%'
+            && let Some(hi) = bytes.get(i + 1).copied().and_then(hex_nibble)
+            && let Some(lo) = bytes.get(i + 2).copied().and_then(hex_nibble)
+        {
+            i += 3;
+            hi * 16 + lo
+        } else if b == b'+' {
+            i += 1;
+            b' '
+        } else {
+            i += 1;
+            b
+        };
+        if exact_ok {
+            if param_bytes
+                .get(exact_pos)
+                .is_some_and(|p| decoded.eq_ignore_ascii_case(p))
+            {
+                exact_pos += 1;
+            } else {
+                exact_ok = false;
+            }
+        }
+        if php_ok {
+            if php_leading && decoded == b' ' {
+                continue;
+            }
+            php_leading = false;
+            if decoded == b'['
+                && php_pos == param_bytes.len()
+                && rest_has_closing_bracket(&bytes[i..])
+            {
+                return true;
+            }
+            let mapped = match decoded {
+                b'.' | b' ' | b'[' => b'_',
+                other => other,
+            };
+            if param_bytes
+                .get(php_pos)
+                .is_some_and(|p| mapped.eq_ignore_ascii_case(p))
+            {
+                php_pos += 1;
+            } else {
+                php_ok = false;
+            }
+        }
+        if !exact_ok && !php_ok {
+            return false;
+        }
+    }
+    (exact_ok && exact_pos == param_bytes.len()) || (php_ok && php_pos == param_bytes.len())
+}
+
 fn encode_query_value(out: &mut String, value: &str) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for &b in value.as_bytes() {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        // Preserve already-validated `%XX` sequences from `Target.route_path`
+        // without double-encoding `%` into `%25`.
+        if b == b'%'
+            && let Some(hi) = bytes.get(i + 1).copied().and_then(hex_nibble)
+            && let Some(lo) = bytes.get(i + 2).copied().and_then(hex_nibble)
+        {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(hi)]));
+            out.push(char::from(HEX[usize::from(lo)]));
+            i += 3;
+            continue;
+        }
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
             out.push(char::from(b));
         } else {
@@ -278,6 +405,7 @@ fn encode_query_value(out: &mut String, value: &str) {
             out.push(char::from(HEX[usize::from(b >> 4)]));
             out.push(char::from(HEX[usize::from(b & 0x0f)]));
         }
+        i += 1;
     }
 }
 
@@ -304,6 +432,14 @@ mod tests {
             assert_eq!(
                 c.matches("/blog/2025/05/19/-42-/hello-world/", Some("x=1")),
                 Some("file=20250519-42&title=hello-world&x=1".into())
+            );
+            // Colliding client query keys (raw, encoded, PHP-normalized, array syntax) are stripped.
+            assert_eq!(
+                c.matches(
+                    "/blog/2025/05/19/-42-/hello%20world/",
+                    Some("file=evil&%66ile=evil&+file=evil&file[]=evil&title=spoof&keep=ok")
+                ),
+                Some("file=20250519-42&title=hello%20world&keep=ok".into())
             );
             assert_eq!(c.matches("/blog/202/05/19/-42-/hello", None), None);
         }
