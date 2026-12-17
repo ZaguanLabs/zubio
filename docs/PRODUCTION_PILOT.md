@@ -499,3 +499,33 @@ Frontend integration of bounded large transfers, DAV filename policy, production
 full client workflows remain gates before a Nextcloud switch. The current
 URL guard blocks hidden and protected-suffix filenames even when they name user
 data under a DAV endpoint; source protection must not be disabled globally.
+
+## Giggin ID discovery on the production listener, 17 December 2026
+
+The full production export omitted the [earlier discovery allowance](#identity-discovery-repair).
+All four Giggin workers received HTTP 403 while fetching OpenID metadata, so
+login returned HTTP 500 before the browser could reach Giggin ID.
+
+Keep both directives in the HTTPS site for `id.gigginglobal.com` in the
+production template. The TLS synchroniser rebuilds the active configuration
+from this template. The second directive blocks descendants because
+`well_known` uses prefix matching.
+
+```text
+well_known "/.well-known/openid-configuration"
+url_access "/.well-known/openid-configuration/" all_denied
+```
+
+After a fresh migration export, apply the private `giggin-id-discovery.patch`
+to a staging copy before installing the template. Check the resulting diff,
+validate the rendered configuration as the service user and confirm the reload.
+The December repair advanced the production generation from 3 to 4 with the
+same daemon PID.
+
+For a smoke test, check that discovery and the advertised JWKS endpoint return
+JSON with HTTP 200 and that appending a slash to the discovery path returns 403.
+On `gigginglobal.com`, follow `/api/auth/id/login?callbackUrl=%2Fbackstage`.
+The observed 307 and 302 led to the Giggin ID sign-in form with HTTP 200 over
+HTTP/1.1 and HTTP/2. All four workers selected the callback on
+`gigginglobal.com` and preserved `/backstage`. This check stops before credentials
+are submitted.
