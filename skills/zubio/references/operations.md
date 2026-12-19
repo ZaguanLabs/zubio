@@ -104,7 +104,8 @@ change a running process's filter.
 
 | Change | Required transition |
 | --- | --- |
-| Sites, routes, native policies, upstream definitions, certificate/key contents | Transactional reload if all global settings remain identical |
+| Sites, routes, native policies, logging sinks/formats, upstream definitions, certificate/key contents | Transactional reload if all global settings remain identical |
+| Rotated access/error log files (`logrotate`) | `zubioctl reopen-logs` (confirmed) or `SIGUSR1` (async); no reload or restart needed |
 | Listeners, runtime directory, **any global limits**, frontend workers/queues, blocking task limit | Restart |
 | Executables, service identity/groups or sandbox/resource drop-ins | Restart; systemd unit/drop-in changes also need `daemon-reload` |
 
@@ -199,6 +200,27 @@ renewal scheduler or hook exit alone does not prove activation; inspect hook
 results and the served chain. Keep renewal hooks aligned with the installed
 split/older CLI layout and unit paths. Never print key contents.
 
+## File logs and log rotation
+
+When configuring `access_log` or `error_log` under `/var/log/zubio`, install
+the optional `deploy/systemd/file-logs.conf.example` drop-in (`LogsDirectory=zubio`,
+`LogsDirectoryMode=0750`, `ReadWritePaths=/var/log/zubio`) to preserve
+`ProtectSystem=strict`. On hosts where `rsyslog` mirrors journald to
+`/var/log/messages`, optionally install `deploy/rsyslog.d/zubio-journal-filter.conf.example`
+and set `logging { access false }` to avoid duplicate request logging.
+
+Use `deploy/logrotate.d/zubio.example` for rotation. In `postrotate`, invoke
+`zubioctl reopen-logs --config /etc/zubio/zubio.conf` (synchronous confirmation:
+flushes and closes old descriptors before returning `reopened: true`) or send
+`SIGUSR1` (asynchronous reopen). If reopening fails (for example, broken ownership
+or a symlink at the target path), the daemon keeps its active descriptors, logs
+`logs_reopen_error` and returns `reopened: false`.
+
+With default global `vcombined`, run `goaccess /var/log/zubio/access.log --log-format=VCOMBINED`
+(and `--log-format=COMBINED` for default per-site logs). Check `dropped_file_logs`,
+`file_log_errors`, and `file_log_sinks` in `status`, and `resources.log_files` /
+`W_LOG_CAPACITY` in `doctor --json` (which never discloses log paths or creates files).
+
 ## Diagnose the boundary that failed
 
 | Symptom | First checks |
@@ -216,7 +238,8 @@ split/older CLI layout and unit paths. Never print key contents.
 | Successful local check, failed service | Sandbox filesystem view, effective UID/groups, listener ownership, stale control path |
 | Rising RSS/FDs | Active work, idle pool reservations, tmpfs spool use, TLS/kernel overhead; measure after settling |
 | Confined-file preflight fails | Check root aliases, effective access and permitted Linux openat2 support inside the actual sandbox; map approved real roots instead of weakening confinement |
-| Dropped logs / handoff rejections | Intentional bounded shedding; investigate load and worker/queue profile before increasing it |
+| Dropped logs / handoff rejections | Intentional bounded shedding; investigate load and worker/queue profile before increasing it (`dropped_logs`, `dropped_file_logs`, `file_log_errors`) |
+| `reopen-logs` returns `reopened: false` | Check log directory permissions (not world-writable), file ownership, and symlinks (`O_NOFOLLOW`); active descriptors remain open until repaired |
 
 Do not retry ambiguous upstream writes. Do not bypass certificate checks, trust
 client-supplied forwarding identity, or raise quotas until the workload and host

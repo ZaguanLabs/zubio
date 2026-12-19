@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,6 +34,15 @@ def main():
     version = php_config("--version")
     if not version.startswith("8.5."):
         parser.error("prototype requires PHP 8.5")
+    try:
+        patch = int(version.split(".", 2)[2].split("-", 1)[0])
+    except (IndexError, ValueError):
+        patch = -1
+    if patch < 14:
+        print(
+            f"warning: PHP {version} predates December 2026 security fixes (upgrade to 8.5.14+)",
+            file=sys.stderr,
+        )
     prefix = Path(php_config("--prefix"))
     library = next((prefix / directory / "libphp.so" for directory in ['lib', 'lib64']
                     if (prefix / directory / "libphp.so").is_file()), None)

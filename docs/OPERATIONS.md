@@ -30,7 +30,7 @@ installation, group changes and activation in the reviewed deployment change.
 | Document roots/scripts | Explicit qualified paths outside runtime and certificate storage; service-readable, normally not service-writable |
 | Certificates/keys | Explicit qualified paths outside document roots; renewal-managed and service-readable, with keys 0600 for the service owner or controlled 0640 for a root-owned file, without world access or group write |
 | HTTP/FPM Unix sockets | Application-owned paths outside `/run/zubio`; establish parent-directory trust and service-user access separately |
-| Logs | Structured stdout/stderr in the journal; host policy must set retention/disk limits |
+| Logs | Structured stdout/stderr in the journal by default; optional Apache-compatible `access_log` and `error_log` files under a confined non-world-writable directory such as `/var/log/zubio` (`LogsDirectory=zubio` drop-in) |
 
 The [service configuration example](../config/zubio-service.example.conf) is a
 loopback HTTP static staging site on port 8080. It is not the production site/TLS
@@ -194,6 +194,45 @@ the hook, result, new served expiry and failure alerting. A successful renewal
 tool alone does not prove Zubio loaded the renewed certificate. Expired or
 not-yet-valid chain certificates fail preflight. Rehearse renewal and failed
 reload before release, with the previous valid material retained.
+
+## Apache-compatible file logs and rotation
+
+When `access_log` or `error_log` is configured under `/var/log/zubio`, install
+the optional [file-logs drop-in](../deploy/systemd/file-logs.conf.example)
+(`LogsDirectory=zubio`, `LogsDirectoryMode=0750`, `ReadWritePaths=/var/log/zubio`)
+so `ProtectSystem=strict` remains intact. Setting `logging { access false }`
+suppresses redundant per-request JSON lines on stderr/journald while keeping
+lifecycle/error diagnostics in the journal. On hosts where `rsyslog` mirrors
+journald into `/var/log/messages`, the optional
+[rsyslog filter](../deploy/rsyslog.d/zubio-journal-filter.conf.example) prevents
+duplicate disk writes.
+
+For `logrotate` (see [zubio.example](../deploy/logrotate.d/zubio.example)),
+reopen log descriptors atomically after rotation without restarting or reloading
+TLS/routes:
+
+```console
+/usr/local/libexec/zubioctl reopen-logs --config /etc/zubio/zubio.conf
+```
+
+`reopen-logs` requires exit 0 and `reopened: true`, confirming that every new
+inode has been opened (`O_NOFOLLOW | O_APPEND`) and all previous buffers were
+flushed and closed before returning. Sending `SIGUSR1` to the daemon triggers the
+same reopen asynchronously without returning status to the caller. If reopening
+fails (for example, broken ownership or a symlink at the target path), the daemon
+retains its previous descriptors, logs `logs_reopen_error` and returns
+`reopened: false`.
+
+With the default global `vcombined` format (`%v:%p %h ...`), GoAccess reads the
+shared file directly:
+
+```console
+goaccess /var/log/zubio/access.log --log-format=VCOMBINED
+```
+
+Per-site files default to `combined` (`goaccess --log-format=COMBINED`).
+Check `dropped_file_logs`, `file_log_errors` and `file_log_sinks` in `zubioctl status`
+and `log_files` / `fd_planning_estimate` in `zubioctl doctor --json`.
 
 ## Failure handling and release gate
 

@@ -12,6 +12,16 @@ fn failure(message: &str) -> io::Error {
 
 /// Query the private control socket. This never starts or binds a server.
 pub fn control(path: &Path, reload: bool) -> io::Result<serde_json::Value> {
+    send_control(path, if reload { b"reload\n" } else { b"status\n" })
+}
+
+/// Request that the running daemon atomically reopen its configured file logs
+/// (for example, from a `logrotate` `postrotate` hook).
+pub fn reopen_logs(path: &Path) -> io::Result<serde_json::Value> {
+    send_control(path, b"reopen-logs\n")
+}
+
+fn send_control(path: &Path, command: &[u8]) -> io::Result<serde_json::Value> {
     use std::{
         io::{Read, Write},
         os::unix::fs::{FileTypeExt, MetadataExt},
@@ -37,7 +47,7 @@ pub fn control(path: &Path, reload: bool) -> io::Result<serde_json::Value> {
     }
     socket.set_read_timeout(Some(Duration::from_secs(10)))?;
     socket.set_write_timeout(Some(Duration::from_secs(2)))?;
-    socket.write_all(if reload { b"reload\n" } else { b"status\n" })?;
+    socket.write_all(command)?;
     let mut bytes = Vec::new();
     socket.take(65537).read_to_end(&mut bytes)?;
     if bytes.len() > 65536 {

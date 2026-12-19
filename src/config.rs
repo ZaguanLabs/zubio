@@ -294,14 +294,63 @@ impl Default for FastcgiResponseBuffering {
     }
 }
 
+/// Maximum number of distinct access/error log file paths across one configuration.
+pub const MAX_UNIQUE_LOG_FILES: usize = 256;
+
+/// Apache-compatible access log line format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessLogFormat {
+    /// `%v:%p %h %l %u %t "%m %U[?%q] %H" %>s %b "%{Referer}i" "%{User-Agent}i"`
+    /// Compatible with Apache `vhost_combined` and `goaccess --log-format=VCOMBINED`.
+    VCombined,
+    /// `%h %l %u %t "%m %U[?%q] %H" %>s %b "%{Referer}i" "%{User-Agent}i"`
+    /// Compatible with Apache `combined` and `goaccess --log-format=COMBINED`.
+    Combined,
+    /// `%h %l %u %t "%m %U[?%q] %H" %>s %b`
+    /// Compatible with Apache `common` and `goaccess --log-format=COMMON`.
+    Common,
+}
+
+/// Configured Apache-compatible access log file target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessLogFile {
+    pub path: PathBuf,
+    pub format: AccessLogFormat,
+    /// Strip query strings by default (`false`). When `None` on a site override,
+    /// inherits the global `access_log` query policy (defaulting to `false`).
+    pub include_query: Option<bool>,
+}
+
+/// Optional per-site access log override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteAccessLog {
+    /// Disable file access logging for this site even when a global `access_log` is set.
+    Off,
+    File(AccessLogFile),
+}
+
+/// Optional per-site error log override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteErrorLog {
+    /// Disable file error logging for this site even when a global `error_log` is set.
+    Off,
+    File(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Logging {
     pub access: bool,
+    pub access_log: Option<AccessLogFile>,
+    pub error_log: Option<PathBuf>,
 }
 
 impl Default for Logging {
     fn default() -> Self {
-        Self { access: true }
+        Self {
+            access: true,
+            access_log: None,
+            error_log: None,
+        }
     }
 }
 
@@ -445,6 +494,9 @@ pub struct Site {
     pub access: Access,
     pub url_access: Vec<UrlAccess>,
     pub response_headers: Vec<ResponseHeader>,
+    pub access_log: Option<SiteAccessLog>,
+    pub access_log_query: Option<bool>,
+    pub error_log: Option<SiteErrorLog>,
     pub routes: Vec<Spanned<Route>>,
 }
 
@@ -568,6 +620,8 @@ pub struct Route {
     pub upload: UploadOverrides,
     pub access: Access,
     pub response_headers: Vec<ResponseHeader>,
+    /// Optional per-route override for including `?query` in Apache access logs.
+    pub access_log_query: Option<bool>,
     pub handler: Handler,
 }
 
@@ -1029,6 +1083,51 @@ impl ValidatedConfig {
         &self.document.logging
     }
 
+    /// Count of distinct configured access/error log file paths across the config.
+    pub fn unique_log_files(&self) -> usize {
+        let mut paths = BTreeSet::new();
+        if let Some(file) = &self.document.logging.access_log {
+            paths.insert(file.path.as_path());
+        }
+        if let Some(path) = &self.document.logging.error_log {
+            paths.insert(path.as_path());
+        }
+        for site in self.sites() {
+            if let Some(SiteAccessLog::File(file)) = &site.access_log {
+                paths.insert(file.path.as_path());
+            }
+            if let Some(SiteErrorLog::File(path)) = &site.error_log {
+                paths.insert(path.as_path());
+            }
+        }
+        paths.len()
+    }
+
+    /// Unique parent directories of configured log files, for read-only diagnostics.
+    pub fn log_directories(&self) -> Vec<PathBuf> {
+        let mut dirs = BTreeSet::new();
+        let mut record = |path: &Path| {
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent.to_path_buf());
+            }
+        };
+        if let Some(file) = &self.document.logging.access_log {
+            record(&file.path);
+        }
+        if let Some(path) = &self.document.logging.error_log {
+            record(path);
+        }
+        for site in self.sites() {
+            if let Some(SiteAccessLog::File(file)) = &site.access_log {
+                record(&file.path);
+            }
+            if let Some(SiteErrorLog::File(path)) = &site.error_log {
+                record(path);
+            }
+        }
+        dirs.into_iter().collect()
+    }
+
     /// Release raw configuration source text after startup preflight completes.
     pub(crate) fn release_source(&mut self) {
         self.text = String::new();
@@ -1059,6 +1158,100 @@ impl ValidatedConfig {
             .sites()
             .filter_map(|site| site.basic_auth.as_ref())
             .filter_map(|auth| auth.user_file.canonicalize().ok())
+            .collect();
+        let canonical_read_only: Vec<PathBuf> = self
+            .sites()
+            .filter_map(|site| site.read_only.as_ref())
+            .filter_map(|policy| crate::source::canonical_log_target(&policy.marker).ok())
+            .collect();
+        let mut canonical_access_logs: BTreeMap<PathBuf, AccessLogFormat> = BTreeMap::new();
+        let mut canonical_error_logs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut checked_logs: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut inspect_log = |path: &Path,
+                               access_format: Option<AccessLogFormat>,
+                               span: Range<usize>,
+                               errors: &mut Vec<Diagnostic>| {
+            if !checked_logs.contains(path) {
+                checked_logs.insert(path.to_path_buf());
+                if crate::source::check_log_target(path).is_err() {
+                    self.push_issue(
+                        errors,
+                        "E_LOG_FILE",
+                        "log file requires a confined non-world-writable directory and a writable regular non-symlink target",
+                        span.clone(),
+                    );
+                }
+            }
+            if let Ok(canonical) = crate::source::canonical_log_target(path) {
+                if canonical_runtime.iter().any(|r| canonical.starts_with(r)) {
+                    self.push_issue(
+                        errors,
+                        "E_RESOURCE_BOUNDARY",
+                        "log files must be outside runtime and spool directories",
+                        span.clone(),
+                    );
+                }
+                if canonical_tls.contains(&canonical)
+                    || canonical_auth.contains(&canonical)
+                    || canonical_read_only.contains(&canonical)
+                {
+                    self.push_issue(
+                        errors,
+                        "E_RESOURCE_BOUNDARY",
+                        "log files must not collide with TLS material, authentication files or read-only markers",
+                        span.clone(),
+                    );
+                }
+                if let Some(format) = access_format {
+                    if canonical_error_logs.contains(&canonical) {
+                        self.push_issue(
+                            errors,
+                            "E_LOGGING",
+                            "access_log and error_log must not resolve to the same file",
+                            span.clone(),
+                        );
+                    }
+                    if let Some(prev) = canonical_access_logs.insert(canonical, format)
+                        && prev != format
+                    {
+                        self.push_issue(
+                            errors,
+                            "E_LOGGING",
+                            "shared access_log file must use one consistent format",
+                            span,
+                        );
+                    }
+                } else {
+                    if canonical_access_logs.contains_key(&canonical) {
+                        self.push_issue(
+                            errors,
+                            "E_LOGGING",
+                            "access_log and error_log must not resolve to the same file",
+                            span,
+                        );
+                    }
+                    canonical_error_logs.insert(canonical);
+                }
+            }
+        };
+        if let Some(file) = &self.document.logging.access_log {
+            inspect_log(&file.path, Some(file.format), 0..0, &mut errors);
+        }
+        if let Some(path) = &self.document.logging.error_log {
+            inspect_log(path, None, 0..0, &mut errors);
+        }
+        for entry in &self.document.sites {
+            let site = entry.get_ref();
+            if let Some(SiteAccessLog::File(file)) = &site.access_log {
+                inspect_log(&file.path, Some(file.format), entry.span(), &mut errors);
+            }
+            if let Some(SiteErrorLog::File(path)) = &site.error_log {
+                inspect_log(path, None, entry.span(), &mut errors);
+            }
+        }
+        let canonical_logs: Vec<PathBuf> = canonical_access_logs
+            .into_keys()
+            .chain(canonical_error_logs)
             .collect();
         if !std::fs::symlink_metadata(&self.document.runtime.directory).is_ok_and(|m| {
             m.is_dir()
@@ -1184,6 +1377,26 @@ impl ValidatedConfig {
                             route.span(),
                         ));
                     }
+                    if canonical_logs.iter().any(|p| p.starts_with(&root)) {
+                        errors.push(self.issue(
+                            "E_RESOURCE_BOUNDARY",
+                            "log files must be outside every static document root",
+                            route.span(),
+                        ));
+                    }
+                }
+                if let Handler::Fastcgi {
+                    document_root: Some(root),
+                    ..
+                } = &route.get_ref().handler
+                    && let Ok(root) = root.canonicalize()
+                    && canonical_logs.iter().any(|p| p.starts_with(&root))
+                {
+                    errors.push(self.issue(
+                        "E_RESOURCE_BOUNDARY",
+                        "log files must be outside every FastCGI document root",
+                        route.span(),
+                    ));
                 }
                 let ok = match &route.get_ref().handler {
                     Handler::Static { root, .. } => crate::source::ReadRoot::new(root).is_ok(),
@@ -1756,6 +1969,106 @@ impl ValidatedConfig {
         let mut agent_bytes = 0usize;
         let mut url_access_count = 0usize;
         let mut local_error_bytes = 0usize;
+        let mut access_log_formats: BTreeMap<&Path, AccessLogFormat> = BTreeMap::new();
+        let mut error_log_paths: BTreeSet<&Path> = BTreeSet::new();
+        let valid_log_path = |p: &Path| {
+            normal_absolute(p)
+                && p.file_name().is_some()
+                && !p.as_os_str().as_encoded_bytes().ends_with(b"/")
+        };
+        if let Some(file) = &d.logging.access_log {
+            if !valid_log_path(&file.path) {
+                add(
+                    "E_LOGGING",
+                    "access_log requires an absolute regular file path without traversal segments",
+                    0..0,
+                );
+            } else {
+                access_log_formats.insert(&file.path, file.format);
+            }
+        }
+        if let Some(path) = &d.logging.error_log {
+            if !valid_log_path(path) {
+                add(
+                    "E_LOGGING",
+                    "error_log requires an absolute regular file path without traversal segments",
+                    0..0,
+                );
+            } else {
+                if access_log_formats.contains_key(path.as_path()) {
+                    add(
+                        "E_LOGGING",
+                        "access_log and error_log must not share the same file path",
+                        0..0,
+                    );
+                }
+                error_log_paths.insert(path.as_path());
+            }
+        }
+        for entry in &d.sites {
+            let site = entry.get_ref();
+            match (&site.access_log, site.access_log_query) {
+                (Some(SiteAccessLog::Off), Some(_)) => {
+                    add(
+                        "E_LOGGING",
+                        "access_log_query cannot be set when site access_log is off",
+                        entry.span(),
+                    );
+                }
+                (Some(SiteAccessLog::File(file)), Some(_)) if file.include_query.is_some() => {
+                    add(
+                        "E_LOGGING",
+                        "specify query logging with either access_log { include_query ... } or access_log_query, not both",
+                        entry.span(),
+                    );
+                }
+                _ => {}
+            }
+            if let Some(SiteAccessLog::File(file)) = &site.access_log {
+                if !valid_log_path(&file.path) {
+                    add(
+                        "E_LOGGING",
+                        "site access_log requires an absolute regular file path without traversal segments",
+                        entry.span(),
+                    );
+                } else {
+                    if error_log_paths.contains(file.path.as_path()) {
+                        add(
+                            "E_LOGGING",
+                            "access_log and error_log must not share the same file path",
+                            entry.span(),
+                        );
+                    }
+                    if let Some(prev) = access_log_formats.insert(&file.path, file.format)
+                        && prev != file.format
+                    {
+                        add(
+                            "E_LOGGING",
+                            "shared access_log file must use one consistent format",
+                            entry.span(),
+                        );
+                    }
+                }
+            }
+            if let Some(SiteErrorLog::File(path)) = &site.error_log {
+                if !valid_log_path(path) {
+                    add(
+                        "E_LOGGING",
+                        "site error_log requires an absolute regular file path without traversal segments",
+                        entry.span(),
+                    );
+                } else {
+                    if access_log_formats.contains_key(path.as_path()) {
+                        add(
+                            "E_LOGGING",
+                            "access_log and error_log must not share the same file path",
+                            entry.span(),
+                        );
+                    }
+                    error_log_paths.insert(path.as_path());
+                }
+            }
+        }
         for entry in &d.sites {
             let site = entry.get_ref();
             url_access_count = url_access_count.saturating_add(site.url_access.len());
@@ -2555,10 +2868,12 @@ impl ValidatedConfig {
                                 .any(|auth| auth.user_file.starts_with(root))
                             || d.runtime.directory.starts_with(root)
                             || d.runtime.spool_directory().starts_with(root)
+                            || access_log_formats.keys().any(|p| p.starts_with(root))
+                            || error_log_paths.iter().any(|p| p.starts_with(root))
                         {
                             add(
                                 "E_SECRET_ROOT",
-                                "static roots must not contain TLS material, authentication files, or the runtime directory",
+                                "static roots must not contain TLS material, authentication files, log files, or the runtime directory",
                                 route_entry.span(),
                             );
                         }
@@ -2803,10 +3118,12 @@ impl ValidatedConfig {
                                         .iter()
                                         .filter_map(|s| s.get_ref().basic_auth.as_ref())
                                         .any(|auth| auth.user_file.starts_with(root))
+                                    || access_log_formats.keys().any(|p| p.starts_with(root))
+                                    || error_log_paths.iter().any(|p| p.starts_with(root))
                             }) {
                                 add(
                                     "E_SECRET_ROOT",
-                                    "static fallback roots must not contain runtime, TLS or authentication material",
+                                    "static fallback roots must not contain runtime, TLS, log or authentication material",
                                     route_entry.span(),
                                 );
                             }
@@ -2895,6 +3212,47 @@ impl ValidatedConfig {
                     }
                     Handler::Deny | Handler::ServerStatus | Handler::BalancerManager { .. } => {}
                 }
+            }
+        }
+        if access_log_formats.len().saturating_add(error_log_paths.len()) > MAX_UNIQUE_LOG_FILES {
+            add(
+                "E_LOGGING",
+                "at most 256 distinct access_log and error_log files may be configured",
+                0..0,
+            );
+        }
+        for path in access_log_formats
+            .keys()
+            .copied()
+            .chain(error_log_paths.iter().copied())
+        {
+            if path.starts_with(&d.runtime.directory)
+                || path.starts_with(d.runtime.spool_directory())
+            {
+                add(
+                    "E_LOGGING",
+                    "log files must be outside runtime and spool directories",
+                    0..0,
+                );
+            }
+            if d.sites
+                .iter()
+                .filter_map(|s| s.get_ref().tls.as_ref())
+                .any(|tls| tls.material_paths().any(|p| p == path))
+                || d.sites
+                    .iter()
+                    .filter_map(|s| s.get_ref().basic_auth.as_ref())
+                    .any(|auth| auth.user_file == path)
+                || d.sites
+                    .iter()
+                    .filter_map(|s| s.get_ref().read_only.as_ref())
+                    .any(|ro| ro.marker == path)
+            {
+                add(
+                    "E_LOGGING",
+                    "log files must not collide with TLS material, authentication files or read-only markers",
+                    0..0,
+                );
             }
         }
         for entry in &d.proxy_mime_tables {

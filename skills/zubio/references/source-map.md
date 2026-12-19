@@ -13,6 +13,7 @@ when the matching material is unavailable.
 | Runtime command grammar | `src/main.rs`, `src/cli.rs`, `docs/DAEMON_CLI.md` |
 | Operator CLI and exit behavior | `crates/zubioctl/src/`, `crates/zubio-migrate/src/`, `crates/zubio-verify/src/` |
 | Native schema/defaults/strict validation | `src/config.rs`, `src/config/syntax.rs`, `src/config/parser.rs`, `docs/CONFIGURATION.md`, `config/zubio*.example.conf` |
+| Apache-compatible file logs and rotation | `src/server/file_log.rs`, `src/source.rs`, `tests/file_logging.rs`, `deploy/systemd/file-logs.conf.example`, `deploy/logrotate.d/zubio.example`, `deploy/rsyslog.d/zubio-journal-filter.conf.example`, `docs/CONFIGURATION.md`, `docs/OPERATIONS.md` |
 | Native URL-local authorization | `src/config/url_access.rs`, `src/routing/local_access.rs`, `docs/ADR_URL_LOCAL_ACCESS.md` |
 | Bounded FastCGI application variables | `src/config/fastcgi_environment.rs`, `src/server/fpm/params.rs`, `tests/fpm_response/environment.rs` |
 | Root-proxy URL-local conversion | `crates/zubio-migrate/src/migration/proxy/url_local.rs`, `docs/ADR_URL_LOCAL_CONVERSION.md` |

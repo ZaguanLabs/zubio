@@ -199,7 +199,21 @@ Input/output/depth and wrapper paths are bounded. Rendered HTML is uncached with
 no-store and independent raw negotiation; it is not a sanitizer, HTML extractor
 or implicit Apache/Discount conversion. Existing route/index guards run first.
 
-Each generation holds its routes, TLS, retained roots, policies and pools.
+`src/server/file_log.rs` implements opt-in Apache-compatible `access_log`
+(`vcombined`, `combined`, `common`) and Apache 2.4 `error_log` file sinks. A
+single lazily-started `zubio-log` background thread consumes a bounded 4,096-line
+lossy channel with buffered micro-batch flushes so disk I/O never blocks HTTP
+workers; configs without file logs spawn no writer thread and keep `Option<Box<PendingAccess>>`
+at `None` with zero per-request allocation. Files are opened through confined
+`ReadRoot` descriptors in `src/source.rs` (`O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`,
+regular-file check, non-world-writable parent) and deduplicated by canonical
+target. Generations own immutable sink routing tables; reloads install new tables
+atomically while retaining active/draining generations, and `reopen-logs` / `SIGUSR1`
+reopens paths in a blocking task, swaps FDs, and flushes/closes old descriptors.
+All untrusted fields use bounded `ap_escape_logitem` escaping and default to
+path-only (`%U`) without query strings.
+
+Each generation holds its routes, TLS, retained roots, policies, file-log routing and pools.
 Preparation precedes publication; rejected reload retains the active generation.
 Old connections retain their generation until bounded retirement. Runtime,
 listeners and global limits cannot change through reload. Do not duplicate global

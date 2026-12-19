@@ -1610,7 +1610,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zubio"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "actix-http",
  "base64 0.22.1",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "zubio-migrate"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "clap",
  "glob",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "zubio-php-protocol"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "http 1.6.0",
  "httparse",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "zubio-phpd"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "clap",
  "http 1.6.0",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "zubio-verify"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "zubioctl"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "clap",
  "rustix",

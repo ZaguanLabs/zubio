@@ -244,6 +244,71 @@ def main():
                             ['--spool-body-bytes=99999999999999999',options[1]],
                             [options[0],'--spool-directory=relative']]:
                 spooled('spooled-invalid-options-'+str(len(results)),v3(),74,flags=flagset)
+            # Standalone --upload-tmp-dir validation, INI/locale hardening, and CVE-2024-8928-class
+            # aborted-request upload temp-file cleanup (without supervisor assistance).
+            upload_dir = root / 'upload-slot'
+            upload_dir.mkdir(mode=0o700)
+            bad_upload_writable = root / 'upload-writable'
+            bad_upload_writable.mkdir(mode=0o755)
+            bad_upload_writable.chmod(0o755)
+            bad_upload_link = root / 'upload-link'
+            bad_upload_link.symlink_to(upload_dir)
+            bad_upload_file = root / 'upload-file'
+            bad_upload_file.write_text('not-a-dir')
+            for name, flags in [
+                ('upload-dir-relative', ['--upload-tmp-dir=upload-slot']),
+                ('upload-dir-writable', [f'--upload-tmp-dir={bad_upload_writable}']),
+                ('upload-dir-symlink', [f'--upload-tmp-dir={bad_upload_link}']),
+                ('upload-dir-file', [f'--upload-tmp-dir={bad_upload_file}']),
+                ('upload-dir-duplicate', [f'--upload-tmp-dir={upload_dir}', f'--upload-tmp-dir={upload_dir}']),
+                ('upload-dir-quote', [f'--upload-tmp-dir={upload_dir}"bad']),
+            ]:
+                result = subprocess.run([str(worker), directory, 'index.php', '/index.php', directory, *extensions, *flags],
+                    input=valid, capture_output=True, timeout=5, start_new_session=True)
+                lines = result.stderr.splitlines()
+                if result.returncode != 74 or result.stdout or len(lines) != 1 or not lines[0].startswith(b'PHP worker boundary failure at line '):
+                    raise RuntimeError(f'{name}: invalid upload-tmp-dir rejection')
+                results.append({'case': name, 'passed': True, 'exit': 74})
+            (root / 'index.php').write_text("<?php " + profile_check +
+                " header('Content-Type: application/json');"
+                " $before = setlocale(LC_ALL, '0'); setlocale(LC_ALL, 'POSIX');"
+                " echo json_encode(['locale'=>$before, 'upload_tmp_dir'=>ini_get('upload_tmp_dir'),"
+                " 'session_save_path'=>ini_get('session.save_path'), 'allow_url_include'=>ini_get('allow_url_include')]);")
+            result = subprocess.run([str(worker), directory, 'index.php', '/index.php', directory, *extensions, f'--upload-tmp-dir={upload_dir}'],
+                input=valid * 2, capture_output=True, timeout=5, start_new_session=True)
+            if result.returncode != 0 or result.stderr or not result.stdout.startswith(b'ZPW1RDY\0'):
+                raise RuntimeError('upload-dir-and-locale-reset: unexpected exit/stderr')
+            rem = result.stdout[8:]
+            for idx in range(2):
+                ml, bl = struct.unpack('!II', rem[8:16])
+                info = json.loads(rem[16+ml:16+ml+bl])
+                if (info['locale'] != 'C' or info['upload_tmp_dir'] != str(upload_dir)
+                        or info['session_save_path'] != directory or info['allow_url_include'] not in ('', '0')):
+                    raise RuntimeError(f'upload-dir-and-locale-reset[{idx}]: unexpected hardening state {info}')
+                rem = rem[16+ml+bl:]
+            if rem:
+                raise RuntimeError('upload-dir-and-locale-reset: trailing bytes')
+            results.append({'case': 'upload-dir-and-locale-reset', 'passed': True, 'exit': 0})
+            multipart = (b'--zphprobe\r\nContent-Disposition: form-data; name="payload"; filename="abort.bin"\r\n'
+                         b'Content-Type: application/octet-stream\r\n\r\nabort-test-bytes\r\n--zphprobe--\r\n')
+            upload_fields = fields.copy()
+            upload_fields[0] = b'POST'
+            upload_fields[2] = b'multipart/form-data; boundary=zphprobe'
+            upload_frame = frame(upload_fields, multipart)
+            for name, script in [
+                ('aborted-upload-overflow-cleans-temp', "echo str_repeat('x', 1048577);"),
+                ('aborted-upload-bad-header-cleans-temp', "http_response_code(204); header('Content-Length: 1');"),
+            ]:
+                (root / 'index.php').write_text("<?php " + profile_check + " " + script)
+                result = subprocess.run([str(worker), directory, 'index.php', '/index.php', directory, *extensions, f'--upload-tmp-dir={upload_dir}'],
+                    input=upload_frame, capture_output=True, timeout=5, start_new_session=True)
+                lines = result.stderr.splitlines()
+                if result.returncode != 74 or result.stdout != b'ZPW1RDY\0' or len(lines) != 1 or not lines[0].startswith(b'PHP worker boundary failure at line '):
+                    raise RuntimeError(f'{name}: unexpected abort outcome')
+                leftovers = list(upload_dir.iterdir())
+                if leftovers:
+                    raise RuntimeError(f'{name}: orphaned upload temp files remained: {leftovers}')
+                results.append({'case': name, 'passed': True, 'exit': 74})
         report = {"scope": "disposable native worker framing/lifecycle; no production qualification",
                   "worker": str(worker), "sha256": hashlib.sha256(worker.read_bytes()).hexdigest(),
                   "extensions": extensions,

@@ -16,6 +16,7 @@ zubioctl check --config /absolute/path/zubio.conf --json
 zubioctl doctor --config /absolute/path/zubio.conf --json
 zubioctl status --config /absolute/path/zubio.conf
 zubioctl reload --config /absolute/path/zubio.conf
+zubioctl reopen-logs --config /absolute/path/zubio.conf
 ```
 
 `run` accepts `--config=PATH` too, including dash-leading filenames. It does not
@@ -31,9 +32,10 @@ requirement to serve traffic.
 | `doctor` | Adds redacted identity, certificate, storage, FD/thread/budget diagnostics | Local checks and planning observations; `service_health_checked: false` |
 | `status` | Parses disk config, connects to private Unix control socket | Daemon readiness/generation/counters at that instant |
 | `reload` | Requests preparation/publication from the startup config path | Only accepted when exit 0 and `reloaded: true` |
+| `reopen-logs` | Atomically reopens active file log descriptors (`O_NOFOLLOW`) and flushes/closes previous FDs | Confirmed when exit 0 and `reopened: true` (safe for `logrotate` `postrotate`) |
 | `run` | Preflights, binds listeners/control, starts serving | Live process; still needs readiness and application verification |
 
-`status` and `reload` print JSON directly; they have no `--json` option.
+`status`, `reload` and `reopen-logs` print JSON directly; they have no `--json` option.
 `doctor` has no `--schema-only` option. An invalid disk config can make either
 control command fail before connecting, while an older generation remains live.
 
@@ -44,6 +46,8 @@ control command fail before connecting, while an older generation remains live.
   warnings; a warning does not necessarily change exit 0.
 - `reload`: 0 accepted, 1 candidate refused, 2 bad invocation, 3 client/I/O failure.
   `reloaded: false` does not imply daemon shutdown.
+- `reopen-logs`: 0 reopened (`reopened: true`, `files: N`), 1 reopen failed
+  (`reopened: false`; previous FDs retained), 2 bad invocation, 3 client/I/O failure.
 - `status`: 0 received state; client/config/socket/I/O failure is normally 3.
 - `run`: malformed invocation is 2; startup/operational failure is 3. Check exact
   stderr and installed-version behavior, rather than guessing from a generic code.
@@ -61,7 +65,7 @@ report may have been partly created before an I/O error.
 The control socket is `runtime.directory/control.sock`, mode 0600 under a 0700
 service-owned directory. Operate it as the intended service identity. Never
 publish it through a route. For diagnosis only, its bounded protocol is a single
-`status\n` or `reload\n`, then a bounded JSON reply/EOF. A trusted operator with a
+`status\n`, `reload\n` or `reopen-logs\n`, then a bounded JSON reply/EOF. A trusted operator with a
 known runtime path can query `status\n` directly if invalid disk config prevents
 the normal CLI parsing; preserve access checks and deadlines. Fix the actual disk
 configuration before using normal lifecycle commands. Do not issue a speculative
@@ -114,7 +118,7 @@ Important status fields:
 | `frontend_workers`, `workers`, `handoff_rejected` | Worker queue/activity snapshots and intentional handoff shedding |
 | `requests`, `completed`, `partial`, `rejected` | Cumulative counters; cancelled/synthetic responses can be partial |
 | `accept_errors`, `accept_resource_errors`, `listeners_under_pressure`, `control_accept_errors` | Listener failure/recovery observations |
-| `dropped_logs`, TLS expiry fields | Lossy logging pressure and certificate validity observations |
+| `dropped_logs`, `dropped_file_logs`, `file_log_errors`, `file_log_sinks`, TLS expiry fields | Lossy stderr/file logging pressure, active file sinks and certificate validity observations |
 | `tarpit` | Separate synthetic slot/buffer/reputation state, when supported |
 
 Idle upstream sockets retain real socket/buffer reservations. Do not label a

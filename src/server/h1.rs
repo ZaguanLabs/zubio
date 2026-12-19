@@ -451,12 +451,29 @@ pub(super) async fn serve(
             Ok(Ok(Some(request))) => request,
             Ok(Ok(None)) => break,
             Ok(Err(status)) => {
-                state.reject_request(status, "http1");
+                let pending = super::file_log::PendingAccess::capture_malformed(
+                    &generation.file_logs,
+                    peer.local.port(),
+                    peer.peer.ip(),
+                    peer.peer.port(),
+                );
+                state.reject_request_logged(status, "http1", 0, pending.as_deref());
                 send_error(&mut io, &codec, &mut output, empty(status), &state, None).await?;
                 break;
             }
             Err(_) => {
-                state.reject_request(StatusCode::REQUEST_TIMEOUT, "http1");
+                let pending = super::file_log::PendingAccess::capture_malformed(
+                    &generation.file_logs,
+                    peer.local.port(),
+                    peer.peer.ip(),
+                    peer.peer.port(),
+                );
+                state.reject_request_logged(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "http1",
+                    0,
+                    pending.as_deref(),
+                );
                 send_error(
                     &mut io,
                     &codec,
@@ -470,10 +487,29 @@ pub(super) async fn serve(
             }
         };
         let mut response_policy = None;
+        let mut rejected_log = None;
         let request = convert(&request).and_then(|(method, uri, version, headers)| {
             // Reload retires this TLS identity and persistent connection. Never
             // reuse an old handshake to access a newly assigned site name.
             if state.generation_id.0.load(Ordering::Acquire) != generation.id {
+                if generation.file_logs.has_file_logs() {
+                    let vhost = crate::routing::hostname_cow(&headers, &uri, version).ok();
+                    rejected_log = super::file_log::PendingAccess::capture_rejected(
+                        &generation.file_logs,
+                        None,
+                        None,
+                        super::file_log::RequestInfo {
+                            vhost: vhost.as_deref().or(sni.as_deref()),
+                            local_port: peer.local.port(),
+                            client_ip: peer.peer.ip(),
+                            client_port: peer.peer.port(),
+                            method: &method,
+                            uri: &uri,
+                            version,
+                            headers: &headers,
+                        },
+                    );
+                }
                 return Err(StatusCode::MISDIRECTED_REQUEST);
             }
             RequestContext::begin(
@@ -487,12 +523,12 @@ pub(super) async fn serve(
                 version,
                 headers,
                 &mut response_policy,
+                &mut rejected_log,
             )
         });
         let mut context = match request {
             Ok(context) => context,
             Err(status) => {
-                state.reject_request(status, "http1");
                 // Only immutable preloaded `local_errors` (applied via `policy.apply`
                 // below) may be returned before request admission, matching HTTP/2.
                 // Never run blocking disk I/O or Markdown rendering outside quotas.
@@ -500,6 +536,24 @@ pub(super) async fn serve(
                 if let Some(policy) = &response_policy {
                     let _ = policy.apply(&mut response);
                 }
+                let body_bytes = match &response.payload {
+                    Payload::Bytes(data) => data.len() as u64,
+                    _ => 0,
+                };
+                if rejected_log.is_none() && generation.file_logs.has_file_logs() {
+                    rejected_log = super::file_log::PendingAccess::capture_malformed(
+                        &generation.file_logs,
+                        peer.local.port(),
+                        peer.peer.ip(),
+                        peer.peer.port(),
+                    );
+                }
+                state.reject_request_logged(
+                    response.status,
+                    "http1",
+                    body_bytes,
+                    rejected_log.as_deref(),
+                );
                 send_error(&mut io, &codec, &mut output, response, &state, None).await?;
                 break;
             }

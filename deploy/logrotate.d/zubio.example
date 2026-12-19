@@ -1,0 +1,40 @@
+# Example logrotate policy for Zubio Apache-compatible access and error logs.
+# Install as /etc/logrotate.d/zubio and adjust the unit/config path as needed.
+# For confirmed synchronous reopen (waits until old FDs are flushed and closed),
+# replace the postrotate systemctl call with:
+#   runuser -u zubio -- /usr/local/libexec/zubioctl reopen-logs --config /etc/zubio/zubio.conf >/dev/null
+/var/log/zubio/*access*.log /var/log/zubio/access.log {
+    daily
+    rotate 14
+    maxage 14
+    maxsize 100M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    dateext
+    dateformat -%Y%m%d
+    create 0640 zubio zubio
+    sharedscripts
+    postrotate
+        /usr/bin/systemctl kill -s USR1 zubio.service >/dev/null 2>&1 || true
+    endscript
+}
+
+/var/log/zubio/*error*.log /var/log/zubio/error.log {
+    weekly
+    rotate 5
+    maxage 35
+    maxsize 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    dateext
+    dateformat -%Y%m%d
+    create 0640 zubio zubio
+    sharedscripts
+    postrotate
+        /usr/bin/systemctl kill -s USR1 zubio.service >/dev/null 2>&1 || true
+    endscript
+}

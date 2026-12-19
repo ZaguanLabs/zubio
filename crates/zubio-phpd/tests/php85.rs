@@ -48,6 +48,21 @@ if ($action === 'session') {
 if ($action === 'headers') {
     http_response_code(201); header('Set-Cookie: first=1', false); header('Set-Cookie: second=2', false);
 }
+if ($action === 'hardening') {
+    $before = setlocale(LC_ALL, '0');
+    setlocale(LC_ALL, 'POSIX');
+    echo json_encode([
+        'pid' => getmypid(),
+        'locale_before' => $before,
+        'allow_url_include' => ini_get('allow_url_include'),
+        'opcache_loaded' => extension_loaded('Zend OPcache'),
+        'opcache_jit' => ini_get('opcache.jit'),
+        'opcache_jit_buffer_size' => ini_get('opcache.jit_buffer_size'),
+        'upload_tmp_dir' => ini_get('upload_tmp_dir'),
+        'session_save_path' => ini_get('session.save_path'),
+    ], JSON_THROW_ON_ERROR);
+    return;
+}
 $result = [
     'version' => PHP_VERSION, 'sapi' => PHP_SAPI, 'pid' => getmypid(),
     'executed' => __FILE__,
@@ -827,5 +842,101 @@ async fn real_php85_trusted_context_authorization_and_cancellation() -> io::Resu
     .await?;
     sleep(Duration::from_millis(300)).await;
     assert_eq!(fixture.get("/").await?.status, 200);
+    fixture.finish().await
+}
+
+fn count_files_recursive(path: &std::path::Path) -> io::Result<usize> {
+    let mut count = 0;
+    if !path.exists() {
+        return Ok(0);
+    }
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            count += count_files_recursive(&entry.path())?;
+        } else {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+#[tokio::test]
+#[ignore = "requires explicitly built PHP 8.5 embed SAPI worker with session support"]
+async fn real_php85_hardening_resets_locale_disables_jit_and_cleans_aborted_uploads()
+-> io::Result<()> {
+    let fixture = Fixture::start().await?;
+    let first = json(&fixture.get("/?action=hardening").await?)?;
+    assert_eq!(first["locale_before"], "C");
+    assert!(matches!(
+        first["allow_url_include"].as_str(),
+        Some("" | "0")
+    ));
+    if first["opcache_loaded"] == true {
+        assert_eq!(first["opcache_jit"], "disable");
+        assert_eq!(first["opcache_jit_buffer_size"], "0");
+    }
+    let upload_dir = first["upload_tmp_dir"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("missing upload_tmp_dir"))?;
+    let session_dir = first["session_save_path"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("missing session.save_path"))?;
+    assert_ne!(upload_dir, session_dir);
+    assert!(
+        upload_dir.starts_with(fixture.root.join("uploads").to_string_lossy().as_ref()),
+        "upload_tmp_dir not isolated under uploads/: {upload_dir}"
+    );
+    // Reused worker must reset locale back to C on subsequent requests.
+    let second = json(&fixture.get("/?action=hardening").await?)?;
+    assert_eq!(second["pid"], first["pid"]);
+    assert_eq!(second["locale_before"], "C");
+
+    // Seed an active session in state_directory to verify upload cleanup preserves sessions.
+    let session_resp = fixture.get("/?action=session").await?;
+    assert_eq!(json(&session_resp)?["counter"], 1);
+    let session_headers = std::str::from_utf8(&session_resp.headers).map_err(io::Error::other)?;
+    let cookie = session_headers
+        .lines()
+        .find_map(|line| line.strip_prefix("Set-Cookie: "))
+        .and_then(|value| value.split(';').next())
+        .ok_or_else(|| io::Error::other("session cookie absent"))?
+        .to_owned();
+
+    let multipart = b"--zphabort\r\nContent-Disposition: form-data; name=\"payload\"; filename=\"aborted.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n0123456789abcdef\r\n--zphabort--\r\n";
+
+    // Output overflow (die() inside SAPI callback during php_execute_script) must leave zero temp files.
+    let overflow = fixture
+        .request(
+            "POST",
+            "/?action=overflow",
+            "multipart/form-data; boundary=zphabort",
+            "",
+            multipart,
+        )
+        .await?;
+    assert_eq!(overflow.status, 502);
+    assert_eq!(count_files_recursive(&fixture.root.join("uploads"))?, 0);
+
+    // Timeout (SIGKILL by supervisor during active request) must also leave zero temp files.
+    sleep(Duration::from_millis(300)).await;
+    let stalled = fixture
+        .request(
+            "POST",
+            "/?action=stall",
+            "multipart/form-data; boundary=zphabort",
+            "",
+            multipart,
+        )
+        .await?;
+    assert_eq!(stalled.status, 504);
+    assert_eq!(count_files_recursive(&fixture.root.join("uploads"))?, 0);
+
+    // Session state in state_directory survived both upload cleanups.
+    sleep(Duration::from_millis(300)).await;
+    let continued = fixture
+        .request("GET", "/?action=session", "", &cookie, &[])
+        .await?;
+    assert_eq!(json(&continued)?["counter"], 2);
     fixture.finish().await
 }

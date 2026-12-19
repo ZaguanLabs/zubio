@@ -7,16 +7,16 @@ use std::{
 };
 
 use super::{
-    Access, AgentPolicy, Balancer, BalancerMember, BasicAuth, ClientIp, ClientIpHeader, Document,
-    Endpoint, ErrorDocument, FastcgiEnvironment, FastcgiResponseBuffering, FastcgiRewrite,
-    FastcgiServerName, Handler, HeaderOperation, HealthCheck, HealthMethod, HttpProtocols, Limits,
-    Listener, LocalError, Logging, MarkdownHtml, MimeMode, Pool, PrefixMatch, ProxyAuthority,
-    ProxyMimeTable, ProxyReverse, ProxyTarget, QueryGuard, ReadOnly, RedirectAuthority,
-    RedirectQuery, ResponseHeader, Route, Runtime, Site, SiteLimits, Spanned, StaticFallback,
-    StaticRepresentation, TarpitLimits, Tls, TlsCipher, TlsCrypto, TlsSessions, TlsVersions,
-    TunnelKind, UploadOverrides, UploadPolicy, Upstream, UpstreamProtocol, UpstreamTls,
-    UpstreamTunnel, UrlAccess, UrlMatch, UrlRequirement, blocking_tasks, cache_control,
-    frontend_workers, index_files, redirect_status,
+    Access, AccessLogFile, AccessLogFormat, AgentPolicy, Balancer, BalancerMember, BasicAuth,
+    ClientIp, ClientIpHeader, Document, Endpoint, ErrorDocument, FastcgiEnvironment,
+    FastcgiResponseBuffering, FastcgiRewrite, FastcgiServerName, Handler, HeaderOperation,
+    HealthCheck, HealthMethod, HttpProtocols, Limits, Listener, LocalError, Logging, MarkdownHtml,
+    MimeMode, Pool, PrefixMatch, ProxyAuthority, ProxyMimeTable, ProxyReverse, ProxyTarget,
+    QueryGuard, ReadOnly, RedirectAuthority, RedirectQuery, ResponseHeader, Route, Runtime, Site,
+    SiteAccessLog, SiteErrorLog, SiteLimits, Spanned, StaticFallback, StaticRepresentation,
+    TarpitLimits, Tls, TlsCipher, TlsCrypto, TlsSessions, TlsVersions, TunnelKind, UploadOverrides,
+    UploadPolicy, Upstream, UpstreamProtocol, UpstreamTls, UpstreamTunnel, UrlAccess, UrlMatch,
+    UrlRequirement, blocking_tasks, cache_control, frontend_workers, index_files, redirect_status,
     syntax::{Stmt, SyntaxError, Word, parse_ast},
     worker_queue_capacity,
 };
@@ -307,15 +307,72 @@ fn parse_runtime(stmts: &[Stmt]) -> PResult<Runtime> {
     })
 }
 
+fn parse_access_log_file(stmt: &Stmt, default_format: AccessLogFormat) -> PResult<AccessLogFile> {
+    let path = PathBuf::from(&one_arg(stmt)?.value);
+    let mut format = None;
+    let mut include_query = None;
+    if let Some(sub) = &stmt.block {
+        let mut seen = BTreeSet::new();
+        for s in sub {
+            let skw = directive_name(s)?;
+            no_block(s)?;
+            mark_seen(&mut seen, skw, s)?;
+            let arg = one_arg(s)?;
+            match skw {
+                "format" => {
+                    if arg.quoted {
+                        return Err(SyntaxError::new(
+                            "access_log format must be an unquoted keyword: vcombined, combined, or common",
+                            arg.span.clone(),
+                        ));
+                    }
+                    format = Some(match arg.value.as_str() {
+                        "vcombined" => AccessLogFormat::VCombined,
+                        "combined" => AccessLogFormat::Combined,
+                        "common" => AccessLogFormat::Common,
+                        _ => {
+                            return Err(SyntaxError::new(
+                                "unknown access_log format; expected vcombined, combined, or common",
+                                arg.span.clone(),
+                            ));
+                        }
+                    });
+                }
+                "include_query" => include_query = Some(parse_bool(arg)?),
+                _ => {
+                    return Err(SyntaxError::new(
+                        "unknown directive in access_log block",
+                        s.keyword.span.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(AccessLogFile {
+        path,
+        format: format.unwrap_or(default_format),
+        include_query,
+    })
+}
+
 fn parse_logging(stmts: &[Stmt]) -> PResult<Logging> {
     let mut logging = Logging::default();
     let mut seen = BTreeSet::new();
     for stmt in stmts {
         let kw = directive_name(stmt)?;
-        no_block(stmt)?;
         mark_seen(&mut seen, kw, stmt)?;
         match kw {
-            "access" => logging.access = parse_bool(one_arg(stmt)?)?,
+            "access" => {
+                no_block(stmt)?;
+                logging.access = parse_bool(one_arg(stmt)?)?;
+            }
+            "access_log" => {
+                logging.access_log = Some(parse_access_log_file(stmt, AccessLogFormat::VCombined)?);
+            }
+            "error_log" => {
+                no_block(stmt)?;
+                logging.error_log = Some(PathBuf::from(&one_arg(stmt)?.value));
+            }
             _ => {
                 return Err(SyntaxError::new(
                     "unknown directive in logging block",
@@ -821,6 +878,9 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
     let mut access = None;
     let mut url_access = Vec::new();
     let mut response_headers = Vec::new();
+    let mut access_log = None;
+    let mut access_log_query = None;
+    let mut error_log = None;
     let mut routes = Vec::new();
 
     for child in body {
@@ -992,6 +1052,30 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
             "header" => {
                 response_headers.push(parse_response_header(child)?);
             }
+            "access_log" => {
+                let arg = one_arg(child)?;
+                let value = if !arg.quoted && arg.value == "off" {
+                    no_block(child)?;
+                    SiteAccessLog::Off
+                } else {
+                    SiteAccessLog::File(parse_access_log_file(child, AccessLogFormat::Combined)?)
+                };
+                set_once(&mut access_log, value, child)?;
+            }
+            "access_log_query" => {
+                no_block(child)?;
+                set_once(&mut access_log_query, parse_bool(one_arg(child)?)?, child)?;
+            }
+            "error_log" => {
+                no_block(child)?;
+                let arg = one_arg(child)?;
+                let value = if !arg.quoted && arg.value == "off" {
+                    SiteErrorLog::Off
+                } else {
+                    SiteErrorLog::File(PathBuf::from(&arg.value))
+                };
+                set_once(&mut error_log, value, child)?;
+            }
             "route" | "exact" => {
                 let route = parse_route(child)?;
                 routes.push(Spanned::new(route, child.span.clone()));
@@ -1027,6 +1111,9 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
         access: access.unwrap_or_default(),
         url_access,
         response_headers,
+        access_log,
+        access_log_query,
+        error_log,
         routes,
     })
 }
@@ -1430,6 +1517,7 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
     let mut upload = None;
     let mut access = None;
     let mut response_headers = Vec::new();
+    let mut access_log_query = None;
     let mut handler: Option<Handler> = None;
 
     for child in body {
@@ -1454,6 +1542,10 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
                 set_once(&mut access, parse_access(require_block(child)?)?, child)?;
             }
             "header" => response_headers.push(parse_response_header(child)?),
+            "access_log_query" => {
+                no_block(child)?;
+                set_once(&mut access_log_query, parse_bool(one_arg(child)?)?, child)?;
+            }
             "static" => set_once(&mut handler, parse_static_handler(child)?, child)?,
             "proxy" => set_once(&mut handler, parse_proxy_handler(child)?, child)?,
             "apache_fallback" => {
@@ -1504,6 +1596,7 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
         upload: upload.unwrap_or_default(),
         access: access.unwrap_or_default(),
         response_headers,
+        access_log_query,
         handler,
     })
 }

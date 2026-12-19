@@ -118,6 +118,9 @@ impl Worker {
         if &complete != b"ZPW3END\0" {
             return Err(invalid());
         }
+        if is_multipart(&head.request.content_type) {
+            self.clear_uploads();
+        }
         self.transfer_reservation.take();
         self.requests += 1;
         Ok((response, body))

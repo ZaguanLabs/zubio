@@ -23,11 +23,12 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 const FAKE: &str = r#"#!/usr/bin/python3
 import json, os, struct, sys, time
 state = sys.argv[4]
+upload_dir = next((arg[17:] for arg in sys.argv[5:] if arg.startswith('--upload-tmp-dir=')), state)
 spooled = any(arg.startswith('--spool-body-bytes=') for arg in sys.argv)
 magic = b'ZPH3' if spooled else b'ZPH2'
 pid = os.getpid()
 with open(os.path.join(state, 'starting-'+str(pid)), 'w') as marker:
-    json.dump({'time': time.monotonic(), 'script': sys.argv[2], 'name': sys.argv[3], 'live': 1 + sum(os.path.exists('/proc/'+name[8:]) for name in os.listdir(state) if name.startswith('started-') and name != 'started-'+str(pid))}, marker)
+    json.dump({'time': time.monotonic(), 'script': sys.argv[2], 'name': sys.argv[3], 'upload_dir': upload_dir, 'live': 1 + sum(os.path.exists('/proc/'+name[8:]) for name in os.listdir(state) if name.startswith('started-') and name != 'started-'+str(pid))}, marker)
 os.rename(os.path.join(state, 'starting-'+str(pid)), os.path.join(state, 'started-'+str(pid)))
 with open(os.path.join(state, 'startup-mode')) as file: mode = file.read()
 with open(os.path.join(state, 'startup-delay')) as file: time.sleep(float(file.read()))
@@ -44,6 +45,17 @@ def exact(n):
         if not part: sys.exit(0)
         data.extend(part)
     return data
+def plant_orphan():
+    with open(os.path.join(upload_dir, 'phpORPHAN-' + str(pid)), 'wb') as f:
+        f.write(b'orphaned-upload-bytes')
+    nested = os.path.join(upload_dir, 'nested')
+    os.makedirs(nested, mode=0o700, exist_ok=True)
+    with open(os.path.join(nested, 'child'), 'wb') as f:
+        f.write(b'nested')
+    sentinel = os.path.join(state, 'outside-sentinel')
+    link = os.path.join(upload_dir, 'escape-link')
+    if os.path.exists(sentinel) and not os.path.lexists(link):
+        os.symlink(sentinel, link)
 sys.stdout.buffer.write(b'ZPW3RDY\x00' if spooled else b'ZPW1RDY\x00'); sys.stdout.buffer.flush()
 with open(os.path.join(state, 'ready-'+str(pid)), 'w') as marker: marker.write('ready')
 count = 0
@@ -59,6 +71,15 @@ while True:
         del meta[:4+size]
     count += 1
     with open(os.path.join(state, 'requests-'+str(pid)), 'w') as marker: marker.write(str(count))
+    if fields[1] == b'/upload-orphan':
+        plant_orphan()
+    if fields[1] == b'/upload-crash':
+        plant_orphan()
+        os._exit(9)
+    if fields[1] == b'/upload-stall':
+        plant_orphan()
+        with open(os.path.join(sys.argv[4], 'executing'), 'w') as marker: marker.write(str(os.getpid()))
+        time.sleep(60)
     if fields[1].endswith(b'/stall'):
         with open(os.path.join(sys.argv[4], 'executing'), 'w') as marker: marker.write(str(os.getpid()))
         time.sleep(60)
@@ -949,5 +970,151 @@ async fn client_expected_uid_mismatch_does_not_execute_or_reuse_a_request() -> i
     let b = String::from_utf8(second.body).map_err(io::Error::other)?;
     assert_eq!(a.split(':').next(), b.split(':').next());
     assert!(b.ends_with(":2"));
+    fixture.finish().await
+}
+
+#[tokio::test]
+async fn upload_temp_directories_are_isolated_and_cleaned_across_crashes_kills_and_startup()
+-> io::Result<()> {
+    let fixture = Fixture::start(100).await?;
+    let state = fixture.root.join("isolated-state");
+    std::fs::create_dir(&state)?;
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))?;
+    let sentinel = state.join("outside-sentinel");
+    std::fs::write(&sentinel, "do-not-delete")?;
+    let session = state.join("sess_keep");
+    std::fs::write(&session, "session-data")?;
+    std::fs::write(state.join("startup-mode"), "ready")?;
+    std::fs::write(state.join("startup-delay"), "0")?;
+    // Seed stale crash artifacts and a symlink escape inside uploads before startup.
+    let uploads = state.join("uploads");
+    std::fs::create_dir(&uploads)?;
+    std::fs::set_permissions(&uploads, std::fs::Permissions::from_mode(0o700))?;
+    let stale_slot = uploads.join("w-999");
+    std::fs::create_dir(&stale_slot)?;
+    std::fs::write(stale_slot.join("phpSTALE"), "stale")?;
+    std::os::unix::fs::symlink(&sentinel, stale_slot.join("escape"))?;
+
+    let socket = fixture.root.join("uploads-test.sock");
+    let config = Config {
+        socket: socket.clone(),
+        state_directory: Some(state.clone()),
+        create_state_directory: false,
+        transfers: None,
+        frontend_uid: None,
+        worker: fixture.root.join("worker.py"),
+        extensions: vec![],
+        document_root: fixture.root.clone(),
+        script: "index.php".into(),
+        script_name: "/index.php".into(),
+        path_info: false,
+        entrypoints: vec![],
+        workers: 1,
+        warm_spare: false,
+        clients: 4,
+        admission_timeout: Duration::from_secs(1),
+        execution_timeout: Duration::from_millis(300),
+        delivery_timeout: Duration::from_secs(1),
+        max_requests: 100,
+    };
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(run(config.clone(), stop.clone()));
+    for _ in 0..200 {
+        if socket.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert!(socket.exists());
+    // Startup swept stale upload slot without following symlink or touching sessions.
+    assert!(!stale_slot.exists());
+    assert_eq!(std::fs::read_to_string(&sentinel)?, "do-not-delete");
+    assert_eq!(std::fs::read_to_string(&session)?, "session-data");
+
+    // A reused worker leaving a file after a multipart request is immediately swept.
+    let mut stream = UnixStream::connect(&socket).await?;
+    Request {
+        method: "POST".into(),
+        target: "/upload-orphan".into(),
+        content_type: "multipart/form-data; boundary=z".into(),
+        cookie: String::new(),
+        host: "example.test".into(),
+        context: context(),
+        body: b"x".to_vec(),
+    }
+    .write(&mut stream)
+    .await?;
+    zubio_phpd::protocol::commit(&mut stream).await?;
+    let first = timeout(Duration::from_secs(2), Response::read(&mut stream)).await??;
+    assert_eq!(first.status, 200);
+    let slot_dirs: Vec<PathBuf> = std::fs::read_dir(&uploads)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(slot_dirs.len(), 1);
+    assert_eq!(std::fs::read_dir(&slot_dirs[0])?.count(), 0);
+    assert_eq!(std::fs::read_to_string(&sentinel)?, "do-not-delete");
+    assert_eq!(std::fs::read_to_string(&session)?, "session-data");
+
+    // Abrupt worker crash removes its orphaned upload files and slot directory.
+    let mut stream = UnixStream::connect(&socket).await?;
+    Request {
+        method: "POST".into(),
+        target: "/upload-crash".into(),
+        content_type: "multipart/form-data; boundary=z".into(),
+        cookie: String::new(),
+        host: "example.test".into(),
+        context: context(),
+        body: b"x".to_vec(),
+    }
+    .write(&mut stream)
+    .await?;
+    zubio_phpd::protocol::commit(&mut stream).await?;
+    assert_eq!(
+        timeout(Duration::from_secs(2), Response::read(&mut stream))
+            .await??
+            .status,
+        502
+    );
+    assert_eq!(std::fs::read_dir(&uploads)?.count(), 0);
+    assert_eq!(std::fs::read_to_string(&sentinel)?, "do-not-delete");
+    assert_eq!(std::fs::read_to_string(&session)?, "session-data");
+
+    // Timeout (SIGKILL) also sweeps orphaned upload files and removes the slot directory.
+    sleep(Duration::from_millis(300)).await;
+    let mut stream = UnixStream::connect(&socket).await?;
+    Request {
+        method: "POST".into(),
+        target: "/upload-stall".into(),
+        content_type: "multipart/form-data; boundary=z".into(),
+        cookie: String::new(),
+        host: "example.test".into(),
+        context: context(),
+        body: b"x".to_vec(),
+    }
+    .write(&mut stream)
+    .await?;
+    zubio_phpd::protocol::commit(&mut stream).await?;
+    assert_eq!(
+        timeout(Duration::from_secs(2), Response::read(&mut stream))
+            .await??
+            .status,
+        504
+    );
+    assert_eq!(std::fs::read_dir(&uploads)?.count(), 0);
+    assert_eq!(std::fs::read_to_string(&sentinel)?, "do-not-delete");
+    assert_eq!(std::fs::read_to_string(&session)?, "session-data");
+
+    stop.cancel();
+    task.await??;
+
+    // A symlinked uploads directory inside state_directory must fail startup closed.
+    std::fs::remove_dir(&uploads)?;
+    std::os::unix::fs::symlink(&fixture.root, &uploads)?;
+    let mut bad = config;
+    bad.socket = fixture.root.join("uploads-symlink.sock");
+    assert!(run(bad.clone(), CancellationToken::new()).await.is_err());
+    assert!(!bad.socket.exists());
+
     fixture.finish().await
 }

@@ -1,0 +1,7 @@
+# Optional drop-in when Apache-compatible file logs (`access_log` / `error_log`)
+# are enabled under /var/log/zubio.
+# Install as /etc/systemd/system/zubio.service.d/file-logs.conf.
+[Service]
+LogsDirectory=zubio
+LogsDirectoryMode=0750
+ReadWritePaths=/var/log/zubio

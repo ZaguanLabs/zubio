@@ -386,6 +386,7 @@ chdir={directory}/app
                             'memory_limit': '128M', 'post_max_size': '1M', 'upload_max_filesize': '1M',
                             'max_execution_time': '0', 'output_buffering': '0', 'variables_order': 'GPCS',
                             'expose_php': '0', 'register_argc_argv': '0', 'display_errors': '0', 'log_errors': '0',
+                            'allow_url_include': '0', 'opcache.jit': 'disable', 'opcache.jit_buffer_size': '0',
                             'session.save_path': str(directory / 'state'), 'upload_tmp_dir': str(directory / 'state'),
                             'cgi.fix_pathinfo': '0'}.items()))
                         command = [artifacts['fpm'], '-n', '-F', '-y', config]

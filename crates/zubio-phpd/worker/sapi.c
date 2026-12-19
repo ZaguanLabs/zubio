@@ -6,11 +6,13 @@
 #include <php.h>
 #include <php_main.h>
 #include <php_variables.h>
+#include <rfc1867.h>
 #include <SAPI.h>
 #include <Zend/zend_signal.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/openat2.h>
+#include <locale.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -33,7 +35,12 @@ static int spool_fd = -1, request_fd = -1, response_fd = -1;
 static unsigned transfer_limit;
 /* 13 fixed fields, followed by at most 32 name/value pairs. */
 static char *fields[77], *query, *script_path, *script_name, *document_root;
+static const char *upload_tmp_dir;
 static int path_info_enabled;
+static int request_started, request_shutting_down, aborting, cleaning_up;
+static FILE *script_file;
+static zend_file_handle script_handle;
+static int script_handle_init;
 static char path_info[8193], php_self[8193];
 static size_t header_count;
 static char environment_names[32][134];
@@ -41,7 +48,16 @@ static unsigned char *request_body, response_body[BODY_MAX], response_headers[ME
 static size_t request_length, request_offset, response_length, headers_length;
 static unsigned response_status;
 
+static void cleanup_uploads(void) {
+    if (request_started && !cleaning_up) {
+        cleaning_up = 1;
+        if (SG(rfc1867_uploaded_files)) {
+            destroy_uploaded_files_hash();
+        }
+    }
+}
 static _Noreturn void fail_at(int line) {
+    cleanup_uploads();
     /* Source location only: never emit PHP errors, input values or application data. */
     dprintf(STDERR_FILENO, "PHP worker boundary failure at line %d\n", line);
     _exit(74);
@@ -261,6 +277,7 @@ static int read_request(void) {
     return 1;
 }
 static size_t output(const char *data, size_t length) {
+    if (aborting) return length;
     if (length > (transfer_limit ? transfer_limit : BODY_MAX) - response_length) die();
     if (transfer_limit) file_write(response_fd, data, length);
     else memcpy(response_body + response_length, data, length);
@@ -316,6 +333,7 @@ static void register_variables(zval *array) {
     /* No inherited environment or arbitrary HTTP_* fields, including HTTP_PROXY. */
 }
 static int send_headers(sapi_headers_struct *headers) {
+    if (aborting) return SAPI_HEADER_SENT_SUCCESSFULLY;
     if (headers->http_response_code < 200 || headers->http_response_code > 599) die();
     response_status = (unsigned)headers->http_response_code;
     zend_llist_position pos;
@@ -404,8 +422,8 @@ static int open_beneath(int dir, const char *path, int directory) {
     return fd;
 }
 int main(int argc, char **argv) {
-    if (argc < 5 || argc > 24 || geteuid() == 0 || argv[1][0] != '/' || argv[2][0] == '/' ||
-        strpbrk(argv[4], "\"\\\r\n")) die();
+    if (argc < 5 || argc > 25 || geteuid() == 0 || argv[1][0] != '/' || argv[2][0] == '/' ||
+        strpbrk(argv[4], "\"\\\r\n") || !setlocale(LC_ALL, "C")) die();
     pid_t parent = getppid();
     if (parent == 1 || prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent ||
         prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) die();
@@ -444,6 +462,14 @@ int main(int argc, char **argv) {
             spool_fd = open_beneath(AT_FDCWD, argv[i] + 18, 1);
             struct stat st;
             if (fstat(spool_fd, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) die();
+        } else if (!strncmp(argv[i], "--upload-tmp-dir=", 17)) {
+            if (upload_tmp_dir || argv[i][17] != '/' || strlen(argv[i] + 17) > 4096 ||
+                strpbrk(argv[i] + 17, "\"\\\r\n")) die();
+            int dir_fd = open_beneath(AT_FDCWD, argv[i] + 17, 1);
+            struct stat st;
+            if (fstat(dir_fd, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077)) die();
+            close(dir_fd);
+            upload_tmp_dir = argv[i] + 17;
         }
     }
     if (!!transfer_limit != (spool_fd != -1)) die();
@@ -452,12 +478,18 @@ int main(int argc, char **argv) {
         "html_errors=0\ndisplay_errors=0\nlog_errors=0\nexpose_php=0\n"
         "memory_limit=128M\nmax_execution_time=0\nmax_input_time=-1\n"
         "register_argc_argv=0\nvariables_order=GPCS\nenable_dl=0\n"
+        "allow_url_include=0\nopcache.jit=disable\nopcache.jit_buffer_size=0\n"
         "output_buffering=0\nimplicit_flush=0\npost_max_size=%u\nupload_max_filesize=%u\n"
-        "session.save_path=\"%s\"\nupload_tmp_dir=\"%s\"\n", transfer_limit ? transfer_limit : BODY_MAX, transfer_limit ? transfer_limit : BODY_MAX, argv[4], argv[4]) < 0) die();
+        "session.save_path=\"%s\"\nupload_tmp_dir=\"%s\"\n",
+        transfer_limit ? transfer_limit : BODY_MAX,
+        transfer_limit ? transfer_limit : BODY_MAX,
+        argv[4], upload_tmp_dir ? upload_tmp_dir : argv[4]) < 0) die();
     int extension_fds[16];
     size_t extension_count = 0;
     for (int i = 5; i < argc; i++) {
-        if (!strncmp(argv[i], "--spool-body-bytes=", 19) || !strncmp(argv[i], "--spool-directory=", 18)) continue;
+        if (!strncmp(argv[i], "--spool-body-bytes=", 19) ||
+            !strncmp(argv[i], "--spool-directory=", 18) ||
+            !strncmp(argv[i], "--upload-tmp-dir=", 17)) continue;
         if (!strcmp(argv[i], "--path-info")) {
             if (path_info_enabled) die();
             path_info_enabled = 1;
@@ -488,14 +520,14 @@ int main(int argc, char **argv) {
     /* Worker-pipe ABI 1, distinct from ZPH2 frontend request framing. */
     write_all(transfer_limit ? "ZPW3RDY\0" : "ZPW1RDY\0", 8);
     while (read_request()) {
-        if (clearenv() || fchdir(root_fd)) die();
+        if (clearenv() || fchdir(root_fd) || !setlocale(LC_ALL, "C")) die();
         umask(0077);
         /* A retained root and atomic regular-file open select the executed descriptor. */
         int fd = open_beneath(root_fd, argv[2], 0);
         struct stat st;
         if (fstat(fd, &st) || !S_ISREG(st.st_mode)) die();
-        FILE *file = fdopen(fd, "rb");
-        if (!file) die();
+        script_file = fdopen(fd, "rb");
+        if (!script_file) die();
         SG(server_context) = (void *)1;
         SG(options) |= SAPI_OPTION_NO_CHDIR;
         SG(sapi_headers).http_response_code = 200;
@@ -507,19 +539,56 @@ int main(int argc, char **argv) {
         SG(request_info).path_translated = script_path;
         SG(request_info).proto_num = !strcmp(fields[6], "HTTP/1.0") ? 1000 : !strcmp(fields[6], "HTTP/2.0") ? 2000 : 1001;
         SG(request_info).headers_only = !strcmp(fields[0], "HEAD");
+        SG(rfc1867_uploaded_files) = NULL;
+        aborting = 0;
+        cleaning_up = 0;
+        request_started = 0;
+        request_shutting_down = 0;
+        script_handle_init = 0;
         struct itimerval cpu_limit = {{0, 0}, {30, 0}};
         struct itimerval cpu_clear = {{0, 0}, {0, 0}};
         signal(SIGPROF, SIG_DFL);
         if (setitimer(ITIMER_PROF, &cpu_limit, NULL) != 0) die();
         zend_first_try {
             php_handle_auth_data(*fields[12] ? fields[12] : NULL);
-            if (php_request_startup() != SUCCESS) die();
-            zend_file_handle handle;
-            zend_stream_init_fp(&handle, file, script_path);
-            php_execute_script(&handle);
-            zend_destroy_file_handle(&handle);
+            request_started = 1;
+            if (php_request_startup() != SUCCESS) {
+                /* CVE-2024-8928 defense: always run request shutdown when startup fails
+                 * partway so multipart upload temporary files are unlinked before exit. */
+                aborting = 1;
+                request_shutting_down = 1;
+                fclose(script_file);
+                script_file = NULL;
+                php_request_shutdown(NULL);
+                request_started = 0;
+                die();
+            }
+            zend_stream_init_fp(&script_handle, script_file, script_path);
+            script_file = NULL;
+            script_handle_init = 1;
+            php_execute_script(&script_handle);
+            zend_destroy_file_handle(&script_handle);
+            script_handle_init = 0;
+            request_shutting_down = 1;
             php_request_shutdown(NULL);
-        } zend_catch { die(); } zend_end_try();
+            request_started = 0;
+        } zend_catch {
+            aborting = 1;
+            if (script_file) {
+                fclose(script_file);
+                script_file = NULL;
+            }
+            if (script_handle_init) {
+                zend_destroy_file_handle(&script_handle);
+                script_handle_init = 0;
+            }
+            if (request_started && !request_shutting_down) {
+                request_shutting_down = 1;
+                php_request_shutdown(NULL);
+                request_started = 0;
+            }
+            die();
+        } zend_end_try();
         if (setitimer(ITIMER_PROF, &cpu_clear, NULL) != 0) die();
         if (!headers_length) die();
         unsigned char frame[16] = {'Z','P','H','2',2,0,0,0};
@@ -541,7 +610,8 @@ int main(int argc, char **argv) {
             request_fd = response_fd = -1;
         } else write_all(response_body, response_length);
         for (size_t i = 0; i < 13 + 2*header_count; i++) { free(fields[i]); fields[i] = NULL; }
-        free(query); free(request_body);
+        free(query); query = NULL;
+        free(request_body); request_body = NULL;
         memset(&SG(request_info), 0, sizeof(SG(request_info)));
         SG(server_context) = NULL;
         /* Supervisor retains worker disk reservations until physical close and cleanup. */

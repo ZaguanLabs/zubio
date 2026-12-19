@@ -151,6 +151,14 @@ enum Input {
     Spool(spool::Spool),
 }
 
+struct FpmErrorLogTarget {
+    state: Arc<State>,
+    table_id: u64,
+    sink: super::file_log::SinkId,
+    client: std::net::SocketAddr,
+    vhost: String,
+}
+
 struct Writing {
     task: tokio::task::JoinHandle<()>,
     error: Arc<AtomicU16>,
@@ -158,6 +166,7 @@ struct Writing {
     ended: CancellationToken,
     stderr: AtomicU64,
     request_id: u64,
+    file_error: Option<Box<FpmErrorLogTarget>>,
 }
 impl Drop for Writing {
     fn drop(&mut self) {
@@ -165,6 +174,17 @@ impl Drop for Writing {
         let bytes = self.stderr.load(Ordering::Relaxed);
         if bytes > 0 {
             tracing::warn!(target: "zubio", event = "fpm_stderr", request_id = self.request_id, bytes);
+            if let Some(target) = &self.file_error {
+                let vhost = (!target.vhost.is_empty()).then_some(target.vhost.as_str());
+                target.state.file_logs.emit_error(
+                    target.table_id,
+                    target.sink,
+                    super::file_log::ErrorLevel::Warn,
+                    Some(target.client),
+                    vhost,
+                    &format!("fpm_stderr bytes={bytes}"),
+                );
+            }
         }
     }
 }
@@ -424,6 +444,20 @@ pub(super) async fn respond(
             ended.cancel();
         })
     };
+    let file_error = context
+        .generation
+        .file_logs
+        .site_plan(context.site)
+        .and_then(|plan| plan.error)
+        .map(|sink| {
+            Box::new(FpmErrorLogTarget {
+                state: state.clone(),
+                table_id: context.generation.file_logs.table_id(),
+                sink,
+                client: std::net::SocketAddr::new(context.client_ip, context.endpoints.peer.port()),
+                vhost: context.host.clone(),
+            })
+        });
     let writing = Writing {
         task: writing,
         error,
@@ -431,6 +465,7 @@ pub(super) async fn respond(
         ended,
         stderr: AtomicU64::new(0),
         request_id: context.lease.id,
+        file_error,
     };
     let mut decoder = headers::Decoder::new(
         state.limits.header_bytes as usize,

@@ -18,8 +18,10 @@ servers before removing them. Preserve applications and explicitly retire only
 approved inherited package routes during migration.
 
 This skill is self-contained for ordinary administration. Source details below
-were checked against the repository on **2026-12-11**, including its strict native
-`.conf` configuration format (`zubio.conf`) and current hardening/performance work.
+were checked against the repository on **2026-12-19**, including its strict native
+`.conf` configuration format (`zubio.conf`), optional Apache-compatible file
+logging (`access_log` / `error_log` + `zubioctl reopen-logs`), and current
+hardening/performance work.
 They do not establish what is installed on a particular host. Examples use
 synthetic names and paths.
 
@@ -44,7 +46,7 @@ The four current executables have distinct jobs:
 | Executable | Responsibility |
 | --- | --- |
 | `zubio` | `run --config PATH`; owns serving, startup preflight and reload validation |
-| `zubioctl` | `check`, `doctor`, private `status`, confirmed `reload` |
+| `zubioctl` | `check`, `doctor`, private `status`, confirmed `reload`, `reopen-logs` |
 | `zubio-migrate` | Conservative Apache/nginx inspection and staging export |
 | `zubio-verify` | Explicit, bounded comparison of two approved endpoints |
 
@@ -92,10 +94,18 @@ and current task scope instead of treating roadmap or UAT prose as capability.
 - `status` reports private local state through `runtime.directory/control.sock`.
   It is not a public health endpoint. Both status and reload first parse the
   on-disk config; invalid files can prevent the client reaching a healthy daemon.
-- Site/route/certificate changes can reload transactionally. Listener, runtime,
+- Site/route/certificate/logging changes can reload transactionally. Listener, runtime,
   **any global limits**, worker/queue, and executable changes require restart.
   A refused reload retains the previous generation; it does not repair the file
   on disk. Confirm `reloaded: true`, generation advancement and fresh connections.
+  For log rotation without reload/restart, use `zubioctl reopen-logs` (or `SIGUSR1`).
+- Optional Apache-compatible `access_log` (`vcombined`, `combined`, `common`) and
+  `error_log` file sinks run on one lazy bounded lossy background thread (`zubio-log`).
+  Query strings are stripped by default (`include_query false`), client IPs use the
+  trusted `client_ip` policy, credentials are never logged (`%u` is `-`), and all
+  untrusted fields are escaped/capped. Log paths must be confined non-symlink
+  regular files in non-world-writable directories outside document/runtime/spool
+  roots; `check` and `doctor` verify them read-only without creating files.
 - Keep runtime storage private (0700, service-owned) and outside document roots.
   Put configuration, certificates and application sockets outside runtime storage.
   Service stop can remove runtime contents. Never delete/replace an active

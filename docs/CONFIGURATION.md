@@ -847,22 +847,99 @@ request/generation/site IDs, status, elapsed time, completion and body bytes
 submitted to the protocol; that byte count is not proof of client receipt. Raw
 URLs, queries, headers, bodies, TLS keys and upstream debug logs are omitted.
 
-Optional native access-log control:
+Optional native logging controls:
 
 ```conf
 logging {
+    # Structured redacted JSON request events on stderr/journald (default: true).
     access true
+
+    # Optional Apache-compatible file access log (default format: vcombined).
+    access_log "/var/log/zubio/access.log" {
+        format vcombined
+        include_query false
+    }
+
+    # Optional Apache 2.4-style file error log.
+    error_log "/var/log/zubio/error.log"
 }
 ```
 
-`access` defaults to true and accepts only a boolean. False suppresses `request`
-and `request_rejected` events while preserving counters and structured diagnostic/
-lifecycle events. Output remains bounded JSON on stderr, suitable for journald;
-there are no configurable field templates or extra log sinks. An admitted request
-retains the policy of its configuration generation until completion, including
-streams that span a reload. Rejections before admission use the current policy.
-Logging changes can reload atomically; an invalid logging table leaves the active
-configuration and its logging policy unchanged.
+`access` defaults to `true` and controls whether `request` and `request_rejected`
+events are emitted to the bounded JSON stderr/journald stream (`false` suppresses
+per-request stderr events while preserving counters and lifecycle/error diagnostics).
+
+`access_log` and `error_log` are optional, strictly opt-in file sinks written on a
+single dedicated non-blocking background thread (`zubio-log`, 4,096-line bounded
+lossy queue) so slow disk I/O never stalls request workers. When neither is
+configured, no log writer thread or log file descriptors are created.
+
+Supported `access_log` formats:
+
+- `vcombined` (default on global `logging.access_log`):
+  `%v:%p %h %l %u %t "%m %U[?%q] %H" %>s %b "%{Referer}i" "%{User-Agent}i"` —
+  compatible with Apache `vhost_combined` and `goaccess --log-format=VCOMBINED`.
+- `combined` (default on per-site `access_log`):
+  `%h %l %u %t "%m %U[?%q] %H" %>s %b "%{Referer}i" "%{User-Agent}i"` —
+  compatible with Apache `combined` and `goaccess --log-format=COMBINED`.
+- `common`:
+  `%h %l %u %t "%m %U[?%q] %H" %>s %b` —
+  compatible with Apache `common` and `goaccess --log-format=COMMON`.
+
+Timestamps are UTC (`[DD/Mon/YYYY:HH:MM:SS +0000]` for access logs;
+`[Day Mon DD HH:MM:SS.uuuuuu YYYY]` for Apache 2.4 error logs). Client IP (`%h`)
+uses Zubio's already-resolved trusted `client_ip` policy (or the socket peer on
+pre-site rejections). `%l` and `%u` are always `-` (credentials/user identities
+are never written). All untrusted strings are escaped with Apache
+`ap_escape_logitem` rules (`\"`, `\\`, `\r`, `\n`, `\t`, `\xHH`) and length-capped
+to prevent log injection and memory amplification.
+
+**Query-string policy:** Query strings are stripped by default (`include_query false`,
+emitting `%U` path-only) so magic links, OAuth codes and auth tokens do not hit
+disk inadvertently. Query logging can be opted in or overridden per scope:
+
+```conf
+site "blog.example.test" {
+    origin "https://blog.example.test"
+    # Optional per-site file override (or `access_log off` / `error_log off`):
+    access_log "/var/log/zubio/blog.access.log" {
+        format combined
+        include_query true
+    }
+    error_log "/var/log/zubio/blog.error.log"
+
+    # Override query logging for a specific route (e.g. redact auth callbacks):
+    route "/auth/" {
+        access_log_query false
+        proxy app
+    }
+    route "/" {
+        proxy app
+    }
+}
+```
+
+A site inheriting the global `access_log` can also set standalone
+`access_log_query true|false` without changing the log file path. Resolution order
+is `route.access_log_query` → site setting → global `access_log.include_query` → `false`.
+
+**Security and validation rules:**
+- Log paths must be normal absolute file paths (no `.`/`..`, trailing slash, or symlinks).
+- Every log file is opened beneath its confined parent directory using
+  `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` (mode `0640`)
+  and verified as a regular file (`S_IFREG`). Parent directories must not be world-writable.
+- Log files must lie outside `runtime.directory`, `spool_directory`, every static
+  document root and every FastCGI `document_root`, and must not collide with TLS
+  material, `basic_auth.user_file` or `read_only` markers.
+- `access_log` and `error_log` may not share the same file; multiple sites may share
+  one `access_log` file only when using the same `format` (deduplicated to one FD,
+  maximum 256 unique log files per configuration).
+- `zubioctl check` and `zubioctl doctor` verify log targets read-only without creating files.
+
+An admitted request retains the logging policy of its configuration generation
+until completion, including streams that span a reload. Logging changes reload
+atomically; an invalid logging configuration leaves the active generation unchanged.
+`zubioctl status` reports `dropped_file_logs`, `file_log_errors` and `file_log_sinks`.
 
 This is an implementation checkpoint, not production qualification. HTTP/2
 broader control-frame/reset floods, active-stream reload/cancellation tests,

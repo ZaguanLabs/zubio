@@ -298,6 +298,64 @@ impl ReadRoot {
         Ok(Self { directory })
     }
 
+    /// Verify that this retained directory is a non-world-writable directory
+    /// suitable for log files (for example, `LogsDirectory=zubio` mode 0750 or
+    /// an administrator-owned 0755 directory containing service-writable files).
+    fn verify_log_directory(&self) -> io::Result<()> {
+        let stat = rustix::fs::fstat(&self.directory).map_err(io::Error::from)?;
+        if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "log directory must be a real directory",
+            ));
+        }
+        if stat.st_mode & 0o002 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "log directory must not be world-writable",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Open or create a regular log file for append beneath this retained
+    /// directory without following symlinks or blocking on a FIFO/device.
+    pub(crate) fn open_log_append(&self, name: &std::ffi::OsStr) -> io::Result<File> {
+        use rustix::fs::{Mode, OFlags};
+        let leaf = Path::new(name);
+        if leaf.components().count() != 1
+            || !matches!(
+                leaf.components().next(),
+                Some(std::path::Component::Normal(_))
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "log file requires one normal filename component",
+            ));
+        }
+        self.verify_log_directory()?;
+        let fd = rustix::fs::openat(
+            &self.directory,
+            name,
+            OFlags::WRONLY
+                | OFlags::APPEND
+                | OFlags::CREATE
+                | OFlags::NOFOLLOW
+                | OFlags::CLOEXEC
+                | OFlags::NONBLOCK,
+            Mode::from_raw_mode(0o640),
+        )?;
+        let file = File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "log target must be a regular file",
+            ));
+        }
+        Ok(file)
+    }
+
     pub fn read(&self, relative: &Path, limit: u64) -> io::Result<Vec<u8>> {
         let file = self.open(relative)?;
         if !file.metadata()?.is_file() {
@@ -375,6 +433,80 @@ impl ReadRoot {
                 "discovery path has no file",
             ))
         }
+    }
+}
+
+fn split_log_path(path: &Path) -> io::Result<(&Path, &std::ffi::OsStr)> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "log path requires a parent directory",
+        )
+    })?;
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "log path requires a filename")
+    })?;
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "log path must name a file, not a directory",
+        ));
+    }
+    Ok((parent, name))
+}
+
+/// Canonicalize a log target's parent directory and rejoin the leaf filename so
+/// boundary and collision checks work even before the log file is created.
+pub(crate) fn canonical_log_target(path: &Path) -> io::Result<std::path::PathBuf> {
+    let (parent, name) = split_log_path(path)?;
+    Ok(parent.canonicalize()?.join(name))
+}
+
+/// Open a configured log file in append mode with symlink and file-type confinement.
+pub(crate) fn open_log_file(path: &Path) -> io::Result<File> {
+    let (parent, name) = split_log_path(path)?;
+    let root = ReadRoot::new(parent)?;
+    root.open_log_append(name)
+}
+
+/// Read-only preflight check for a configured log file. Never creates files.
+pub(crate) fn check_log_target(path: &Path) -> io::Result<()> {
+    use rustix::fs::{Access, AtFlags, FileType};
+    let (parent, name) = split_log_path(path)?;
+    let root = ReadRoot::new(parent)?;
+    root.verify_log_directory()?;
+    if !crate::config::effective_access(parent, Access::EXEC_OK) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "log directory is not traversable by the effective user",
+        ));
+    }
+    match rustix::fs::statat(&root.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "existing log target must be a regular non-symlink file",
+                ));
+            }
+            if !crate::config::effective_access(path, Access::WRITE_OK) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "existing log file is not writable by the effective user",
+                ));
+            }
+            Ok(())
+        }
+        Err(rustix::io::Errno::NOENT) => {
+            if !crate::config::effective_access(parent, Access::WRITE_OK) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "log directory is not writable by the effective user",
+                ));
+            }
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
     }
 }
 

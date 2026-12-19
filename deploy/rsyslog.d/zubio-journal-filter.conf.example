@@ -1,0 +1,5 @@
+# Optional rsyslog drop-in for hosts running rsyslog with imjournal (e.g. RHEL/AlmaLinux).
+# Prevents Zubio's stderr/journald stream from being duplicated into /var/log/messages
+# when dedicated Apache-compatible file logs are enabled.
+# Install as /etc/rsyslog.d/10-zubio.conf and reload rsyslog.service.
+if ($programname startswith 'zubio') then stop

@@ -2,6 +2,7 @@
 
 mod acceptance;
 mod admin;
+mod file_log;
 mod fpm;
 mod h1;
 mod h2;
@@ -131,6 +132,7 @@ struct Generation {
     retired: CancellationToken,
     tls_expiry_unix: Option<i64>,
     response_headers: response_headers::Policies,
+    file_logs: file_log::LogRouting,
 }
 
 fn failure(message: &'static str) -> io::Error {
@@ -195,17 +197,29 @@ impl Generation {
 
     #[cold]
     #[inline(never)]
+    #[cfg_attr(not(test), allow(dead_code))]
     fn prepare(
         path: &Path,
         id: u64,
         sessions: Option<Arc<tls_sessions::Pool>>,
     ) -> io::Result<Self> {
+        Self::prepare_with_logs(path, id, sessions).map(|(generation, _)| generation)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn prepare_with_logs(
+        path: &Path,
+        id: u64,
+        sessions: Option<Arc<tls_sessions::Pool>>,
+    ) -> io::Result<(Self, Vec<std::fs::File>)> {
         let mut config = config::load(path)
             .map_err(|_| failure("configuration rejected; use check for located diagnostics"))?;
         config.preflight().map_err(|_| {
             failure("resource/TLS preflight rejected; use check for located diagnostics")
         })?;
         config.release_source();
+        let prepared_logs = file_log::prepare(&config, id)?;
         let local_errors = local_errors::Pages::prepare(&config)?;
         let site_count = config.sites().count();
         let read_only = config
@@ -376,6 +390,13 @@ impl Generation {
                                 }
                             }
                         }
+                        for log_path in prepared_logs.routing.paths() {
+                            if crate::source::canonical_log_target(log_path)?
+                                .starts_with(&canonical_root)
+                            {
+                                return Err(failure("log file is inside a document root"));
+                            }
+                        }
                         files.insert(
                             (site_index, route_index),
                             StaticFiles::new(
@@ -439,6 +460,14 @@ impl Generation {
                             let root = document_root
                                 .as_deref()
                                 .ok_or_else(|| failure("static fallback document root missing"))?;
+                            let canonical_root = root.canonicalize()?;
+                            for log_path in prepared_logs.routing.paths() {
+                                if crate::source::canonical_log_target(log_path)?
+                                    .starts_with(&canonical_root)
+                                {
+                                    return Err(failure("log file is inside a document root"));
+                                }
+                            }
                             files.insert(
                                 (site_index, route_index),
                                 StaticFiles::new(
@@ -638,33 +667,37 @@ impl Generation {
             route_flags.push(flags);
             redirect_locations.push(redirects);
         }
-        Ok(Self {
-            id,
-            config,
-            sites_meta,
-            route_indices,
-            route_flags,
-            redirect_locations,
-            files,
-            agent_policies,
-            auth,
-            admin,
-            pools,
-            balancers,
-            websocket_pools,
-            websocket_balancers,
-            proxy_paths,
-            fpm,
-            spool_root,
-            hosts,
-            tls,
-            tls_sessions,
-            retired: CancellationToken::new(),
-            tls_expiry_unix,
-            response_headers,
-            local_errors,
-            read_only,
-        })
+        Ok((
+            Self {
+                id,
+                config,
+                sites_meta,
+                route_indices,
+                route_flags,
+                redirect_locations,
+                files,
+                agent_policies,
+                auth,
+                admin,
+                pools,
+                balancers,
+                websocket_pools,
+                websocket_balancers,
+                proxy_paths,
+                fpm,
+                spool_root,
+                hosts,
+                tls,
+                tls_sessions,
+                retired: CancellationToken::new(),
+                tls_expiry_unix,
+                response_headers,
+                local_errors,
+                read_only,
+                file_logs: prepared_logs.routing,
+            },
+            prepared_logs.files,
+        ))
     }
 }
 
@@ -877,6 +910,7 @@ struct State {
     limits: Limits,
     stop: CancellationToken,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+    file_logs: file_log::LogHub,
     workers: Vec<Arc<workers::Stats>>,
     tarpits: Arc<tarpit::Pool>,
     worker_failed: AtomicBool,
@@ -931,6 +965,9 @@ struct Status {
     completed: u64,
     partial: u64,
     dropped_logs: usize,
+    dropped_file_logs: u64,
+    file_log_errors: u64,
+    file_log_sinks: usize,
     tls_expiry_unix: Option<i64>,
     tls_expiring_within_30_days: bool,
     pools_total: usize,
@@ -1021,6 +1058,7 @@ impl State {
             stop: CancellationToken::new(),
             stats: CachePadded(Counters::default()),
             dropped_logs,
+            file_logs: file_log::LogHub::new(),
             workers: (0..generation.config.runtime().frontend_workers)
                 .map(|_| Arc::new(workers::Stats::default()))
                 .collect(),
@@ -1049,7 +1087,13 @@ impl State {
             _buffer: buffer,
         })
     }
-    fn reject_request(&self, status: StatusCode, protocol: &'static str) {
+    fn reject_request_logged(
+        &self,
+        status: StatusCode,
+        protocol: &'static str,
+        bytes: u64,
+        pending: Option<&file_log::PendingAccess>,
+    ) {
         self.stats.0.rejected.fetch_add(1, Ordering::Relaxed);
         let id = self
             .stats
@@ -1059,6 +1103,17 @@ impl State {
             .wrapping_add(1);
         if self.generation().config.logging().access {
             tracing::info!(target: "zubio", event = "request_rejected", request_id = id, status = status.as_u16(), protocol);
+        }
+        if let Some(pending) = pending {
+            self.file_logs
+                .emit_request(pending, status.as_u16(), bytes, true, Some(protocol));
+        }
+    }
+    fn log_global_error(&self, level: file_log::ErrorLevel, message: &str) {
+        let generation = self.generation();
+        if let Some(sink) = generation.file_logs.global_error() {
+            self.file_logs
+                .emit_error(generation.file_logs.table_id(), sink, level, None, None, message);
         }
     }
     fn generation(&self) -> Arc<Generation> {
@@ -1199,6 +1254,9 @@ impl State {
             completed: total_completed,
             partial: total_partial,
             dropped_logs: self.dropped_logs.dropped_lines(),
+            dropped_file_logs: self.file_logs.dropped_lines(),
+            file_log_errors: self.file_logs.write_errors(),
+            file_log_sinks: generation.file_logs.sink_count(),
             tls_expiry_unix: generation.tls_expiry_unix,
             tls_expiring_within_30_days: generation.tls_expiry_unix.is_some_and(|expiry| {
                 i64::try_from(now.saturating_add(30 * 86400))
@@ -1316,6 +1374,7 @@ struct RequestLease {
     committed: bool,
     complete: bool,
     started: Option<std::time::Instant>,
+    file_access: Option<Box<file_log::PendingAccess>>,
 }
 impl RequestLease {
     #[inline]
@@ -1352,6 +1411,11 @@ impl Drop for RequestLease {
             tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
                 site = self.site, status = self.status, body_bytes_submitted = self.bytes, complete = self.complete,
                 elapsed_us = started.elapsed().as_micros() as u64);
+        }
+        if let Some(pending) = &self.file_access {
+            self.state
+                .file_logs
+                .emit_request(pending, self.status, self.bytes, self.complete, None);
         }
     }
 }
@@ -1752,113 +1816,120 @@ impl RequestContext {
         version: Version,
         headers: HeaderMap,
         response_policy: &mut Option<response_headers::Selection>,
+        rejected_log: &mut Option<Box<file_log::PendingAccess>>,
     ) -> Result<Self, StatusCode> {
         let (endpoints, sni) = identity;
         let peer = endpoints.peer.ip();
-        let limits = &state.limits;
-        if state.stop.is_cancelled() {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        }
-        if headers.len() > limits.header_count as usize {
-            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
-        }
-        let mut header_bytes = 0usize;
-        let mut auth_count = 0u8;
-        let mut cl_count = 0u8;
-        let mut cl_value: Option<&HeaderValue> = None;
-        let mut expect_count = 0u8;
-        let mut expect_valid = true;
-        for (name, value) in &headers {
-            header_bytes = header_bytes
-                .checked_add(name.as_str().len() + value.as_bytes().len() + 4)
-                .ok_or(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)?;
-            if name == header::AUTHORIZATION {
-                auth_count = auth_count.saturating_add(1);
-            } else if name == header::CONTENT_LENGTH {
-                cl_count = cl_count.saturating_add(1);
-                if cl_value.is_none() {
-                    cl_value = Some(value);
-                }
-            } else if name == header::EXPECT {
-                expect_count = expect_count.saturating_add(1);
-                if !value.as_bytes().eq_ignore_ascii_case(b"100-continue") {
-                    expect_valid = false;
+        let mut reject_site: Option<usize> = None;
+        let mut reject_route: Option<usize> = None;
+        let mut reject_client_ip = peer;
+        let prepared = (|| -> Result<_, StatusCode> {
+            let limits = &state.limits;
+            if state.stop.is_cancelled() {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            if headers.len() > limits.header_count as usize {
+                return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+            }
+            let mut header_bytes = 0usize;
+            let mut auth_count = 0u8;
+            let mut cl_count = 0u8;
+            let mut cl_value: Option<&HeaderValue> = None;
+            let mut expect_count = 0u8;
+            let mut expect_valid = true;
+            for (name, value) in &headers {
+                header_bytes = header_bytes
+                    .checked_add(name.as_str().len() + value.as_bytes().len() + 4)
+                    .ok_or(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE)?;
+                if name == header::AUTHORIZATION {
+                    auth_count = auth_count.saturating_add(1);
+                } else if name == header::CONTENT_LENGTH {
+                    cl_count = cl_count.saturating_add(1);
+                    if cl_value.is_none() {
+                        cl_value = Some(value);
+                    }
+                } else if name == header::EXPECT {
+                    expect_count = expect_count.saturating_add(1);
+                    if !value.as_bytes().eq_ignore_ascii_case(b"100-continue") {
+                        expect_valid = false;
+                    }
                 }
             }
-        }
-        if header_bytes > limits.header_bytes as usize {
-            return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
-        }
-        if uri_byte_len(&uri) > limits.request_target_bytes as usize {
-            return Err(StatusCode::URI_TOO_LONG);
-        }
-        if !matches!(
-            version,
-            Version::HTTP_10 | Version::HTTP_11 | Version::HTTP_2
-        ) {
-            return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED);
-        }
-        // Authorization is not a list field. Joining or choosing one of several
-        // occurrences lets frontend and upstream authentication disagree.
-        if auth_count > 1 {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        let host = routing::hostname_cow(&headers, &uri, version)?;
-        let site_index = if sni.is_some() {
-            generation.site_for_normalized_tls(&host, endpoints.listener)
-        } else {
-            generation.site_for_normalized(&host, endpoints.listener)
-        }
-        .ok_or(StatusCode::NOT_FOUND)?;
-        if let Some(sni) = sni
-            && generation.site_for_tls(sni, endpoints.listener) != Some(site_index)
-        {
-            return Err(StatusCode::MISDIRECTED_REQUEST);
-        }
-        let head = method == Method::HEAD;
-        let fail = |status: StatusCode,
-                    response_policy: &mut Option<response_headers::Selection>,
-                    route: Option<usize>,
-                    agent_policy: bool,
-                    private_response: bool|
-         -> StatusCode {
-            *response_policy = Some(response_headers::Selection {
-                generation: generation.clone(),
-                site: site_index,
-                route,
-                agent_policy,
-                head,
-                private_response,
-            });
-            status
-        };
-        let site = generation.config.sites().nth(site_index).ok_or_else(|| {
-            fail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                response_policy,
-                None,
-                false,
-                false,
-            )
-        })?;
-        let body_limit = site.limits.body_bytes.unwrap_or(limits.body_bytes);
-        let mut policy_private = site.basic_auth.is_some()
-            || site.access.allow.is_some()
-            || !site.access.deny.is_empty();
-        if sni.is_none() && site.requires_tls() {
-            return Err(fail(
-                StatusCode::MISDIRECTED_REQUEST,
-                response_policy,
-                None,
-                false,
-                policy_private,
-            ));
-        }
-        let http1_keepalive_requests = site.limits.http1_keepalive_requests;
-        let resolved_client =
-            crate::client_ip::resolve_detailed(site.client_ip.as_ref(), peer, &headers)
-                .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
-        let client_ip = resolved_client.effective_ip();
+            if header_bytes > limits.header_bytes as usize {
+                return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+            }
+            if uri_byte_len(&uri) > limits.request_target_bytes as usize {
+                return Err(StatusCode::URI_TOO_LONG);
+            }
+            if !matches!(
+                version,
+                Version::HTTP_10 | Version::HTTP_11 | Version::HTTP_2
+            ) {
+                return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED);
+            }
+            // Authorization is not a list field. Joining or choosing one of several
+            // occurrences lets frontend and upstream authentication disagree.
+            if auth_count > 1 {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let host = routing::hostname_cow(&headers, &uri, version)?;
+            let site_index = if sni.is_some() {
+                generation.site_for_normalized_tls(&host, endpoints.listener)
+            } else {
+                generation.site_for_normalized(&host, endpoints.listener)
+            }
+            .ok_or(StatusCode::NOT_FOUND)?;
+            if let Some(sni) = sni
+                && generation.site_for_tls(sni, endpoints.listener) != Some(site_index)
+            {
+                return Err(StatusCode::MISDIRECTED_REQUEST);
+            }
+            reject_site = Some(site_index);
+            let head = method == Method::HEAD;
+            let fail = |status: StatusCode,
+                        response_policy: &mut Option<response_headers::Selection>,
+                        route: Option<usize>,
+                        agent_policy: bool,
+                        private_response: bool|
+             -> StatusCode {
+                *response_policy = Some(response_headers::Selection {
+                    generation: generation.clone(),
+                    site: site_index,
+                    route,
+                    agent_policy,
+                    head,
+                    private_response,
+                });
+                status
+            };
+            let site = generation.config.sites().nth(site_index).ok_or_else(|| {
+                fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    response_policy,
+                    None,
+                    false,
+                    false,
+                )
+            })?;
+            let body_limit = site.limits.body_bytes.unwrap_or(limits.body_bytes);
+            let mut policy_private = site.basic_auth.is_some()
+                || site.access.allow.is_some()
+                || !site.access.deny.is_empty();
+            if sni.is_none() && site.requires_tls() {
+                return Err(fail(
+                    StatusCode::MISDIRECTED_REQUEST,
+                    response_policy,
+                    None,
+                    false,
+                    policy_private,
+                ));
+            }
+            let http1_keepalive_requests = site.limits.http1_keepalive_requests;
+            let resolved_client =
+                crate::client_ip::resolve_detailed(site.client_ip.as_ref(), peer, &headers)
+                    .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+            let client_ip = resolved_client.effective_ip();
+            reject_client_ip = client_ip;
         let forwarded_untrusted_private = resolved_client.forwarded_untrusted_private;
         if !resolved_client.permits(&site.access) {
             return Err(fail(
@@ -1925,6 +1996,7 @@ impl RequestContext {
             && target.same_paths();
 
         let policy_route = selected.map(|(index, _)| index);
+        reject_route = policy_route;
         let policy_agent = agent_policy;
         policy_private |= selected.is_some_and(|(_, route)| {
             route.access.allow.is_some() || !route.access.deny.is_empty()
@@ -2218,6 +2290,25 @@ impl RequestContext {
             0
         };
         let started = access_log.then(std::time::Instant::now);
+        let file_access = if generation.file_logs.has_file_logs() {
+            file_log::PendingAccess::capture_admitted(
+                &generation.file_logs,
+                site_index,
+                route_index,
+                file_log::RequestInfo {
+                    vhost: Some(&host),
+                    local_port: endpoints.local.port(),
+                    client_ip,
+                    client_port: endpoints.peer.port(),
+                    method: &method,
+                    uri: &uri,
+                    version,
+                    headers: &headers,
+                },
+            )
+        } else {
+            None
+        };
         let needs_host = matches!(
             route.map(|r| &r.handler),
             Some(
@@ -2248,7 +2339,71 @@ impl RequestContext {
             committed: false,
             complete: false,
             started,
+            file_access,
         };
+        Ok((
+            policy_private,
+            client_ip,
+            forwarded_untrusted_private,
+            deferred_denial,
+            body_limit,
+            http1_keepalive_requests,
+            upload_policy,
+            validated_authority,
+            site_index,
+            route_index,
+            agent_policy,
+            host,
+            target,
+            lease,
+            defer_auth_oracles,
+            policy_route,
+            policy_agent,
+        ))
+        })();
+        let (
+            policy_private,
+            client_ip,
+            forwarded_untrusted_private,
+            deferred_denial,
+            body_limit,
+            http1_keepalive_requests,
+            upload_policy,
+            validated_authority,
+            site_index,
+            route_index,
+            agent_policy,
+            host,
+            target,
+            lease,
+            defer_auth_oracles,
+            policy_route,
+            policy_agent,
+        ) = match prepared {
+            Ok(parts) => parts,
+            Err(status) => {
+                if generation.file_logs.has_file_logs() {
+                    let vhost = routing::hostname_cow(&headers, &uri, version).ok();
+                    *rejected_log = file_log::PendingAccess::capture_rejected(
+                        &generation.file_logs,
+                        reject_site,
+                        reject_route,
+                        file_log::RequestInfo {
+                            vhost: vhost.as_deref().or(sni),
+                            local_port: endpoints.local.port(),
+                            client_ip: reject_client_ip,
+                            client_port: endpoints.peer.port(),
+                            method: &method,
+                            uri: &uri,
+                            version,
+                            headers: &headers,
+                        },
+                    );
+                }
+                return Err(status);
+            }
+        };
+        let head = method == Method::HEAD;
         let mut context = Self {
             private_response: std::cell::Cell::new(policy_private),
             prepared: None,
@@ -2296,13 +2451,16 @@ impl RequestContext {
                 context.deferred_denial.get_or_insert(status);
             } else {
                 context.lease.status = status.as_u16();
-                return Err(fail(
-                    status,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
+                *rejected_log = context.lease.file_access.take();
+                *response_policy = Some(response_headers::Selection {
+                    generation: generation.clone(),
+                    site: site_index,
+                    route: policy_route,
+                    agent_policy: policy_agent,
+                    head,
+                    private_response: policy_private,
+                });
+                return Err(status);
             }
         }
         Ok(context)
@@ -2743,7 +2901,8 @@ fn health_concurrency(limits: &Limits) -> usize {
 pub fn run(path: &Path) -> io::Result<()> {
     let _ = crate::digest::process_key();
     let path = path.canonicalize()?;
-    let generation = Arc::new(Generation::prepare(&path, 1, None)?);
+    let (generation, initial_log_files) = Generation::prepare_with_logs(&path, 1, None)?;
+    let generation = Arc::new(generation);
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(generation.config.runtime().frontend_workers as usize)
@@ -2769,6 +2928,7 @@ pub fn run(path: &Path) -> io::Result<()> {
     let result = runtime.block_on(tokio::task::LocalSet::new().run_until(serve(
         path,
         generation,
+        initial_log_files,
         dropped_logs,
         runtime.clone(),
     )));
@@ -2783,10 +2943,15 @@ pub fn run(path: &Path) -> io::Result<()> {
 async fn serve(
     path: PathBuf,
     generation: Arc<Generation>,
+    initial_log_files: Vec<std::fs::File>,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
     runtime: Arc<tokio::runtime::Runtime>,
 ) -> io::Result<()> {
     let state = State::new(generation.clone(), dropped_logs)?;
+    state
+        .file_logs
+        .activate(generation.id, initial_log_files, vec![])
+        .await?;
     let limits = &state.limits;
     let mut bound = Vec::new();
     for listener in generation.config.listeners() {
@@ -2834,7 +2999,12 @@ async fn serve(
     let mut signals = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    let mut usr1 = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
     tracing::info!(target: "zubio", event = "ready", generation = generation.id);
+    state.log_global_error(
+        file_log::ErrorLevel::Notice,
+        &format!("ready generation={}", generation.id),
+    );
     drop(generation);
     let retired = std::rc::Rc::new(tokio::sync::Mutex::new(
         Vec::<std::sync::Weak<Generation>>::new(),
@@ -2861,6 +3031,10 @@ async fn serve(
                 let mut guard = retired.lock().await;
                 let _ = reload(&state, &path, &mut guard).await;
             }
+            _ = usr1.recv() => {
+                let mut guard = retired.lock().await;
+                let _ = reopen_logs(&state, &mut guard).await;
+            }
             _ = session_cleanup.tick(), if cleanup_sessions => sessions.sweep(),
             Some(_) = control_tasks.join_next(), if !control_tasks.is_empty() => {}
             accepted = async { control_backoff.wait().await; control.listener.accept().await } => {
@@ -2869,6 +3043,10 @@ async fn serve(
                     let class = acceptance::classify(error);
                     if control_backoff.failed(class) || class == acceptance::Failure::Fatal {
                         tracing::error!(target: "zubio", event = "control_accept_error", class = ?class, os_error = error.raw_os_error());
+                        state.log_global_error(
+                            file_log::ErrorLevel::Error,
+                            &format!("control_accept_error class={class:?} os_error={:?}", error.raw_os_error()),
+                        );
                     }
                     if class == acceptance::Failure::Fatal {
                         state.stop.cancel();
@@ -2877,7 +3055,13 @@ async fn serve(
                 }
                 if let Ok((mut socket, _)) = accepted {
                     let failures = control_backoff.recovered();
-                    if failures != 0 { tracing::info!(target: "zubio", event = "control_accept_recovered", failures); }
+                    if failures != 0 {
+                        tracing::info!(target: "zubio", event = "control_accept_recovered", failures);
+                        state.log_global_error(
+                            file_log::ErrorLevel::Notice,
+                            &format!("control_accept_recovered failures={failures}"),
+                        );
+                    }
                     let Ok(permit) = control_slots.clone().try_acquire_owned() else {
                         drop(socket);
                         continue;
@@ -2913,6 +3097,15 @@ async fn serve(
                                 serde_json::to_vec(&serde_json::json!({ "reloaded": ok, "generation": state.generation().id }))
                                     .unwrap_or_else(|_| b"{\"error\":\"encode failed\"}".to_vec())
                             }
+                            Ok(Ok(n)) if &command[..n] == b"reopen-logs\n" => {
+                                let mut guard = retired.lock().await;
+                                match reopen_logs(&state, &mut guard).await {
+                                    Ok(files) => serde_json::to_vec(&serde_json::json!({ "reopened": true, "files": files }))
+                                        .unwrap_or_else(|_| b"{\"error\":\"encode failed\"}".to_vec()),
+                                    Err(_) => serde_json::to_vec(&serde_json::json!({ "reopened": false, "files": 0 }))
+                                        .unwrap_or_else(|_| b"{\"error\":\"encode failed\"}".to_vec()),
+                                }
+                            }
                             _ => b"{\"error\":\"invalid command\"}".to_vec(),
                         };
                         let _ = tokio::time::timeout(Duration::from_secs(2), socket.write_all(&response)).await;
@@ -2928,6 +3121,7 @@ async fn serve(
     while control_tasks.join_next().await.is_some() {}
     state.stop.cancel();
     tracing::info!(target: "zubio", event = "draining");
+    state.log_global_error(file_log::ErrorLevel::Notice, "draining");
     let drain = async { while listeners.join_next().await.is_some() {} };
     if tokio::time::timeout(seconds(limits.shutdown_timeout_seconds), drain)
         .await
@@ -2938,10 +3132,78 @@ async fn serve(
     // Workers share the cancellation instant, so their bounded drains run in
     // parallel. Join them before shutting down the shared IO/blocking runtime.
     drop(workers);
+    state.file_logs.shutdown().await;
     if state.worker_failed.load(Ordering::Acquire) {
         return Err(failure("frontend worker terminated unexpectedly"));
     }
     Ok(())
+}
+
+fn live_generation_ids(retired: &[std::sync::Weak<Generation>], current_id: u64) -> Vec<u64> {
+    let mut ids = Vec::with_capacity(retired.len() + 1);
+    ids.push(current_id);
+    for weak in retired {
+        if let Some(generation) = weak.upgrade() {
+            ids.push(generation.id);
+        }
+    }
+    ids
+}
+
+#[cold]
+async fn reopen_logs(
+    state: &Arc<State>,
+    retired: &mut Vec<std::sync::Weak<Generation>>,
+) -> io::Result<usize> {
+    retired.retain(|generation| generation.strong_count() > 0);
+    let current = state.generation();
+    let paths = current.file_logs.paths().to_vec();
+    let count = paths.len();
+    let retain_ids = live_generation_ids(retired, current.id);
+    if count == 0 {
+        state
+            .file_logs
+            .reopen(current.id, Vec::new(), retain_ids)
+            .await?;
+        tracing::info!(target: "zubio", event = "logs_reopened", files = 0usize);
+        return Ok(0);
+    }
+    let permit = state
+        .blocking
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| failure("blocking work budget exhausted"))?;
+    let reopened = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        file_log::reopen_paths(&paths)
+    })
+    .await
+    .map_err(|_| failure("log reopen task failed"))?;
+    let files = match reopened {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::error!(
+                target: "zubio",
+                event = "logs_reopen_error",
+                os_error = error.raw_os_error()
+            );
+            state.log_global_error(
+                file_log::ErrorLevel::Error,
+                &format!("logs_reopen_error os_error={:?}", error.raw_os_error()),
+            );
+            return Err(error);
+        }
+    };
+    state
+        .file_logs
+        .reopen(current.id, files, retain_ids)
+        .await?;
+    tracing::info!(target: "zubio", event = "logs_reopened", files = count);
+    state.log_global_error(
+        file_log::ErrorLevel::Notice,
+        &format!("logs_reopened files={count}"),
+    );
+    Ok(count)
 }
 
 #[cold]
@@ -2966,20 +3228,24 @@ async fn reload(
         .try_acquire_owned()
         .map_err(|_| failure("blocking work budget exhausted"))?;
     let sessions = current.tls_sessions.clone();
-    let candidate = Arc::new(
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            Generation::prepare(&path, id, Some(sessions))
-        })
-        .await
-        .map_err(|_| failure("candidate preparation failed"))??,
-    );
+    let (candidate, candidate_log_files) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Generation::prepare_with_logs(&path, id, Some(sessions))
+    })
+    .await
+    .map_err(|_| failure("candidate preparation failed"))??;
+    let candidate = Arc::new(candidate);
     if current.config.limits() != candidate.config.limits()
         || current.config.runtime() != candidate.config.runtime()
         || !current.config.listeners().eq(candidate.config.listeners())
     {
         return Err(failure("listener/runtime/limit changes require restart"));
     }
+    let retain_ids = live_generation_ids(retired, current.id);
+    state
+        .file_logs
+        .activate(candidate.id, candidate_log_files, retain_ids)
+        .await?;
     candidate.start_health(state);
     let new_id = candidate.id;
     *state.generation.write().unwrap_or_else(|p| p.into_inner()) = candidate;
@@ -2987,6 +3253,10 @@ async fn reload(
     current.retired.cancel();
     retired.push(Arc::downgrade(&current));
     tracing::info!(target: "zubio", event = "reloaded", generation = id);
+    state.log_global_error(
+        file_log::ErrorLevel::Notice,
+        &format!("reloaded generation={id}"),
+    );
     Ok(())
 }
 
@@ -3009,7 +3279,13 @@ async fn accept(
                 let (socket, remote) = match accepted {
                     Ok(accepted) => {
                         let failures = backoff.recovered();
-                        if failures != 0 { tracing::info!(target: "zubio", event = "listener_accept_recovered", listener = options.name, failures); }
+                        if failures != 0 {
+                            tracing::info!(target: "zubio", event = "listener_accept_recovered", listener = options.name, failures);
+                            state.log_global_error(
+                                file_log::ErrorLevel::Notice,
+                                &format!("listener_accept_recovered listener={} failures={failures}", options.name),
+                            );
+                        }
                         accepted
                     }
                     Err(error) => {
@@ -3018,6 +3294,14 @@ async fn accept(
                         if class == acceptance::Failure::Resource { state.stats.0.accept_resource_errors.fetch_add(1, Ordering::Relaxed); }
                         if backoff.failed(class) || class == acceptance::Failure::Fatal {
                             tracing::error!(target: "zubio", event = "listener_accept_error", listener = options.name, class = ?class, os_error = error.raw_os_error());
+                            state.log_global_error(
+                                file_log::ErrorLevel::Error,
+                                &format!(
+                                    "listener_accept_error listener={} class={class:?} os_error={:?}",
+                                    options.name,
+                                    error.raw_os_error()
+                                ),
+                            );
                         }
                         if class == acceptance::Failure::Fatal { state.stop.cancel(); break; }
                         continue;

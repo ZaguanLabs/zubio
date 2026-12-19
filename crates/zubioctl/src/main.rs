@@ -25,6 +25,11 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Atomically reopen configured access and error log files after rotation.
+    ReopenLogs {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Validate configuration and preflight local resources; never bind or connect.
     Check {
         #[arg(long)]
@@ -90,6 +95,12 @@ fn execute(command: Command) -> io::Result<u8> {
         Command::Reload { config } => {
             let result = zubioctl::control(&config, true)?;
             let ok = result.get("reloaded").and_then(serde_json::Value::as_bool) == Some(true);
+            print_json(&result)?;
+            Ok(if ok { 0 } else { 1 })
+        }
+        Command::ReopenLogs { config } => {
+            let result = zubioctl::reopen_logs(&config)?;
+            let ok = result.get("reopened").and_then(serde_json::Value::as_bool) == Some(true);
             print_json(&result)?;
             Ok(if ok { 0 } else { 1 })
         }

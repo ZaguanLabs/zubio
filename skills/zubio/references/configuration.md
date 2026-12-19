@@ -79,14 +79,14 @@ and `site` block; optional `logging { ... }`, `limits { ... }`, `mime_table`,
 | --- | --- |
 | `schema 1` | Required schema version 1 |
 | `runtime { ... }` | Required absolute private `directory`; optional `spool_directory`, `blocking_tasks`, `frontend_workers`, `worker_queue_capacity` |
-| `logging { ... }` | Optional `access true\|false` (default `true`) |
+| `logging { ... }` | Optional `access true\|false` (default `true`, stderr JSON), `access_log "<path>" [{ format vcombined\|combined\|common; include_query true\|false }]`, `error_log "<path>"` |
 | `listener <name> <addr> [https]` | Unique name, numeric IP:port, optional trailing `https` flag |
 | `limits { ... }` | Optional global admission/buffer/spool/timer bounds plus nested `tls_sessions`, `tarpit`, `upload` blocks |
 | `mime_table <name> { <ext> <type> ... }` | Optional shared proxy missing-type fallback table |
 | `upstream <name> <http\|fastcgi> { ... }` | Unique name, protocol, `tcp <addr>` or `unix "<path>"`, optional `pool { ... }`, TCP `tls { ... }`, or `tunnel wireguard "<iface>"`; HTTP requires `authority` |
 | `balancer <name> { ... }` | Optional weighted HTTP member group (`member <upstream> [weight <u16>]`, `failure_statuses`, `retry_seconds`, `health`) |
-| `site <name>... { ... }` | Unique ASCII DNS names, required `origin "<url>"`, optional `listeners`, `limits`, `tls`, `access`, `url_access`, `header`, `basic_auth`, `read_only`, `local_error`, `client_ip`, `agent_policy`, and routes |
-| `route [literal] <prefix> { ... }` / `exact <path> { ... }` | Exactly one handler (`static`, `proxy`, `apache_fallback`, `fastcgi`, `redirect`, `deny`, `server_status`, `balancer_manager`, `tarpit`), optional `hosts`, `access`, `upload`, `header` |
+| `site <name>... { ... }` | Unique ASCII DNS names, required `origin "<url>"`, optional `listeners`, `limits`, `tls`, `access`, `url_access`, `header`, `basic_auth`, `read_only`, `local_error`, `client_ip`, `agent_policy`, `access_log`, `access_log_query`, `error_log`, and routes |
+| `route [literal] <prefix> { ... }` / `exact <path> { ... }` | Exactly one handler (`static`, `proxy`, `apache_fallback`, `fastcgi`, `redirect`, `deny`, `server_status`, `balancer_manager`, `tarpit`), optional `hosts`, `access`, `upload`, `header`, `access_log_query` |
 
 Keep `runtime.directory` short: its full `control.sock` pathname must fit the
 platform's Unix-socket byte limit (107 pathname bytes on Linux). Schema validation
@@ -697,9 +697,40 @@ rules precede route rules. Counts, values and aggregate header budgets are
 bounded. Framing, Content-Type/encoding, Location, validators and protocol-control
 headers cannot be arbitrarily set by this facility. Markdown Vary and synthetic
 no-store protections remain mandatory. Check the source/schema for the actual
-allowed field set rather than copying Apache Header directives literally. Access
-logging defaults enabled through `logging { access true }`, using a finite lossy
-queue with dropped-log telemetry.
+allowed field set rather than copying Apache Header directives literally. Access logging to stderr/journald defaults enabled through `logging { access true }`,
+using a finite lossy queue with dropped-log telemetry.
+
+## Apache-compatible access and error file logs
+
+Global `logging { ... }` optionally accepts `access_log` and `error_log` file
+sinks written on one lazily-started non-blocking background thread (`zubio-log`,
+4,096-line bounded lossy queue):
+
+```conf
+logging {
+    access false
+    access_log "/var/log/zubio/access.log" {
+        format vcombined
+        include_query false
+    }
+    error_log "/var/log/zubio/error.log"
+}
+```
+
+- **Formats:**
+  - `vcombined` (default for global `access_log`): `%v:%p %h %l %u %t "%m %U[?%q] %H" %>s %b "%{Referer}i" "%{User-Agent}i"` — works directly with `goaccess --log-format=VCOMBINED` and Apache `vhost_combined`.
+  - `combined` (default for per-site `access_log`): `%h %l %u %t "%m %U[?%q] %H" %>s %b "%{Referer}i" "%{User-Agent}i"` (`goaccess --log-format=COMBINED`).
+  - `common`: `%h %l %u %t "%m %U[?%q] %H" %>s %b` (`goaccess --log-format=COMMON`).
+  - `error_log`: Apache 2.4 format `[Day Mon DD HH:MM:SS.uuuuuu YYYY] [zubio:<notice|warn|error>] [pid ...] [client ...] [host ...] <msg>` for daemon lifecycle/accept errors, `fpm_stderr`, 5xx request failures, and malformed/timeout protocol rejections (`400`/`408`/`414`/`431`).
+- **Per-site and per-route overrides:**
+  - Sites can set `access_log "<path>" [{ format ...; include_query ... }]`, `access_log off`, `access_log_query true|false`, `error_log "<path>"`, or `error_log off`.
+  - Routes (`route` / `exact`) can set `access_log_query true|false`.
+  - Query strings are stripped by default (`%U` path-only). Resolution order is `route.access_log_query` → site setting → global `access_log.include_query` → `false`. Setting both `access_log { include_query ... }` and `access_log_query` on the same site, or `access_log off` with `access_log_query`, is rejected.
+- **Privacy, safety and boundaries:**
+  - Timestamps are UTC; `%h` uses the resolved trusted `client_ip`; `%l` and `%u` are always `-`. Untrusted strings are escaped with Apache `ap_escape_logitem` rules and length-capped.
+  - Both admitted and early-rejected (`400`/`403`/`404`/`405`/`421`/etc.) requests are recorded across HTTP/1.x and HTTP/2.
+  - Paths must be normal absolute file paths in confined non-world-writable directories opened with `O_NOFOLLOW | O_APPEND | O_CREAT | O_CLOEXEC | O_NONBLOCK` (mode `0640`) and verified as regular files. Log files must stay outside runtime, spool, static, and FastCGI document roots and must not collide with TLS/auth/read-only files or mix `access_log` and `error_log` (or different formats) in one file. Maximum 256 deduplicated log files per configuration.
+  - `check` and `doctor` validate log targets read-only without creating files; logging changes reload atomically.
 
 ## Optional native Basic authentication
 

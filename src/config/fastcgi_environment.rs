@@ -71,6 +71,7 @@ impl FastcgiEnvironment {
                 "DYLD_",
                 "GLIBC_",
                 "MALLOC_",
+                "LC_",
             ]
             .iter()
             .any(|prefix| upper.starts_with(prefix))
@@ -96,6 +97,12 @@ impl FastcgiEnvironment {
                 "SHELLOPTS",
                 "ZDOTDIR",
                 "GCONV_PATH",
+                "LANG",
+                "LANGUAGE",
+                "LOCPATH",
+                "TMPDIR",
+                "TMP",
+                "TEMP",
             ]
             .contains(&upper.as_str())
     }

@@ -920,6 +920,204 @@ fn access_logging_defaults_on_and_accepts_only_a_known_boolean_policy()
 }
 
 #[test]
+fn apache_file_logging_config_validation_and_readonly_preflight()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    use zubio::config::{AccessLogFormat, SiteAccessLog, SiteErrorLog};
+
+    let scratch = common::Scratch::new()?;
+    let runtime = scratch.path().join("runtime");
+    let logs = scratch.path().join("logs");
+    let public = scratch.path().join("public");
+    std::fs::create_dir(&runtime)?;
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::create_dir(&logs)?;
+    std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o750))?;
+    std::fs::create_dir(&public)?;
+    scratch.write("public/index.html", "ok")?;
+
+    let global_access = logs.join("access.log");
+    let global_error = logs.join("error.log");
+    let site_access = logs.join("beta.access.log");
+    let site_error = logs.join("beta.error.log");
+
+    let valid_conf = format!(
+        r#"schema 1
+runtime {{
+    directory {runtime:?}
+}}
+logging {{
+    access false
+    access_log {global_access:?}
+    error_log {global_error:?}
+}}
+listener plain 127.0.0.1:19180
+site "alpha.test" {{
+    origin "http://alpha.test"
+    access_log_query true
+    route /auth/ {{
+        access_log_query false
+        static {public:?}
+    }}
+    route / {{
+        static {public:?}
+    }}
+}}
+site "beta.test" {{
+    origin "http://beta.test"
+    access_log {site_access:?} {{
+        format combined
+        include_query true
+    }}
+    error_log {site_error:?}
+    route / {{
+        static {public:?}
+    }}
+}}
+site "quiet.test" {{
+    origin "http://quiet.test"
+    access_log off
+    error_log off
+    route / {{
+        static {public:?}
+    }}
+}}
+"#
+    );
+    let parsed =
+        config::parse(Path::new("file-logs.conf"), &valid_conf).map_err(|e| format!("{e:?}"))?;
+    assert!(!parsed.logging().access);
+    let global = parsed
+        .logging()
+        .access_log
+        .as_ref()
+        .ok_or("missing global access_log")?;
+    assert_eq!(global.format, AccessLogFormat::VCombined);
+    assert_eq!(global.include_query, None);
+    assert_eq!(parsed.logging().error_log.as_deref(), Some(global_error.as_path()));
+    assert_eq!(parsed.unique_log_files(), 4);
+
+    let sites: Vec<_> = parsed.sites().collect();
+    assert_eq!(sites[0].access_log_query, Some(true));
+    assert_eq!(sites[0].routes[0].get_ref().access_log_query, Some(false));
+    assert!(matches!(
+        &sites[1].access_log,
+        Some(SiteAccessLog::File(f)) if f.format == AccessLogFormat::Combined && f.include_query == Some(true)
+    ));
+    assert_eq!(sites[1].error_log, Some(SiteErrorLog::File(site_error.clone())));
+    assert_eq!(sites[2].access_log, Some(SiteAccessLog::Off));
+    assert_eq!(sites[2].error_log, Some(SiteErrorLog::Off));
+
+    // Read-only preflight passes AND does not create log files on disk.
+    parsed.preflight().map_err(|e| format!("{e:?}"))?;
+    assert!(!global_access.exists());
+    assert!(!global_error.exists());
+    assert!(!site_access.exists());
+    assert!(!site_error.exists());
+
+    // Pre-existing writable log file inside an administrator-owned 0555 directory passes preflight.
+    let ro_dir = scratch.path().join("ro-logs");
+    std::fs::create_dir(&ro_dir)?;
+    let precreated = ro_dir.join("precreated.log");
+    std::fs::write(&precreated, "")?;
+    std::fs::set_permissions(&precreated, std::fs::Permissions::from_mode(0o640))?;
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555))?;
+    let ro_conf = valid_conf.replace(
+        global_access.to_str().ok_or("utf8")?,
+        precreated.to_str().ok_or("utf8")?,
+    );
+    let ro_result = config::parse(Path::new("ro.conf"), &ro_conf)
+        .map_err(|e| format!("{e:?}"))?
+        .preflight();
+    std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o700))?;
+    ro_result.map_err(|e| format!("{e:?}"))?;
+
+    // Reject relative/traversal paths, shared access+error, conflicting formats, contradictory off+query,
+    // and log files inside document roots or runtime directories.
+    rejected(
+        &valid_conf.replace(global_access.to_str().ok_or("utf8")?, "relative/access.log"),
+        "E_LOGGING",
+    );
+    rejected(
+        &valid_conf.replace(
+            global_error.to_str().ok_or("utf8")?,
+            global_access.to_str().ok_or("utf8")?,
+        ),
+        "E_LOGGING",
+    );
+    rejected(
+        &valid_conf.replace(
+            site_access.to_str().ok_or("utf8")?,
+            global_access.to_str().ok_or("utf8")?,
+        ),
+        "E_LOGGING",
+    );
+    rejected(
+        &valid_conf.replace("access_log off", "access_log off\n    access_log_query true"),
+        "E_LOGGING",
+    );
+    rejected(
+        &valid_conf.replace(
+            "include_query true\n    }",
+            "include_query true\n    }\n    access_log_query false",
+        ),
+        "E_LOGGING",
+    );
+    rejected(
+        &valid_conf.replace(
+            global_access.to_str().ok_or("utf8")?,
+            public.join("leak.log").to_str().ok_or("utf8")?,
+        ),
+        "E_SECRET_ROOT",
+    );
+    rejected(
+        &valid_conf.replace(
+            global_access.to_str().ok_or("utf8")?,
+            runtime.join("access.log").to_str().ok_or("utf8")?,
+        ),
+        "E_LOGGING",
+    );
+    rejected(
+        &valid_conf.replace("format combined", "format \"combined\""),
+        "E_SYNTAX",
+    );
+    rejected(
+        &valid_conf.replace("format combined", "format custom"),
+        "E_SYNTAX",
+    );
+
+    // Preflight rejects symlinks, non-writable files, and world-writable log directories.
+    let target = scratch.write("outside.txt", "keep")?;
+    let link = logs.join("symlink.log");
+    std::os::unix::fs::symlink(&target, &link)?;
+    let link_conf = valid_conf.replace(
+        global_access.to_str().ok_or("utf8")?,
+        link.to_str().ok_or("utf8")?,
+    );
+    let link_parsed = config::parse(Path::new("link.conf"), &link_conf).map_err(|e| format!("{e:?}"))?;
+    assert!(
+        link_parsed
+            .preflight()
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "E_LOG_FILE"))
+    );
+
+    let ww_dir = scratch.path().join("ww-logs");
+    std::fs::create_dir(&ww_dir)?;
+    std::fs::set_permissions(&ww_dir, std::fs::Permissions::from_mode(0o777))?;
+    let ww_conf = valid_conf.replace(
+        global_access.to_str().ok_or("utf8")?,
+        ww_dir.join("access.log").to_str().ok_or("utf8")?,
+    );
+    let ww_parsed = config::parse(Path::new("ww.conf"), &ww_conf).map_err(|e| format!("{e:?}"))?;
+    let ww_err = ww_parsed.preflight().err();
+    std::fs::set_permissions(&ww_dir, std::fs::Permissions::from_mode(0o700))?;
+    assert!(ww_err.is_some_and(|e| e.iter().any(|d| d.code == "E_LOG_FILE")));
+
+    Ok(())
+}
+
+#[test]
 fn fastcgi_document_roots_are_explicit_accessible_directories()
 -> Result<(), Box<dyn std::error::Error>> {
     let scratch = common::Scratch::new()?;

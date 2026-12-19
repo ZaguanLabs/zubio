@@ -63,6 +63,7 @@ pub struct Resources {
     pub configured_route_pool_connections: u64,
     pub balancer_routes: u64,
     pub configured_balancer_pool_connections: u64,
+    pub log_files: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -245,6 +246,7 @@ pub fn inspect(path: &Path) -> Report {
     } else {
         zubio::config::UpstreamTunnel::check_capacity(config.runtime().blocking_tasks)
     };
+    let log_files = config.unique_log_files();
     let fd_planning_estimate = u64::from(limits.connections)
         + tunnel_check_capacity as u64
         + u64::from(limits.upstream_connections)
@@ -254,6 +256,7 @@ pub fn inspect(path: &Path) -> Report {
         + static_roots
         + fastcgi_routes
         + config.listeners().count() as u64
+        + log_files as u64
         + 64;
     let nofile = rustix::process::getrlimit(rustix::process::Resource::Nofile);
     if nofile
@@ -286,6 +289,21 @@ pub fn inspect(path: &Path) -> Report {
         }
         report.note("I_SPOOL_STARTUP_CHECK", "anonymous temporary-file support is tested at server startup; doctor creates no files and cannot prove that operation will succeed", None);
     }
+    if log_files != 0 {
+        let log_capacity_issue = config.log_directories().iter().any(|dir| {
+            let Ok(fs) = rustix::fs::statvfs(dir) else {
+                return true;
+            };
+            fs.f_bavail == 0 || fs.f_favail == 0
+        });
+        if log_capacity_issue {
+            report.note(
+                "W_LOG_CAPACITY",
+                "one or more configured log filesystems are unavailable or have no free blocks or inodes; inspect log mounts as the service user",
+                None,
+            );
+        }
+    }
     report.resources = Some(Resources {
         nofile_soft: nofile.current,
         nofile_hard: nofile.maximum,
@@ -314,6 +332,7 @@ pub fn inspect(path: &Path) -> Report {
         configured_route_pool_connections,
         balancer_routes,
         configured_balancer_pool_connections,
+        log_files,
     });
     report
 }

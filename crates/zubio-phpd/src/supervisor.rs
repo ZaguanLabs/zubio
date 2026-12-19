@@ -5,13 +5,20 @@ mod transfers;
 use crate::protocol::{Request, Response, invalid, read_commit, validate_length};
 use std::{
     io,
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
-        process::CommandExt,
+    mem::MaybeUninit,
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -240,22 +247,192 @@ impl Config {
     }
 }
 
+const MAX_UPLOAD_CLEANUP_DEPTH: usize = 16;
+
+fn open_private_subdir(parent: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    let fd = rustix::fs::openat2(
+        parent,
+        name,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+        rustix::fs::ResolveFlags::BENEATH
+            | rustix::fs::ResolveFlags::NO_SYMLINKS
+            | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+    )?;
+    let st = rustix::fs::fstat(&fd)?;
+    if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::Directory
+        || st.st_uid != rustix::process::geteuid().as_raw()
+        || st.st_mode & 0o077 != 0
+    {
+        return Err(io::Error::other(
+            "PHP upload directory must be private and service-owned",
+        ));
+    }
+    Ok(fd)
+}
+
+fn clear_directory(dir_fd: &OwnedFd, depth: usize) -> io::Result<()> {
+    if depth == 0 {
+        return Err(io::Error::other(
+            "PHP upload cleanup nesting limit exceeded",
+        ));
+    }
+    let mut buf = [MaybeUninit::uninit(); 4096];
+    let mut entries = Vec::with_capacity(64);
+    loop {
+        entries.clear();
+        rustix::fs::seek(dir_fd, rustix::fs::SeekFrom::Start(0))?;
+        {
+            let mut iter = rustix::fs::RawDir::new(dir_fd, &mut buf);
+            while let Some(entry) = iter.next() {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                    continue;
+                }
+                entries.push((name.to_owned(), entry.file_type()));
+                if entries.len() >= 256 {
+                    break;
+                }
+            }
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        for (name, kind) in &entries {
+            let is_dir = match *kind {
+                rustix::fs::FileType::Directory => true,
+                rustix::fs::FileType::Unknown => rustix::fs::statat(
+                    dir_fd,
+                    name.as_c_str(),
+                    rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                )
+                .is_ok_and(|st| {
+                    rustix::fs::FileType::from_raw_mode(st.st_mode)
+                        == rustix::fs::FileType::Directory
+                }),
+                _ => false,
+            };
+            if is_dir {
+                let child = rustix::fs::openat2(
+                    dir_fd,
+                    name.as_c_str(),
+                    rustix::fs::OFlags::RDONLY
+                        | rustix::fs::OFlags::DIRECTORY
+                        | rustix::fs::OFlags::NOFOLLOW
+                        | rustix::fs::OFlags::CLOEXEC,
+                    rustix::fs::Mode::empty(),
+                    rustix::fs::ResolveFlags::BENEATH
+                        | rustix::fs::ResolveFlags::NO_SYMLINKS
+                        | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+                )?;
+                let _ = rustix::fs::fchmod(&child, rustix::fs::Mode::RWXU);
+                clear_directory(&child, depth - 1)?;
+                rustix::fs::unlinkat(dir_fd, name.as_c_str(), rustix::fs::AtFlags::REMOVEDIR)?;
+            } else {
+                rustix::fs::unlinkat(dir_fd, name.as_c_str(), rustix::fs::AtFlags::empty())?;
+            }
+        }
+    }
+}
+
+pub(super) fn is_multipart(content_type: &str) -> bool {
+    content_type
+        .trim_start()
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("multipart/"))
+}
+
+struct UploadStorage {
+    root_path: PathBuf,
+    root_fd: OwnedFd,
+    next_slot: AtomicU64,
+}
+
+impl UploadStorage {
+    fn prepare(state_directory: &Path) -> io::Result<Arc<Self>> {
+        let state_fd = rustix::fs::openat2(
+            rustix::fs::CWD,
+            state_directory,
+            rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::NOFOLLOW
+                | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+            rustix::fs::ResolveFlags::NO_SYMLINKS | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+        )?;
+        let st = rustix::fs::fstat(&state_fd)?;
+        if rustix::fs::FileType::from_raw_mode(st.st_mode) != rustix::fs::FileType::Directory
+            || st.st_uid != rustix::process::geteuid().as_raw()
+            || st.st_mode & 0o077 != 0
+        {
+            return Err(io::Error::other(
+                "PHP state directory must be private and service-owned",
+            ));
+        }
+        match rustix::fs::mkdirat(&state_fd, "uploads", rustix::fs::Mode::RWXU) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let root_fd = open_private_subdir(&state_fd, "uploads")?;
+        clear_directory(&root_fd, MAX_UPLOAD_CLEANUP_DEPTH)?;
+        Ok(Arc::new(Self {
+            root_path: state_directory.join("uploads"),
+            root_fd,
+            next_slot: AtomicU64::new(0),
+        }))
+    }
+
+    fn allocate(&self) -> io::Result<(String, PathBuf)> {
+        let id = self.next_slot.fetch_add(1, Ordering::Relaxed);
+        let name = format!("w-{id}");
+        rustix::fs::mkdirat(&self.root_fd, &name, rustix::fs::Mode::RWXU)?;
+        let _ = open_private_subdir(&self.root_fd, &name)?;
+        Ok((name.clone(), self.root_path.join(name)))
+    }
+
+    fn clear_slot(&self, name: &str) {
+        if let Ok(slot_fd) = open_private_subdir(&self.root_fd, name) {
+            let _ = clear_directory(&slot_fd, MAX_UPLOAD_CLEANUP_DEPTH);
+        }
+    }
+
+    fn remove_slot(&self, name: &str) {
+        self.clear_slot(name);
+        let _ = rustix::fs::unlinkat(&self.root_fd, name, rustix::fs::AtFlags::REMOVEDIR);
+    }
+}
+
 struct Worker {
     entrypoint: usize,
     child: Option<Child>,
     requests: usize,
     retry_after: Instant,
     transfer_reservation: Option<Reservation>,
+    uploads: Arc<UploadStorage>,
+    upload_slot: Option<String>,
 }
 
 impl Worker {
-    fn new(entrypoint: usize) -> Self {
+    fn new(entrypoint: usize, uploads: Arc<UploadStorage>) -> Self {
         Self {
             entrypoint,
             child: None,
             requests: 0,
             retry_after: Instant::now(),
             transfer_reservation: None,
+            uploads,
+            upload_slot: None,
+        }
+    }
+
+    pub(super) fn clear_uploads(&self) {
+        if let Some(slot) = &self.upload_slot {
+            self.uploads.clear_slot(slot);
         }
     }
 
@@ -264,6 +441,11 @@ impl Worker {
             if Instant::now() < self.retry_after {
                 return Err(io::Error::other("worker restart backoff"));
             }
+            if let Some(stale) = self.upload_slot.take() {
+                self.uploads.remove_slot(&stale);
+            }
+            let (slot_name, slot_path) = self.uploads.allocate()?;
+            self.upload_slot = Some(slot_name);
             let (script, name, path_info) = config.selected_script(self.entrypoint)?;
             let mut command = Command::new(&config.worker);
             command.args([
@@ -272,6 +454,7 @@ impl Worker {
                 std::ffi::OsStr::new(name),
                 config.state_directory()?.as_os_str(),
             ]);
+            command.arg(format!("--upload-tmp-dir={}", slot_path.display()));
             if path_info {
                 command.arg("--path-info");
             }
@@ -323,6 +506,9 @@ impl Worker {
             .await?;
         let response = Response::read(child.stdout.as_mut().ok_or_else(invalid)?).await?;
         validate_length(&response, &request.method)?;
+        if is_multipart(&request.content_type) {
+            self.clear_uploads();
+        }
         self.requests += 1;
         Ok(response)
     }
@@ -345,6 +531,9 @@ impl Worker {
             // SIGKILL is sent before waiting; retained ownership prevents slot reuse while reaping.
             let _ = child.wait().await;
         }
+        if let Some(slot) = self.upload_slot.take() {
+            self.uploads.remove_slot(&slot);
+        }
         self.transfer_reservation.take();
         self.requests = 0;
         if failed {
@@ -356,6 +545,9 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.kill_group();
+        if let Some(slot) = self.upload_slot.take() {
+            self.uploads.remove_slot(&slot);
+        }
     }
 }
 
@@ -364,6 +556,7 @@ type Spare = Arc<Mutex<mpsc::Receiver<Worker>>>;
 
 async fn maintain_spare(
     config: Arc<Config>,
+    uploads: Arc<UploadStorage>,
     sender: mpsc::Sender<Worker>,
     stop: CancellationToken,
 ) {
@@ -375,7 +568,7 @@ async fn maintain_spare(
             _ = stop.cancelled() => return,
             result = sender.reserve() => match result { Ok(permit) => permit, Err(_) => return },
         };
-        let mut worker = Worker::new(0);
+        let mut worker = Worker::new(0, uploads.clone());
         let ready = tokio::select! {
             biased;
             _ = stop.cancelled() => false,
@@ -506,6 +699,9 @@ pub async fn run(config: Config, stop: CancellationToken) -> io::Result<()> {
     config.prepare_state().map_err(|error| {
         io::Error::other(format!("PHP companion private state failed: {error}"))
     })?;
+    let uploads = UploadStorage::prepare(config.state_directory()?).map_err(|error| {
+        io::Error::other(format!("PHP companion upload storage failed: {error}"))
+    })?;
     let transfers = config
         .transfers
         .as_ref()
@@ -525,17 +721,22 @@ pub async fn run(config: Config, stop: CancellationToken) -> io::Result<()> {
         config.workers,
     )?;
     let mut workers = (0..config.workers - reserved)
-        .map(|_| Worker::new(0))
+        .map(|_| Worker::new(0, uploads.clone()))
         .collect::<Vec<_>>();
     for (index, entry) in config.entrypoints.iter().enumerate() {
-        workers.extend((0..entry.workers).map(|_| Worker::new(index + 1)));
+        workers.extend((0..entry.workers).map(|_| Worker::new(index + 1, uploads.clone())));
     }
     let pool = Arc::new(Mutex::new(workers));
     let config = Arc::new(config);
     let mut tasks = JoinSet::new();
     let spare = if config.warm_spare {
         let (sender, receiver) = mpsc::channel(1);
-        tasks.spawn(maintain_spare(config.clone(), sender, stop.clone()));
+        tasks.spawn(maintain_spare(
+            config.clone(),
+            uploads.clone(),
+            sender,
+            stop.clone(),
+        ));
         Some(Arc::new(Mutex::new(receiver)))
     } else {
         None

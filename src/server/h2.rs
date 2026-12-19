@@ -74,7 +74,26 @@ where
                 let (request, mut response) = accepted;
                 let (head, body) = request.into_parts();
                 let mut response_policy = None;
+                let mut rejected_log = None;
                 let context = if draining || state.generation_id.0.load(Ordering::Acquire) != generation.id {
+                    if generation.file_logs.has_file_logs() {
+                        let vhost = crate::routing::hostname_cow(&head.headers, &head.uri, head.version).ok();
+                        rejected_log = super::file_log::PendingAccess::capture_rejected(
+                            &generation.file_logs,
+                            None,
+                            None,
+                            super::file_log::RequestInfo {
+                                vhost: vhost.as_deref().or(Some(sni.as_str())),
+                                local_port: peer.local.port(),
+                                client_ip: peer.peer.ip(),
+                                client_port: peer.peer.port(),
+                                method: &head.method,
+                                uri: &head.uri,
+                                version: head.version,
+                                headers: &head.headers,
+                            },
+                        );
+                    }
                     Err(StatusCode::MISDIRECTED_REQUEST)
                 } else {
                     RequestContext::begin(
@@ -88,18 +107,25 @@ where
                         head.version,
                         head.headers,
                         &mut response_policy,
+                        &mut rejected_log,
                     )
                 };
                 match context {
                     Ok(context) => { tasks.spawn_local(stream(context, body, response, state.clone())); }
                     Err(status) => {
-                        state.reject_request(status, "http2");
                         let mut representation = empty(status);
                         if let Some(policy) = &response_policy { let _ = policy.apply(&mut representation); }
                         // Only immutable local pages are available before admission.
                         // One shared <=16 KiB frame fits the configured H2 send bound;
                         // no task or upstream/file/buffer admission is acquired here.
                         let data = response_policy.as_ref().and_then(|policy| policy.generation.local_errors.body(policy.site, policy.head, &representation));
+                        let body_bytes = data.as_ref().map_or(0, |b| b.len() as u64);
+                        state.reject_request_logged(
+                            representation.status,
+                            "http2",
+                            body_bytes,
+                            rejected_log.as_deref(),
+                        );
                         let mut head = Response::new(());
                         *head.status_mut() = representation.status;
                         *head.headers_mut() = representation.headers;
