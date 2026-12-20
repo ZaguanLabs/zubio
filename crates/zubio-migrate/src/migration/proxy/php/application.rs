@@ -167,9 +167,7 @@ pub(in crate::migration::proxy) fn plan(
         ));
     }
     sections.sort_by_key(|(rank, id, _, _)| (*rank, *id));
-    let &(_, _, socket, path_info) = sections
-        .last()
-        .ok_or_else(|| fail("missing PHP handler"))?;
+    let &(_, _, socket, path_info) = sections.last().ok_or_else(|| fail("missing PHP handler"))?;
     let mut projected = rules.clone();
     let mut authorization = value(source, scalar(source, scope, ids, "cgipassauth", &levels)?)
         .is_some_and(|v| v.eq_ignore_ascii_case("on"));

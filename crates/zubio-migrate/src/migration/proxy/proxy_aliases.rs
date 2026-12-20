@@ -172,7 +172,10 @@ pub(super) fn plan(
             match n.as_str() {
                 "options" if a.len() == 1 && a[0].eq_ignore_ascii_case("none") => {
                     if options_none {
-                        return Err(fail(child.id, "duplicate Options inside proxy alias Directory"));
+                        return Err(fail(
+                            child.id,
+                            "duplicate Options inside proxy alias Directory",
+                        ));
                     }
                     options_none = true;
                     mount_rules.insert(child.id);
@@ -195,7 +198,10 @@ pub(super) fn plan(
                 }
                 "require" if a == ["all", "granted"] => {
                     if granted {
-                        return Err(fail(child.id, "duplicate Require inside proxy alias Directory"));
+                        return Err(fail(
+                            child.id,
+                            "duplicate Require inside proxy alias Directory",
+                        ));
                     }
                     granted = true;
                     mount_rules.insert(child.id);

@@ -314,8 +314,8 @@ mod tests {
             trusted_proxies: vec!["127.0.0.1/32".parse()?],
         };
         headers.insert("x-forwarded-for", "127.0.0.2".parse()?);
-        let detailed = resolve_detailed(Some(&strict_loopback), peer, &headers)
-            .map_err(|s| s.to_string())?;
+        let detailed =
+            resolve_detailed(Some(&strict_loopback), peer, &headers).map_err(|s| s.to_string())?;
         assert_eq!(detailed.untrusted_hop, Some("127.0.0.2".parse()?));
         assert!(!detailed.forwarded_untrusted_private);
         assert!(!detailed.permits(&allow_loopback));

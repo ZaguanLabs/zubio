@@ -943,10 +943,12 @@ impl Plan {
                 m.len()
             }
         };
-        let proxy_alias_mimes: usize = self
-            .proxy_aliases
-            .as_ref()
-            .map_or(0, |p| p.mounts.iter().map(|m| inline_len(&m.files.mime_types)).sum());
+        let proxy_alias_mimes: usize = self.proxy_aliases.as_ref().map_or(0, |p| {
+            p.mounts
+                .iter()
+                .map(|m| inline_len(&m.files.mime_types))
+                .sum()
+        });
         let static_mimes = match &self.handler {
             HandlerPlan::Static(files) => inline_len(&files.mime_types)
                 .saturating_mul(
@@ -1873,9 +1875,7 @@ pub(super) fn inactive_static_authorization_rules(
     additional.extend(mapped_tls_security_rules(
         source, scope, &content, selection,
     ));
-    additional.extend(mapped_v2_redirect_rules(
-        source, scope, &content, selection,
-    ));
+    additional.extend(mapped_v2_redirect_rules(source, scope, &content, selection));
     additional.extend(mapped_v2_response_header_rules(
         source, scope, &content, selection,
     ));
@@ -2093,8 +2093,10 @@ pub(super) fn inactive_proxy_authorization_rules(
     inactive: &BTreeSet<usize>,
     protected: &BTreeSet<usize>,
 ) -> BTreeSet<usize> {
-    let v2 = selection.proxy_authorization_policy.as_deref() == Some("zubio_proxy_authorization_v2");
-    if selection.proxy_authorization_policy.as_deref() != Some("zubio_proxy_authorization_v1") && !v2
+    let v2 =
+        selection.proxy_authorization_policy.as_deref() == Some("zubio_proxy_authorization_v2");
+    if selection.proxy_authorization_policy.as_deref() != Some("zubio_proxy_authorization_v1")
+        && !v2
     {
         return BTreeSet::new();
     }
@@ -2139,7 +2141,9 @@ pub(super) fn inactive_proxy_authorization_rules(
         }
         let mut check_ids = active;
         if v2 {
-            identity.extend(mapped_compression_rules(source, scope, &check_ids, selection));
+            identity.extend(mapped_compression_rules(
+                source, scope, &check_ids, selection,
+            ));
             identity.extend(mapped_standalone_balancer_metadata_rules(
                 source, scope, &check_ids, selection,
             ));
@@ -2394,9 +2398,12 @@ fn url_local_plan(
         if let Ok(Some(allow)) = tuning::proxy_allowlist_plan(source, scope, ids, selection) {
             stripped.extend(allow.rules);
         }
-        if let Ok(Some(ws_loc)) =
-            tuning::websocket_location_plan(source, scope, ids, selection.websocket_policy.as_deref())
-        {
+        if let Ok(Some(ws_loc)) = tuning::websocket_location_plan(
+            source,
+            scope,
+            ids,
+            selection.websocket_policy.as_deref(),
+        ) {
             stripped.extend(ws_loc.rules);
         }
         if let Ok(Some(aliases)) = proxy_aliases::plan(source, scope, ids, selection) {
@@ -2604,7 +2611,8 @@ pub(super) fn inactive_proxy_method_directory_rules(
             return BTreeSet::new();
         }
         let mut stripped = BTreeSet::new();
-        if let Ok(Some(allow)) = tuning::proxy_allowlist_plan(source, scope, &content_ids, selection)
+        if let Ok(Some(allow)) =
+            tuning::proxy_allowlist_plan(source, scope, &content_ids, selection)
         {
             stripped.extend(allow.rules);
         }
@@ -2723,7 +2731,8 @@ fn proxy_route_ids<'a>(
         );
     }
     if selection.options_preflight_policy.is_some() {
-        let preflight = tuning::options_preflight_plan(source, scope, &projected, selection).ok()??;
+        let preflight =
+            tuning::options_preflight_plan(source, scope, &projected, selection).ok()??;
         projected = std::borrow::Cow::Owned(
             projected
                 .iter()
@@ -2733,7 +2742,8 @@ fn proxy_route_ids<'a>(
         );
     }
     if selection.proxy_allowlist_policy.is_some() {
-        let allowlist = tuning::proxy_allowlist_plan(source, scope, &projected, selection).ok()??;
+        let allowlist =
+            tuning::proxy_allowlist_plan(source, scope, &projected, selection).ok()??;
         projected = std::borrow::Cow::Owned(
             projected
                 .iter()
@@ -2850,8 +2860,7 @@ fn qualified_closed_proxy_namespace(
         return false;
     }
     let content = content_ids(ids_slice, &rewrites);
-    if !redirects::plan_with_policy(source, scope, &content, v2_headers)
-        .is_ok_and(|r| r.is_empty())
+    if !redirects::plan_with_policy(source, scope, &content, v2_headers).is_ok_and(|r| r.is_empty())
     {
         return false;
     }
@@ -2885,9 +2894,7 @@ fn qualified_closed_proxy_namespace(
         ) else {
             return false;
         };
-        return proxies.len() == 1
-            && proxies[0].root_any_http()
-            && !proxies[0].target_url_is_ws();
+        return proxies.len() == 1 && proxies[0].root_any_http() && !proxies[0].target_url_is_ws();
     }
     false
 }
@@ -3230,9 +3237,7 @@ fn build_plan(
         .then(|| {
             ids.iter()
                 .copied()
-                .filter(|id| {
-                    !native_error_rules.contains(id) && !error_document_rules.contains(id)
-                })
+                .filter(|id| !native_error_rules.contains(id) && !error_document_rules.contains(id))
                 .collect::<Vec<_>>()
         });
     let ids = error_content_ids.as_deref().unwrap_or(ids);
@@ -3379,31 +3384,28 @@ fn build_plan(
     let encoded_slashes = encoded_slashes::plan(source, scope, ids, &selection)?;
     let ssi_metadata = ssi_plan(source, scope, ids, &selection)?;
     let url_local = url_local_plan(source, scope, ids, &selection)?;
-    let extra_projected: Vec<_> = ids
-        .iter()
-        .copied()
-        .filter(|id| {
-            !web_admin
-                .as_ref()
-                .is_some_and(|admin| admin.rules.contains(id) || admin.private_rules.contains(id))
-                && !url_local.as_ref().is_some_and(|p| p.rules.contains(id))
-                && !options_preflight
-                    .as_ref()
-                    .is_some_and(|p| p.rules.contains(id))
-                && !proxy_allowlist
-                    .as_ref()
-                    .is_some_and(|p| p.rules.contains(id))
-                && !proxy_aliases
-                    .as_ref()
-                    .is_some_and(|p| p.rules.contains(id))
-                && !location_headers
-                    .as_ref()
-                    .is_some_and(|p| p.rules.contains(id))
-                && !compression_rules.contains(id)
-                && !internal_recursion_rules.contains(id)
-                && !private_metadata_rules.contains(id)
-        })
-        .collect();
+    let extra_projected: Vec<_> =
+        ids.iter()
+            .copied()
+            .filter(|id| {
+                !web_admin.as_ref().is_some_and(|admin| {
+                    admin.rules.contains(id) || admin.private_rules.contains(id)
+                }) && !url_local.as_ref().is_some_and(|p| p.rules.contains(id))
+                    && !options_preflight
+                        .as_ref()
+                        .is_some_and(|p| p.rules.contains(id))
+                    && !proxy_allowlist
+                        .as_ref()
+                        .is_some_and(|p| p.rules.contains(id))
+                    && !proxy_aliases.as_ref().is_some_and(|p| p.rules.contains(id))
+                    && !location_headers
+                        .as_ref()
+                        .is_some_and(|p| p.rules.contains(id))
+                    && !compression_rules.contains(id)
+                    && !internal_recursion_rules.contains(id)
+                    && !private_metadata_rules.contains(id)
+            })
+            .collect();
     let ids = extra_projected.as_slice();
     let v2_headers =
         selection.response_header_policy.as_deref() == Some(response_headers::V2_POLICY);
@@ -3699,8 +3701,7 @@ fn build_plan(
     }
     names::validate_origin(source, scope, &origin_uri)?;
     let v2_redirects = redirect_policy.as_deref() == Some(redirects::V2_POLICY);
-    let mut redirects =
-        redirects::plan_with_options(source, scope, ids, v2_headers, v2_redirects)?;
+    let mut redirects = redirects::plan_with_options(source, scope, ids, v2_headers, v2_redirects)?;
     redirects.append(&mut rewrite_redirect);
     if (!redirects.is_empty() || redirect_policy.is_some())
         && !matches!(
@@ -3723,11 +3724,12 @@ fn build_plan(
             "administration cannot be combined with competing source redirects",
         ));
     }
-    let ws_loc_rules = tuning::websocket_location_plan(source, scope, ids, websocket_policy.as_deref())
-        .ok()
-        .flatten()
-        .map(|p| p.rules)
-        .unwrap_or_default();
+    let ws_loc_rules =
+        tuning::websocket_location_plan(source, scope, ids, websocket_policy.as_deref())
+            .ok()
+            .flatten()
+            .map(|p| p.rules)
+            .unwrap_or_default();
     let access_ids: Vec<_> = ids
         .iter()
         .copied()
@@ -3824,31 +3826,32 @@ fn build_plan(
         // planning view. Keep all other declarations (including headers, access,
         // contexts and unclaimed translations) and the original report intact.
         let alias_v2 = files.alias_policy.as_deref() == Some(static_files::ALIAS_V2);
-        let php_app_mixed = php_application.is_some() && (!proxies.is_empty() || !redirects.is_empty());
+        let php_app_mixed =
+            php_application.is_some() && (!proxies.is_empty() || !redirects.is_empty());
         let file_ids = ((files.alias_policy.as_deref() == Some("zubio_alias_directories_v1")
             && !proxies.is_empty())
             || alias_v2
             || php_app_mixed)
-        .then(|| {
-            ids.iter()
-                .copied()
-                .filter(|id| {
-                    !rule(source, *id).is_some_and(|r| {
-                        (matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse")
-                            && proxies.iter().any(|proxy| proxy.rules.contains(id)))
-                            || ((alias_v2 || php_app_mixed)
-                                && matches!(
-                                    name(source, r).as_str(),
-                                    "redirect"
-                                        | "redirectmatch"
-                                        | "redirectpermanent"
-                                        | "redirecttemp"
-                                )
-                                && redirects.iter().any(|redir| redir.rules.contains(id)))
+            .then(|| {
+                ids.iter()
+                    .copied()
+                    .filter(|id| {
+                        !rule(source, *id).is_some_and(|r| {
+                            (matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse")
+                                && proxies.iter().any(|proxy| proxy.rules.contains(id)))
+                                || ((alias_v2 || php_app_mixed)
+                                    && matches!(
+                                        name(source, r).as_str(),
+                                        "redirect"
+                                            | "redirectmatch"
+                                            | "redirectpermanent"
+                                            | "redirecttemp"
+                                    )
+                                    && redirects.iter().any(|redir| redir.rules.contains(id)))
+                        })
                     })
-                })
-                .collect::<Vec<_>>()
-        });
+                    .collect::<Vec<_>>()
+            });
         protected_dir_guards = static_files::protected_directory_guards(
             source,
             scope,
@@ -3955,9 +3958,13 @@ fn build_plan(
             std::mem::take(&mut root.response_headers),
             std::mem::take(&mut root.header_rules),
         ),
-        HandlerPlan::Static(files) => {
-            response_headers::plan_with_policy(source, scope, ids, &files.policy_levels, v2_headers)?
-        }
+        HandlerPlan::Static(files) => response_headers::plan_with_policy(
+            source,
+            scope,
+            ids,
+            &files.policy_levels,
+            v2_headers,
+        )?,
         _ => response_headers::plan_with_policy(source, scope, ids, &levels, v2_headers)?,
     };
     let mut query_guards = Vec::new();
@@ -4040,8 +4047,8 @@ fn build_plan(
                                 .iter()
                                 .any(|script| crate::routing::path_prefix(script, &r.path)))
                 }));
-        let allowed_proxies = proxies.is_empty()
-            || (mapped_paths && !proxies.iter().any(|p| p.path == "/"));
+        let allowed_proxies =
+            proxies.is_empty() || (mapped_paths && !proxies.iter().any(|p| p.path == "/"));
         if !allowed_proxies
             || !allowed_redirects
             || !matches!(
@@ -4165,8 +4172,7 @@ fn build_plan(
     }
     if body_limit.is_some()
         && (matches!(handler, HandlerPlan::Redirect(_))
-            || (!redirects.is_empty()
-                && (!v2_redirects || redirects.iter().any(|r| !r.exact))))
+            || (!redirects.is_empty() && (!v2_redirects || redirects.iter().any(|r| !r.exact))))
     {
         return Err(fail(
             "E_BODY_LIMIT_PHASE",
@@ -5410,11 +5416,7 @@ pub(super) fn emit(
                     !mount.header_rules.is_empty(),
                 )?;
                 emit_access(&mut text, &plan.access, !plan.access_rules.is_empty())?;
-                text.push_str(&static_files::emit(
-                    &mount.files,
-                    true,
-                    shared_static_mime,
-                )?);
+                text.push_str(&static_files::emit(&mount.files, true, shared_static_mime)?);
                 text.push_str("    }\n");
             }
         }

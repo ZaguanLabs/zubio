@@ -114,7 +114,9 @@ pub(super) fn proxy_tuning_plan(
         return Ok(None);
     }
     let fail = |id, reason| issue(scope, Some(id), "E_PROXY_TUNING_SCOPE", reason);
-    if source.source_kind != SourceKind::Apache || selection.files.is_some() || selection.php.is_some()
+    if source.source_kind != SourceKind::Apache
+        || selection.files.is_some()
+        || selection.php.is_some()
     {
         return Err(fail(
             scope,
@@ -145,10 +147,7 @@ pub(super) fn proxy_tuning_plan(
                 "proxy tuning directives require a single literal operand",
             ));
         };
-        if r.block
-            || r.parent != Some(scope)
-            || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
-        {
+        if r.block || r.parent != Some(scope) || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED") {
             return Err(fail(
                 r.id,
                 "proxy tuning directives must be ordinary vhost-local declarations",
@@ -176,7 +175,12 @@ pub(super) fn proxy_tuning_plan(
                 .parse::<u32>()
                 .ok()
                 .filter(|v| (min..=max).contains(v))
-                .ok_or_else(|| fail(r.id, "proxy tuning operand is outside bounded native limits"))?
+                .ok_or_else(|| {
+                    fail(
+                        r.id,
+                        "proxy tuning operand is outside bounded native limits",
+                    )
+                })?
         };
         if let Some(prev) = values.insert(n.clone(), parsed)
             && prev != parsed
@@ -496,7 +500,10 @@ pub(super) fn proxy_allowlist_plan(
             ));
         };
         if field != "%{REQUEST_URI}" {
-            return Err(fail(cond.id, "allowlist condition must test %{REQUEST_URI}"));
+            return Err(fail(
+                cond.id,
+                "allowlist condition must test %{REQUEST_URI}",
+            ));
         }
         let Some(body) = pat.strip_prefix("!^") else {
             return Err(fail(

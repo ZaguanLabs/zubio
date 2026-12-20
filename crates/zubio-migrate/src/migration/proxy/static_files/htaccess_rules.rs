@@ -1,6 +1,6 @@
 //! Bounded compiler for static-site `.htaccess` redirect, query-guard and Matomo deny policies.
-use super::access_files::{self, Plan};
 use super::super::{Issue, args, issue, name, redirects, rule, scalar, url_local};
+use super::access_files::{self, Plan};
 use crate::{
     config::{self, Access, QueryGuard, RedirectAuthority, RedirectQuery},
     discovery::{Report, access_files::Asset},
@@ -195,25 +195,29 @@ fn classify_matomo(asset: &Asset) -> Option<MatomoClass> {
                 }
             }
             "ifversion" => {
-                if !cap.block || !matches!(a, [op, ver] if matches!(op.as_str(), "<" | ">=") && ver == "2.4")
+                if !cap.block
+                    || !matches!(a, [op, ver] if matches!(op.as_str(), "<" | ">=") && ver == "2.4")
                 {
                     return None;
                 }
             }
             "order" => {
-                if cap.block || !matches!(a, [v] if v.eq_ignore_ascii_case("deny,allow") || v.eq_ignore_ascii_case("allow,deny"))
+                if cap.block
+                    || !matches!(a, [v] if v.eq_ignore_ascii_case("deny,allow") || v.eq_ignore_ascii_case("allow,deny"))
                 {
                     return None;
                 }
             }
             "deny" => {
-                if cap.block || !matches!(a, [from, all] if from.eq_ignore_ascii_case("from") && all.eq_ignore_ascii_case("all"))
+                if cap.block
+                    || !matches!(a, [from, all] if from.eq_ignore_ascii_case("from") && all.eq_ignore_ascii_case("all"))
                 {
                     return None;
                 }
             }
             "allow" => {
-                if cap.block || !matches!(a, [from, all] if from.eq_ignore_ascii_case("from") && all.eq_ignore_ascii_case("all"))
+                if cap.block
+                    || !matches!(a, [from, all] if from.eq_ignore_ascii_case("from") && all.eq_ignore_ascii_case("all"))
                 {
                     return None;
                 }
@@ -668,7 +672,11 @@ pub(super) fn compile_static(
                                 [] => true,
                                 [(_, [var, pat])]
                                     if var == "%{REQUEST_URI}"
-                                        && pat == &format!("^{}", prefix_path.trim_end_matches('/')) =>
+                                        && pat
+                                            == &format!(
+                                                "^{}",
+                                                prefix_path.trim_end_matches('/')
+                                            ) =>
                                 {
                                     true
                                 }
@@ -1015,7 +1023,10 @@ pub(super) fn compile_php_laravel(
                         || flags.eq_ignore_ascii_case("[R=301,L]"))
                     && conds_eq(
                         &pending_conds,
-                        &[&["%{REQUEST_FILENAME}", "!-d"], &["%{REQUEST_URI}", "(.+)/$"]],
+                        &[
+                            &["%{REQUEST_FILENAME}", "!-d"],
+                            &["%{REQUEST_URI}", "(.+)/$"],
+                        ],
                     )
                 {
                     plan.strip_trailing_slash = true;
@@ -1091,8 +1102,12 @@ fn is_nextcloud_deny_htaccess(asset: &Asset) -> bool {
                 saw_deny = true;
                 true
             }
-            "order" if !cap.block => matches!(a, [v] if v.eq_ignore_ascii_case("allow,deny") || v.eq_ignore_ascii_case("deny,allow")),
-            "deny" if !cap.block => matches!(a, [f, all] if f.eq_ignore_ascii_case("from") && all.eq_ignore_ascii_case("all")),
+            "order" if !cap.block => {
+                matches!(a, [v] if v.eq_ignore_ascii_case("allow,deny") || v.eq_ignore_ascii_case("deny,allow"))
+            }
+            "deny" if !cap.block => {
+                matches!(a, [f, all] if f.eq_ignore_ascii_case("from") && all.eq_ignore_ascii_case("all"))
+            }
             "satisfy" if !cap.block => matches!(a, [v] if v.eq_ignore_ascii_case("all")),
             "indexignore" if !cap.block => a == ["*"],
             _ => false,
@@ -1262,11 +1277,14 @@ pub(super) fn compile_php_nextcloud(
                         // Handled by fastcgi.authorization = true.
                     } else if pattern == "^$"
                         && target == "/remote.php/webdav/"
-                        && pending_conds.as_slice() == [["%{HTTP_USER_AGENT}", "DavClnt"].as_slice()]
+                        && pending_conds.as_slice()
+                            == [["%{HTTP_USER_AGENT}", "DavClnt"].as_slice()]
                     {
                         // Legacy MS DavClnt workaround; noted in policy_differences.
-                    } else if matches!(pattern.as_str(), r"^\.well-known/carddav" | r"^\.well-known/caldav")
-                        && target == "/remote.php/dav/"
+                    } else if matches!(
+                        pattern.as_str(),
+                        r"^\.well-known/carddav" | r"^\.well-known/caldav"
+                    ) && target == "/remote.php/dav/"
                     {
                         // Already handled by exact vhost Redirect 301 rules.
                     } else if pattern == "^remote/(.*)" && target == "remote.php" {
@@ -1403,9 +1421,10 @@ fn compile_zrep_rewrite(
         "^documentation/?$" => ("/documentation", true),
         "^download/([^/]+)/([^/]+)/([^/]+)$" => ("/download/{seg}/{seg}/{seg}", false),
         "^blog/?$" => ("/blog", true),
-        r"^blog/([0-9]{4})/([0-9]{2})/([0-9]{2})/-(\d+)-/(.+)/?$" => {
-            ("/blog/{digits:4}/{digits:2}/{digits:2}/-{digits}-/{rest+}", true)
-        }
+        r"^blog/([0-9]{4})/([0-9]{2})/([0-9]{2})/-(\d+)-/(.+)/?$" => (
+            "/blog/{digits:4}/{digits:2}/{digits:2}/-{digits}-/{rest+}",
+            true,
+        ),
         "^(.*)$" => ("/{rest}", false),
         "^(.+)$" => ("/{rest+}", false),
         "^script/([^/]+)/?$" => ("/script/{seg}", true),
@@ -1590,11 +1609,11 @@ pub(super) fn compile_php_zrep(
                     };
                     let rewrite = compile_zrep_rewrite(&prefix, pattern, target, if_missing, qsa)
                         .ok_or_else(|| {
-                            fail(
-                                "E_ACCESS_FILE_POLICY",
-                                "unsupported RewriteRule template in zrep .htaccess",
-                            )
-                        })?;
+                        fail(
+                            "E_ACCESS_FILE_POLICY",
+                            "unsupported RewriteRule template in zrep .htaccess",
+                        )
+                    })?;
                     if plan.fastcgi_rewrites.len() >= 32 {
                         return Err(fail(
                             "E_ACCESS_FILE_BUDGET",

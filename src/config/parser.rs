@@ -979,10 +979,7 @@ fn parse_site(stmt: &Stmt) -> PResult<Site> {
                 }
                 let status = parse_u16(&child.args[0])?;
                 let exact_path = child.args[1].value.clone();
-                let require_all_params = child.args[2..]
-                    .iter()
-                    .map(|w| w.value.clone())
-                    .collect();
+                let require_all_params = child.args[2..].iter().map(|w| w.value.clone()).collect();
                 query_guards.push(QueryGuard {
                     exact_path,
                     require_all_params,
@@ -1846,11 +1843,7 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
                     set_once(&mut client_ip_header, one_arg(child)?.value.clone(), child)?;
                 }
                 "strip_request_headers" => {
-                    set_once(
-                        &mut strip_request_headers,
-                        parse_string_list(child)?,
-                        child,
-                    )?;
+                    set_once(&mut strip_request_headers, parse_string_list(child)?, child)?;
                 }
                 "default_charset" => {
                     set_once(&mut default_charset, one_arg(child)?.value.clone(), child)?;

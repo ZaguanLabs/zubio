@@ -29,7 +29,10 @@ pub(super) fn unset_header_name(source: &Report, r: &Rule) -> Option<String> {
         || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
         || name(source, r) != "requestheader"
         || !(r.parent.is_none()
-            || matches!(parent_name(source, r).as_deref(), Some("virtualhost" | "location")))
+            || matches!(
+                parent_name(source, r).as_deref(),
+                Some("virtualhost" | "location")
+            ))
     {
         return None;
     }
@@ -324,10 +327,7 @@ pub(super) fn plan(
     let fixed_host_policy = policy == FIXED_HOST_POLICY;
     let derived_policy = policy == DERIVED_POLICY;
     let identity_v2 = policy == IDENTITY_V2_POLICY;
-    if !(policy == "zubio_proxy_identity_v1"
-        || identity_v2
-        || fixed_host_policy
-        || derived_policy)
+    if !(policy == "zubio_proxy_identity_v1" || identity_v2 || fixed_host_policy || derived_policy)
         || source.source_kind != SourceKind::Apache
         || !root_proxy
     {

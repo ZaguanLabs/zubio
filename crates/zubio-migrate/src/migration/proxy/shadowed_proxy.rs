@@ -87,13 +87,13 @@ pub(super) fn rules(
             let a = args(source, r.id);
             let ok = if n == "redirectmatch" {
                 matches!(a, [status, pattern, target]
-                    if matches!(status.to_ascii_lowercase().as_str(), "permanent" | "301")
-                        && pattern == "^/(.*)$"
-                        && target.strip_suffix("$1").is_some_and(|base| {
-                            base.ends_with('/')
-                                && !base.contains(['$', '?', '#'])
-                                && crate::config::redirect_append_target(base)
-                        }))
+                if matches!(status.to_ascii_lowercase().as_str(), "permanent" | "301")
+                    && pattern == "^/(.*)$"
+                    && target.strip_suffix("$1").is_some_and(|base| {
+                        base.ends_with('/')
+                            && !base.contains(['$', '?', '#'])
+                            && crate::config::redirect_append_target(base)
+                    }))
             } else {
                 redirects::apache_target(source, r).is_some()
             };

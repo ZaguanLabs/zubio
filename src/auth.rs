@@ -315,12 +315,7 @@ impl Prepared {
         }
     }
 
-    fn record_verified(
-        &self,
-        key: [u8; 32],
-        fingerprint: Option<FileFingerprint>,
-        now: Instant,
-    ) {
+    fn record_verified(&self, key: [u8; 32], fingerprint: Option<FileFingerprint>, now: Instant) {
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         cache.retain(|_, entry| entry.expires > now);
         if cache.len() >= CACHE_MAX_ENTRIES

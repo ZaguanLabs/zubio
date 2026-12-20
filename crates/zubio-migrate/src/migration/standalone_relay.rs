@@ -85,7 +85,9 @@ fn parse_cidr_or_ip(token: &str) -> Option<String> {
         IpAddr::V4(_) => 32,
         IpAddr::V6(_) => 128,
     };
-    (1..=max).contains(&prefix).then(|| format!("{ip}/{prefix}"))
+    (1..=max)
+        .contains(&prefix)
+        .then(|| format!("{ip}/{prefix}"))
 }
 
 fn parse_https_target(url: &str) -> Option<(String, u16, String)> {
@@ -149,7 +151,9 @@ fn parse_body_reqtimeout(arg: &str) -> bool {
     };
     let head = value.split(',').next().unwrap_or("");
     let secs_part = head.split_once('-').map_or(head, |(_, hi)| hi);
-    secs_part.parse::<u32>().is_ok_and(|s| (1..=3600).contains(&s))
+    secs_part
+        .parse::<u32>()
+        .is_ok_and(|s| (1..=3600).contains(&s))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -159,9 +163,10 @@ pub(super) fn compile(
     deployment: &Deployment,
     schema_only: bool,
 ) -> Compilation {
-    let fail = |res: &mut Compilation, code: &'static str, rule: Option<usize>, reason: &'static str| {
-        res.problem(code, Some(0), rule, reason);
-    };
+    let fail =
+        |res: &mut Compilation, code: &'static str, rule: Option<usize>, reason: &'static str| {
+            res.problem(code, Some(0), rule, reason);
+        };
 
     if source.source_kind != SourceKind::Apache {
         fail(
@@ -303,16 +308,28 @@ pub(super) fn compile(
                         denied_root_loc_id = Some(r.id);
                         mapped.insert(r.id, "sites[0].routes[root].handler".into());
                     }
-                    "location" if a.len() == 1 && config::valid_redirect_prefix(&a[0]) && a[0] != "/" => {
+                    "location"
+                        if a.len() == 1 && config::valid_redirect_prefix(&a[0]) && a[0] != "/" =>
+                    {
                         let prefix = a[0].clone();
                         if loc_blocks.insert(prefix, r.id).is_some() {
-                            fail(&mut result, "E_RELAY_RULE", Some(r.id), "duplicate Location block in standalone relay");
+                            fail(
+                                &mut result,
+                                "E_RELAY_RULE",
+                                Some(r.id),
+                                "duplicate Location block in standalone relay",
+                            );
                             return result;
                         }
                         mapped.insert(r.id, "sites[0].routes[0]".into());
                     }
                     _ => {
-                        fail(&mut result, "E_RELAY_RULE", Some(r.id), "unsupported top-level block in standalone TLS relay");
+                        fail(
+                            &mut result,
+                            "E_RELAY_RULE",
+                            Some(r.id),
+                            "unsupported top-level block in standalone TLS relay",
+                        );
                         return result;
                     }
                 }
@@ -321,42 +338,77 @@ pub(super) fn compile(
             match dir.as_str() {
                 "serverroot" | "pidfile" | "defaultruntimedir" | "user" | "group" => {
                     if a.len() != 1 {
-                        fail(&mut result, "E_RELAY_RULE", Some(r.id), "malformed service identity/runtime directive");
+                        fail(
+                            &mut result,
+                            "E_RELAY_RULE",
+                            Some(r.id),
+                            "malformed service identity/runtime directive",
+                        );
                         return result;
                     }
                     mapped.insert(r.id, "runtime.directory".into());
                 }
                 "loadmodule" => {
                     if a.len() != 2 || !ALLOWED_MODULES.contains(&a[0].as_str()) {
-                        fail(&mut result, "E_RELAY_MODULE", Some(r.id), "unreviewed LoadModule in standalone TLS relay");
+                        fail(
+                            &mut result,
+                            "E_RELAY_MODULE",
+                            Some(r.id),
+                            "unreviewed LoadModule in standalone TLS relay",
+                        );
                         return result;
                     }
                     mapped.insert(r.id, "runtime".into());
                 }
                 "listen" => {
                     let [addr_str] = a else {
-                        fail(&mut result, "E_RELAY_LISTEN", Some(r.id), "Listen requires one literal IP:port");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LISTEN",
+                            Some(r.id),
+                            "Listen requires one literal IP:port",
+                        );
                         return result;
                     };
                     let Ok(addr) = addr_str.parse::<std::net::SocketAddr>() else {
-                        fail(&mut result, "E_RELAY_LISTEN", Some(r.id), "Listen must be an explicit IP:port");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LISTEN",
+                            Some(r.id),
+                            "Listen must be an explicit IP:port",
+                        );
                         return result;
                     };
                     if listen_addr.replace(addr).is_some() {
-                        fail(&mut result, "E_RELAY_LISTEN", Some(r.id), "duplicate Listen directive in standalone relay");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LISTEN",
+                            Some(r.id),
+                            "duplicate Listen directive in standalone relay",
+                        );
                         return result;
                     }
                     mapped.insert(r.id, "listeners[0]".into());
                 }
                 "servername" => {
                     let [sn] = a else {
-                        fail(&mut result, "E_RELAY_NAME", Some(r.id), "ServerName requires one literal origin or host");
+                        fail(
+                            &mut result,
+                            "E_RELAY_NAME",
+                            Some(r.id),
+                            "ServerName requires one literal origin or host",
+                        );
                         return result;
                     };
                     let rest = sn.strip_prefix("http://").unwrap_or(sn.as_str());
                     let host = rest.split_once(':').map_or(rest, |(h, _)| h);
                     if !config::valid_hostname(host) {
-                        fail(&mut result, "E_RELAY_NAME", Some(r.id), "ServerName host is invalid");
+                        fail(
+                            &mut result,
+                            "E_RELAY_NAME",
+                            Some(r.id),
+                            "ServerName host is invalid",
+                        );
                         return result;
                     }
                     server_name = Some(host.to_ascii_lowercase());
@@ -381,8 +433,14 @@ pub(super) fn compile(
                     mapped.insert(r.id, "sites[0].origin".into());
                 }
                 "timeout" => {
-                    if !matches!(a, [v] if v.parse::<u32>().is_ok_and(|n| (1..=3600).contains(&n))) {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "invalid Timeout value");
+                    if !matches!(a, [v] if v.parse::<u32>().is_ok_and(|n| (1..=3600).contains(&n)))
+                    {
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "invalid Timeout value",
+                        );
                         return result;
                     }
                     mapped.insert(r.id, "limits".into());
@@ -392,7 +450,12 @@ pub(super) fn compile(
                         [v] => v.parse::<u32>().ok().filter(|n| (1..=3600).contains(n)),
                         _ => None,
                     }) else {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "invalid ProxyTimeout value");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "invalid ProxyTimeout value",
+                        );
                         return result;
                     };
                     default_proxy_timeout = secs;
@@ -408,12 +471,22 @@ pub(super) fn compile(
                         } else if parse_body_reqtimeout(tok) {
                             body_ok = true;
                         } else {
-                            fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "unsupported RequestReadTimeout operand");
+                            fail(
+                                &mut result,
+                                "E_RELAY_LIMIT",
+                                Some(r.id),
+                                "unsupported RequestReadTimeout operand",
+                            );
                             return result;
                         }
                     }
                     if !header_ok && !body_ok {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "empty RequestReadTimeout");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "empty RequestReadTimeout",
+                        );
                         return result;
                     }
                     mapped.insert(r.id, "limits.header_timeout_seconds".into());
@@ -423,7 +496,12 @@ pub(super) fn compile(
                         [v] => v.parse::<u64>().ok().filter(|n| *n >= 1),
                         _ => None,
                     }) else {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "invalid LimitRequestBody");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "invalid LimitRequestBody",
+                        );
                         return result;
                     };
                     limits.body_bytes = bytes;
@@ -434,7 +512,12 @@ pub(super) fn compile(
                         [v] => v.parse::<u32>().ok().filter(|n| (1..=96).contains(n)),
                         _ => None,
                     }) else {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "LimitRequestFields must be 1..=96");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "LimitRequestFields must be 1..=96",
+                        );
                         return result;
                     };
                     limits.header_count = count;
@@ -442,10 +525,18 @@ pub(super) fn compile(
                 }
                 "limitrequestfieldsize" => {
                     let Some(bytes) = (match a {
-                        [v] => v.parse::<u32>().ok().filter(|n| (1024..=524_288).contains(n)),
+                        [v] => v
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| (1024..=524_288).contains(n)),
                         _ => None,
                     }) else {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "LimitRequestFieldSize must be 1024..=524288");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "LimitRequestFieldSize must be 1024..=524288",
+                        );
                         return result;
                     };
                     limits.header_bytes = bytes;
@@ -462,7 +553,12 @@ pub(super) fn compile(
                         [v] => v.parse::<u32>().ok().filter(|n| (1..=3600).contains(n)),
                         _ => None,
                     }) else {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "invalid KeepAliveTimeout");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "invalid KeepAliveTimeout",
+                        );
                         return result;
                     };
                     limits.idle_timeout_seconds = secs;
@@ -478,7 +574,12 @@ pub(super) fn compile(
                 | "maxrequestworkers"
                 | "maxconnectionsperchild" => {
                     if !matches!(a, [v] if v.parse::<u32>().is_ok_and(|n| n > 0)) {
-                        fail(&mut result, "E_RELAY_LIMIT", Some(r.id), "invalid MPM/process limit");
+                        fail(
+                            &mut result,
+                            "E_RELAY_LIMIT",
+                            Some(r.id),
+                            "invalid MPM/process limit",
+                        );
                         return result;
                     }
                     mapped.insert(r.id, "limits".into());
@@ -488,7 +589,12 @@ pub(super) fn compile(
                 }
                 "documentroot" => {
                     if !matches!(a, [p] if Path::new(p).is_absolute()) {
-                        fail(&mut result, "E_RELAY_RULE", Some(r.id), "DocumentRoot must be absolute");
+                        fail(
+                            &mut result,
+                            "E_RELAY_RULE",
+                            Some(r.id),
+                            "DocumentRoot must be absolute",
+                        );
                         return result;
                     }
                     inactive.insert(r.id);
@@ -499,7 +605,10 @@ pub(super) fn compile(
                 }
                 "proxyaddheaders" if matches!(a, [v] if v.eq_ignore_ascii_case("off")) => {
                     proxy_add_headers_off = true;
-                    mapped.insert(r.id, "sites[0].routes[0].handler.strip_request_headers".into());
+                    mapped.insert(
+                        r.id,
+                        "sites[0].routes[0].handler.strip_request_headers".into(),
+                    );
                 }
                 "proxypreservehost" if matches!(a, [v] if v.eq_ignore_ascii_case("off")) => {
                     proxy_preserve_host_off = true;
@@ -510,12 +619,18 @@ pub(super) fn compile(
                     mapped.insert(r.id, "upstreams[0].tls".into());
                 }
                 "sslproxyprotocol" => {
-                    let normalized: Vec<String> = a.iter().map(|s| s.to_ascii_lowercase()).collect();
+                    let normalized: Vec<String> =
+                        a.iter().map(|s| s.to_ascii_lowercase()).collect();
                     let ok = normalized == ["-all", "+tlsv1.2", "+tlsv1.3"]
                         || normalized == ["-all", "+tlsv1.3", "+tlsv1.2"]
                         || normalized == ["-all", "+tlsv1.3"];
                     if !ok {
-                        fail(&mut result, "E_RELAY_TLS", Some(r.id), "SSLProxyProtocol must restrict to TLS 1.2/1.3");
+                        fail(
+                            &mut result,
+                            "E_RELAY_TLS",
+                            Some(r.id),
+                            "SSLProxyProtocol must restrict to TLS 1.2/1.3",
+                        );
                         return result;
                     }
                     ssl_proxy_protocol_ok = true;
@@ -525,8 +640,7 @@ pub(super) fn compile(
                     ssl_proxy_verify = true;
                     mapped.insert(r.id, "upstreams[0].tls".into());
                 }
-                "sslproxyverifydepth"
-                    if matches!(a, [v] if v.parse::<u32>().is_ok_and(|n| (1..=10).contains(&n))) =>
+                "sslproxyverifydepth" if matches!(a, [v] if v.parse::<u32>().is_ok_and(|n| (1..=10).contains(&n))) =>
                 {
                     mapped.insert(r.id, "upstreams[0].tls".into());
                 }
@@ -540,12 +654,22 @@ pub(super) fn compile(
                 }
                 "sslproxycacertificatefile" => {
                     let [ca_str] = a else {
-                        fail(&mut result, "E_RELAY_TLS", Some(r.id), "SSLProxyCACertificateFile requires one absolute path");
+                        fail(
+                            &mut result,
+                            "E_RELAY_TLS",
+                            Some(r.id),
+                            "SSLProxyCACertificateFile requires one absolute path",
+                        );
                         return result;
                     };
                     let ca = PathBuf::from(ca_str);
                     if !ca.is_absolute() {
-                        fail(&mut result, "E_RELAY_TLS", Some(r.id), "SSLProxyCACertificateFile must be absolute");
+                        fail(
+                            &mut result,
+                            "E_RELAY_TLS",
+                            Some(r.id),
+                            "SSLProxyCACertificateFile must be absolute",
+                        );
                         return result;
                     }
                     ssl_proxy_ca = Some(ca);
@@ -553,16 +677,31 @@ pub(super) fn compile(
                 }
                 "proxypass" => {
                     if a.len() < 2 {
-                        fail(&mut result, "E_RELAY_PROXY", Some(r.id), "ProxyPass requires prefix and HTTPS target");
+                        fail(
+                            &mut result,
+                            "E_RELAY_PROXY",
+                            Some(r.id),
+                            "ProxyPass requires prefix and HTTPS target",
+                        );
                         return result;
                     }
                     let prefix = &a[0];
                     if !config::valid_redirect_prefix(prefix) || prefix == "/" {
-                        fail(&mut result, "E_RELAY_PROXY", Some(r.id), "ProxyPass prefix must be a non-root canonical path");
+                        fail(
+                            &mut result,
+                            "E_RELAY_PROXY",
+                            Some(r.id),
+                            "ProxyPass prefix must be a non-root canonical path",
+                        );
                         return result;
                     }
                     let Some((host, port, up_path)) = parse_https_target(&a[1]) else {
-                        fail(&mut result, "E_RELAY_PROXY", Some(r.id), "ProxyPass target must be a literal HTTPS public hostname URL");
+                        fail(
+                            &mut result,
+                            "E_RELAY_PROXY",
+                            Some(r.id),
+                            "ProxyPass target must be a literal HTTPS public hostname URL",
+                        );
                         return result;
                     };
                     let mut conn_to: u32 = 5;
@@ -570,11 +709,21 @@ pub(super) fn compile(
                     let mut max_idle: u32 = 16;
                     for opt in &a[2..] {
                         let Some((k, v)) = opt.split_once('=') else {
-                            fail(&mut result, "E_RELAY_PROXY", Some(r.id), "unsupported ProxyPass option");
+                            fail(
+                                &mut result,
+                                "E_RELAY_PROXY",
+                                Some(r.id),
+                                "unsupported ProxyPass option",
+                            );
                             return result;
                         };
                         let Ok(val) = v.parse::<u32>() else {
-                            fail(&mut result, "E_RELAY_PROXY", Some(r.id), "invalid numeric ProxyPass option");
+                            fail(
+                                &mut result,
+                                "E_RELAY_PROXY",
+                                Some(r.id),
+                                "invalid numeric ProxyPass option",
+                            );
                             return result;
                         };
                         match k.to_ascii_lowercase().as_str() {
@@ -582,7 +731,12 @@ pub(super) fn compile(
                             "timeout" if (1..=3600).contains(&val) => resp_to = val,
                             "max" if (1..=1024).contains(&val) => max_idle = val,
                             _ => {
-                                fail(&mut result, "E_RELAY_PROXY", Some(r.id), "unsupported ProxyPass option");
+                                fail(
+                                    &mut result,
+                                    "E_RELAY_PROXY",
+                                    Some(r.id),
+                                    "unsupported ProxyPass option",
+                                );
                                 return result;
                             }
                         }
@@ -601,18 +755,36 @@ pub(super) fn compile(
                 }
                 "proxypassreverse" => {
                     let [prefix, target] = a else {
-                        fail(&mut result, "E_RELAY_PROXY", Some(r.id), "ProxyPassReverse requires prefix and literal URL");
+                        fail(
+                            &mut result,
+                            "E_RELAY_PROXY",
+                            Some(r.id),
+                            "ProxyPassReverse requires prefix and literal URL",
+                        );
                         return result;
                     };
                     let Some(rev) = parse_reverse_url(target) else {
-                        fail(&mut result, "E_RELAY_PROXY", Some(r.id), "invalid ProxyPassReverse URL");
+                        fail(
+                            &mut result,
+                            "E_RELAY_PROXY",
+                            Some(r.id),
+                            "invalid ProxyPassReverse URL",
+                        );
                         return result;
                     };
-                    proxy_reverses.entry(prefix.clone()).or_default().push((r.id, rev));
+                    proxy_reverses
+                        .entry(prefix.clone())
+                        .or_default()
+                        .push((r.id, rev));
                     mapped.insert(r.id, "sites[0].routes[0].handler.reverse".into());
                 }
                 _ => {
-                    fail(&mut result, "E_RELAY_RULE", Some(r.id), "unrecognized top-level directive in standalone TLS relay");
+                    fail(
+                        &mut result,
+                        "E_RELAY_RULE",
+                        Some(r.id),
+                        "unrecognized top-level directive in standalone TLS relay",
+                    );
                     return result;
                 }
             }
@@ -621,41 +793,87 @@ pub(super) fn compile(
                 "allowoverride" if matches!(a, [v] if v.eq_ignore_ascii_case("none")) => {
                     inactive.insert(r.id);
                 }
-                "require" if a.len() == 2 && a[0].eq_ignore_ascii_case("all") && a[1].eq_ignore_ascii_case("denied") => {
+                "require"
+                    if a.len() == 2
+                        && a[0].eq_ignore_ascii_case("all")
+                        && a[1].eq_ignore_ascii_case("denied") =>
+                {
                     inactive.insert(r.id);
                 }
                 _ => {
-                    fail(&mut result, "E_RELAY_RULE", Some(r.id), "unexpected directive inside <Directory />");
+                    fail(
+                        &mut result,
+                        "E_RELAY_RULE",
+                        Some(r.id),
+                        "unexpected directive inside <Directory />",
+                    );
                     return result;
                 }
             }
         } else if r.parent == denied_root_loc_id {
-            if dir == "require" && a.len() == 2 && a[0].eq_ignore_ascii_case("all") && a[1].eq_ignore_ascii_case("denied") {
+            if dir == "require"
+                && a.len() == 2
+                && a[0].eq_ignore_ascii_case("all")
+                && a[1].eq_ignore_ascii_case("denied")
+            {
                 root_location_denied = true;
                 mapped.insert(r.id, "sites[0].routes[root].handler".into());
             } else {
-                fail(&mut result, "E_RELAY_RULE", Some(r.id), "unexpected directive inside <Location />");
+                fail(
+                    &mut result,
+                    "E_RELAY_RULE",
+                    Some(r.id),
+                    "unexpected directive inside <Location />",
+                );
                 return result;
             }
-        } else if let Some(prefix) = loc_blocks.iter().find_map(|(p, id)| (Some(*id) == r.parent).then(|| p.clone())) {
+        } else if let Some(prefix) = loc_blocks
+            .iter()
+            .find_map(|(p, id)| (Some(*id) == r.parent).then(|| p.clone()))
+        {
             if r.block && dir == "requireall" && a.is_empty() {
                 require_all_parents.insert(r.id, prefix);
                 mapped.insert(r.id, "sites[0].routes[0]".into());
-            } else if !r.block && dir == "requestheader" && a.len() == 2 && a[0].eq_ignore_ascii_case("unset") {
+            } else if !r.block
+                && dir == "requestheader"
+                && a.len() == 2
+                && a[0].eq_ignore_ascii_case("unset")
+            {
                 let hdr = a[1].to_ascii_lowercase();
                 if http::HeaderName::from_bytes(hdr.as_bytes()).is_err() {
-                    fail(&mut result, "E_RELAY_HEADER", Some(r.id), "invalid RequestHeader unset header name");
+                    fail(
+                        &mut result,
+                        "E_RELAY_HEADER",
+                        Some(r.id),
+                        "invalid RequestHeader unset header name",
+                    );
                     return result;
                 }
                 loc_unset_headers.entry(prefix).or_default().push(hdr);
-                mapped.insert(r.id, "sites[0].routes[0].handler.strip_request_headers".into());
+                mapped.insert(
+                    r.id,
+                    "sites[0].routes[0].handler.strip_request_headers".into(),
+                );
             } else {
-                fail(&mut result, "E_RELAY_RULE", Some(r.id), "unsupported directive inside relay <Location>");
+                fail(
+                    &mut result,
+                    "E_RELAY_RULE",
+                    Some(r.id),
+                    "unsupported directive inside relay <Location>",
+                );
                 return result;
             }
-        } else if let Some(prefix) = r.parent.and_then(|pid| require_all_parents.get(&pid).cloned()) {
+        } else if let Some(prefix) = r
+            .parent
+            .and_then(|pid| require_all_parents.get(&pid).cloned())
+        {
             if r.block || dir != "require" || a.is_empty() {
-                fail(&mut result, "E_RELAY_RULE", Some(r.id), "unsupported directive inside <RequireAll>");
+                fail(
+                    &mut result,
+                    "E_RELAY_RULE",
+                    Some(r.id),
+                    "unsupported directive inside <RequireAll>",
+                );
                 return result;
             }
             match a[0].to_ascii_lowercase().as_str() {
@@ -672,7 +890,12 @@ pub(super) fn compile(
                     let entry = loc_cidrs.entry(prefix.clone()).or_default();
                     for tok in &a[1..] {
                         let Some(cidr) = parse_cidr_or_ip(tok) else {
-                            fail(&mut result, "E_RELAY_ACCESS", Some(r.id), "invalid Require ip address/CIDR");
+                            fail(
+                                &mut result,
+                                "E_RELAY_ACCESS",
+                                Some(r.id),
+                                "invalid Require ip address/CIDR",
+                            );
                             return result;
                         };
                         entry.push(cidr);
@@ -692,8 +915,16 @@ pub(super) fn compile(
                     let entry = loc_methods.entry(prefix.clone()).or_default();
                     for m in &a[1..] {
                         let upper = m.to_ascii_uppercase();
-                        if !matches!(upper.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS") {
-                            fail(&mut result, "E_RELAY_METHOD", Some(r.id), "unsupported HTTP method in Require method");
+                        if !matches!(
+                            upper.as_str(),
+                            "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS"
+                        ) {
+                            fail(
+                                &mut result,
+                                "E_RELAY_METHOD",
+                                Some(r.id),
+                                "unsupported HTTP method in Require method",
+                            );
                             return result;
                         }
                         entry.push(upper);
@@ -709,33 +940,63 @@ pub(super) fn compile(
                         loc_zero_te.insert(prefix);
                         mapped.insert(r.id, "sites[0].routes[0].body_bytes".into());
                     } else {
-                        fail(&mut result, "E_RELAY_EXPR", Some(r.id), "unrecognized Require expr in standalone TLS relay");
+                        fail(
+                            &mut result,
+                            "E_RELAY_EXPR",
+                            Some(r.id),
+                            "unrecognized Require expr in standalone TLS relay",
+                        );
                         return result;
                     }
                 }
                 _ => {
-                    fail(&mut result, "E_RELAY_RULE", Some(r.id), "unsupported Require provider inside <RequireAll>");
+                    fail(
+                        &mut result,
+                        "E_RELAY_RULE",
+                        Some(r.id),
+                        "unsupported Require provider inside <RequireAll>",
+                    );
                     return result;
                 }
             }
         } else {
             let _ = rule_by_id(source, r.id);
-            fail(&mut result, "E_RELAY_RULE", Some(r.id), "unsupported nested directive in standalone TLS relay");
+            fail(
+                &mut result,
+                "E_RELAY_RULE",
+                Some(r.id),
+                "unsupported nested directive in standalone TLS relay",
+            );
             return result;
         }
     }
 
     // Verify all mandatory security invariants.
     if listen_addr != Some(listener.address) {
-        fail(&mut result, "E_RELAY_LISTEN", None, "Apache Listen address must match the configured target listener");
+        fail(
+            &mut result,
+            "E_RELAY_LISTEN",
+            None,
+            "Apache Listen address must match the configured target listener",
+        );
         return result;
     }
     let (Some(site_name), Some(origin)) = (server_name, server_origin) else {
-        fail(&mut result, "E_RELAY_NAME", None, "standalone TLS relay requires ServerName");
+        fail(
+            &mut result,
+            "E_RELAY_NAME",
+            None,
+            "standalone TLS relay requires ServerName",
+        );
         return result;
     };
     if origin != selection.public_origin {
-        fail(&mut result, "E_RELAY_NAME", None, "selection public_origin must match ServerName");
+        fail(
+            &mut result,
+            "E_RELAY_NAME",
+            None,
+            "selection public_origin must match ServerName",
+        );
         return result;
     }
     if !trace_off
@@ -775,19 +1036,34 @@ pub(super) fn compile(
             idle_connections: max_idle,
         } = pass;
         if loc_blocks.remove(&prefix).is_none() {
-            fail(&mut result, "E_RELAY_ROUTE", Some(pass_id), "every relay ProxyPass prefix requires a matching guarded <Location> block");
+            fail(
+                &mut result,
+                "E_RELAY_ROUTE",
+                Some(pass_id),
+                "every relay ProxyPass prefix requires a matching guarded <Location> block",
+            );
             return result;
         }
         let allow_cidrs = loc_cidrs.remove(&prefix).unwrap_or_default();
         let methods = loc_methods.remove(&prefix).unwrap_or_default();
         if allow_cidrs.is_empty() || methods.is_empty() {
-            fail(&mut result, "E_RELAY_ROUTE", Some(pass_id), "relay <Location> requires explicit Require ip and Require method");
+            fail(
+                &mut result,
+                "E_RELAY_ROUTE",
+                Some(pass_id),
+                "relay <Location> requires explicit Require ip and Require method",
+            );
             return result;
         }
         let has_cl = loc_zero_cl.contains(&prefix);
         let has_te = loc_zero_te.contains(&prefix);
         if has_cl != has_te {
-            fail(&mut result, "E_RELAY_EXPR", Some(pass_id), "zero-body relay guard requires both Content-Length and Transfer-Encoding checks");
+            fail(
+                &mut result,
+                "E_RELAY_EXPR",
+                Some(pass_id),
+                "zero-body relay guard requires both Content-Length and Transfer-Encoding checks",
+            );
             return result;
         }
         let mut strip_headers = loc_unset_headers.remove(&prefix).unwrap_or_default();
@@ -825,21 +1101,41 @@ pub(super) fn compile(
         });
     }
     if !loc_blocks.is_empty() {
-        fail(&mut result, "E_RELAY_ROUTE", None, "unmatched <Location> block in standalone TLS relay");
+        fail(
+            &mut result,
+            "E_RELAY_ROUTE",
+            None,
+            "unmatched <Location> block in standalone TLS relay",
+        );
         return result;
     }
     if !proxy_reverses.is_empty() {
-        fail(&mut result, "E_RELAY_ROUTE", None, "unmatched ProxyPassReverse prefix");
+        fail(
+            &mut result,
+            "E_RELAY_ROUTE",
+            None,
+            "unmatched ProxyPassReverse prefix",
+        );
         return result;
     }
 
     // Emit native Zubio config.
     let Some(runtime_dir) = deployment.runtime_directory.to_str() else {
-        fail(&mut result, "E_GENERATE", None, "non-UTF8 runtime directory");
+        fail(
+            &mut result,
+            "E_GENERATE",
+            None,
+            "non-UTF8 runtime directory",
+        );
         return result;
     };
     let Some(ca_str) = ca_cert.to_str() else {
-        fail(&mut result, "E_GENERATE", None, "non-UTF8 CA certificate path");
+        fail(
+            &mut result,
+            "E_GENERATE",
+            None,
+            "non-UTF8 CA certificate path",
+        );
         return result;
     };
 
@@ -930,11 +1226,7 @@ pub(super) fn compile(
 
     let _ = writeln!(&mut text, "site {} {{", config::quote(&site_name));
     let _ = writeln!(&mut text, "    origin {}", config::quote(&origin));
-    let _ = writeln!(
-        &mut text,
-        "    listeners {}",
-        config::quote(&listener.name)
-    );
+    let _ = writeln!(&mut text, "    listeners {}", config::quote(&listener.name));
     for (idx, route) in routes.iter().enumerate() {
         let route_keyword = if route.prefix.ends_with('/') {
             "route literal"

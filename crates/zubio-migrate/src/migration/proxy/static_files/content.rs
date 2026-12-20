@@ -229,9 +229,8 @@ pub(in crate::migration::proxy) fn inactive(
         &plan.source_root.to_string_lossy(),
         &plan.root,
         super::retires_indexes_multiviews(deployment.directory_policy.as_deref()),
-    )
-        || (deployment.alias_policy.as_deref() != Some(super::ALIAS_V2)
-            && !super::directories::namespace(source, &remaining, false))
+    ) || (deployment.alias_policy.as_deref() != Some(super::ALIAS_V2)
+        && !super::directories::namespace(source, &remaining, false))
         || ids.iter().filter_map(|id| rule(source, *id)).any(|r| {
             name(source, r) == "userdir"
                 && !(ordinary_server(source, r) && args(source, r.id) == ["disabled"])

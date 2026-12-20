@@ -96,9 +96,8 @@ pub(super) fn rules(
             selection.name_policy.as_deref() == Some("zubio_ordered_names_v1"),
         )
         .map_err(|_| fail())?;
-        let plans =
-            super::host_redirects::plan(source, scope, &unshadowed, &names, v2_headers)
-                .map_err(|_| fail())?;
+        let plans = super::host_redirects::plan(source, scope, &unshadowed, &names, v2_headers)
+            .map_err(|_| fail())?;
         if !plans
             .iter()
             .any(|p| !p.exact && p.path == "/" && p.hosts.is_empty())
@@ -173,13 +172,12 @@ pub(super) fn rules(
     {
         inactive.insert(r.id);
     }
-    let environment = if v2
-        || selection.log_flag_policy.as_deref() == Some(tuning::LOG_URI_FLAGS_POLICY)
-    {
-        unconsumed_uri_flags(source, ids, journal_logging).ok_or_else(fail)?
-    } else {
-        Default::default()
-    };
+    let environment =
+        if v2 || selection.log_flag_policy.as_deref() == Some(tuning::LOG_URI_FLAGS_POLICY) {
+            unconsumed_uri_flags(source, ids, journal_logging).ok_or_else(fail)?
+        } else {
+            Default::default()
+        };
     let projected: Vec<_> = ids
         .iter()
         .copied()
@@ -190,8 +188,8 @@ pub(super) fn rules(
                 && !environment.contains(id)
         })
         .collect();
-    let plans = redirects::plan_with_policy(source, scope, &projected, v2_headers)
-        .map_err(|_| fail())?;
+    let plans =
+        redirects::plan_with_policy(source, scope, &projected, v2_headers).map_err(|_| fail())?;
     if if https || host_mode {
         !plans.is_empty()
     } else {

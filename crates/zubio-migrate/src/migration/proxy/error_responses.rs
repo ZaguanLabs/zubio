@@ -36,10 +36,7 @@ pub(super) fn static_plan(
             .filter_map(|id| rule(source, *id))
             .filter(|r| r.parent == level && name(source, r) == "errordocument")
         {
-            if rules.len() >= 16
-                || r.block
-                || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED")
-            {
+            if rules.len() >= 16 || r.block || !matches!(r.code, "R_BEHAVIOR" | "E_UNSUPPORTED") {
                 return Err(fail(
                     r.id,
                     "ErrorDocument requires unconditional global/vhost scope and bounded count",

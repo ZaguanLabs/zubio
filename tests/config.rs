@@ -994,7 +994,10 @@ site "quiet.test" {{
         .ok_or("missing global access_log")?;
     assert_eq!(global.format, AccessLogFormat::VCombined);
     assert_eq!(global.include_query, None);
-    assert_eq!(parsed.logging().error_log.as_deref(), Some(global_error.as_path()));
+    assert_eq!(
+        parsed.logging().error_log.as_deref(),
+        Some(global_error.as_path())
+    );
     assert_eq!(parsed.unique_log_files(), 4);
 
     let sites: Vec<_> = parsed.sites().collect();
@@ -1004,7 +1007,10 @@ site "quiet.test" {{
         &sites[1].access_log,
         Some(SiteAccessLog::File(f)) if f.format == AccessLogFormat::Combined && f.include_query == Some(true)
     ));
-    assert_eq!(sites[1].error_log, Some(SiteErrorLog::File(site_error.clone())));
+    assert_eq!(
+        sites[1].error_log,
+        Some(SiteErrorLog::File(site_error.clone()))
+    );
     assert_eq!(sites[2].access_log, Some(SiteAccessLog::Off));
     assert_eq!(sites[2].error_log, Some(SiteErrorLog::Off));
 
@@ -1053,7 +1059,10 @@ site "quiet.test" {{
         "E_LOGGING",
     );
     rejected(
-        &valid_conf.replace("access_log off", "access_log off\n    access_log_query true"),
+        &valid_conf.replace(
+            "access_log off",
+            "access_log off\n    access_log_query true",
+        ),
         "E_LOGGING",
     );
     rejected(
@@ -1094,7 +1103,8 @@ site "quiet.test" {{
         global_access.to_str().ok_or("utf8")?,
         link.to_str().ok_or("utf8")?,
     );
-    let link_parsed = config::parse(Path::new("link.conf"), &link_conf).map_err(|e| format!("{e:?}"))?;
+    let link_parsed =
+        config::parse(Path::new("link.conf"), &link_conf).map_err(|e| format!("{e:?}"))?;
     assert!(
         link_parsed
             .preflight()

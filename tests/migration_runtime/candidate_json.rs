@@ -179,10 +179,7 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
                 m.insert("authorization".into(), json!(auth));
             }
             if !strip_request_headers.is_empty() {
-                m.insert(
-                    "strip_request_headers".into(),
-                    json!(strip_request_headers),
-                );
+                m.insert("strip_request_headers".into(), json!(strip_request_headers));
             }
             m.insert(
                 "authority_policy".into(),

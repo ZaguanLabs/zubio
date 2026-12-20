@@ -38,9 +38,7 @@ impl Drop for Running {
 }
 
 impl Running {
-    fn start(
-        build: impl FnOnce(&common::Scratch, SocketAddr) -> Result<String>,
-    ) -> Result<Self> {
+    fn start(build: impl FnOnce(&common::Scratch, SocketAddr) -> Result<String>) -> Result<Self> {
         let scratch = common::Scratch::new()?;
         let launch = common::process_lock();
         let reserved = common::reserve_listener("127.0.0.1:0", &launch)?;
@@ -169,10 +167,14 @@ fn route_status_methods_zero_body_and_strip_request_headers() -> Result {
     assert!(r.starts_with("HTTP/1.1 404 "), "got: {r}");
 
     // Method-restricted OPTIONS preflight route
-    let r = srv.raw(b"OPTIONS /preflight HTTP/1.1\r\nHost: port.test\r\nConnection: close\r\n\r\n")?;
+    let r =
+        srv.raw(b"OPTIONS /preflight HTTP/1.1\r\nHost: port.test\r\nConnection: close\r\n\r\n")?;
     assert!(r.starts_with("HTTP/1.1 200 "), "got: {r}");
     let r = srv.raw(b"GET /preflight HTTP/1.1\r\nHost: port.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 404 "), "GET should not match OPTIONS route: {r}");
+    assert!(
+        r.starts_with("HTTP/1.1 404 "),
+        "GET should not match OPTIONS route: {r}"
+    );
 
     // Method-restricted relay rejects POST
     let r = srv.raw(b"POST /relay/pkg HTTP/1.1\r\nHost: port.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
@@ -183,19 +185,34 @@ fn route_status_methods_zero_body_and_strip_request_headers() -> Result {
 
     // body_bytes 0 rejects non-zero Content-Length AND chunked Transfer-Encoding
     let r = srv.raw(b"GET /relay/pkg HTTP/1.1\r\nHost: port.test\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")?;
-    assert!(r.starts_with("HTTP/1.1 413 "), "non-zero Content-Length must be 413: {r}");
+    assert!(
+        r.starts_with("HTTP/1.1 413 "),
+        "non-zero Content-Length must be 413: {r}"
+    );
     let r = srv.raw(b"GET /relay/pkg HTTP/1.1\r\nHost: port.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n0\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 413 "), "chunked TE must be 413 under body_bytes 0: {r}");
+    assert!(
+        r.starts_with("HTTP/1.1 413 "),
+        "chunked TE must be 413 under body_bytes 0: {r}"
+    );
 
     // Content-Length: 0 is allowed, and all configured headers + forwarding headers are stripped
     let r = srv.raw(
         b"GET /relay/pkg HTTP/1.1\r\nHost: port.test\r\nContent-Length: 0\r\nAuthorization: Bearer secret\r\nProxy-Authorization: Basic abc\r\nCookie: s=1\r\nX-Custom: kept\r\nConnection: close\r\n\r\n",
     )?;
-    assert!(r.starts_with("HTTP/1.1 200 "), "zero-body GET must succeed: {r}");
+    assert!(
+        r.starts_with("HTTP/1.1 200 "),
+        "zero-body GET must succeed: {r}"
+    );
     let captured = seen.lock().map_err(|_| "poison")?.join("\n");
     let lower = captured.to_ascii_lowercase();
-    assert!(lower.contains("get /packages/pkg http/1.1"), "path_prefix rewrite failed: {captured}");
-    assert!(lower.contains("x-custom: kept"), "custom header must survive: {captured}");
+    assert!(
+        lower.contains("get /packages/pkg http/1.1"),
+        "path_prefix rewrite failed: {captured}"
+    );
+    assert!(
+        lower.contains("x-custom: kept"),
+        "custom header must survive: {captured}"
+    );
     for forbidden in [
         "authorization:",
         "proxy-authorization:",
@@ -205,7 +222,10 @@ fn route_status_methods_zero_body_and_strip_request_headers() -> Result {
         "x-forwarded-proto:",
         "forwarded:",
     ] {
-        assert!(!lower.contains(forbidden), "header {forbidden} leaked upstream: {captured}");
+        assert!(
+            !lower.contains(forbidden),
+            "header {forbidden} leaked upstream: {captured}"
+        );
     }
     Ok(())
 }
@@ -260,29 +280,52 @@ fn static_single_file_shared_mime_error_documents_query_guards_and_utf8_exact() 
     })?;
 
     // Shared mime_table resolves customext
-    let r = srv.raw(b"GET /sample.customext HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
+    let r = srv
+        .raw(b"GET /sample.customext HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
     assert!(r.starts_with("HTTP/1.1 200 "), "got: {r}");
-    assert!(r.to_ascii_lowercase().contains("content-type: text/x-custom"), "missing shared mime type: {r}");
+    assert!(
+        r.to_ascii_lowercase()
+            .contains("content-type: text/x-custom"),
+        "missing shared mime type: {r}"
+    );
 
     // Single-file exact static route (AliasMatch equivalent)
-    let r = srv.raw(b"GET /r3m0t3/login HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 200 ") && r.contains("login-spa-shell"), "got: {r}");
+    let r =
+        srv.raw(b"GET /r3m0t3/login HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
+    assert!(
+        r.starts_with("HTTP/1.1 200 ") && r.contains("login-spa-shell"),
+        "got: {r}"
+    );
 
     // Custom Markdown 404 ErrorDocument
-    let r = srv.raw(b"GET /does-not-exist HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 404 ") && r.contains("Custom Not Found"), "expected rendered 404.md: {r}");
+    let r =
+        srv.raw(b"GET /does-not-exist HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
+    assert!(
+        r.starts_with("HTTP/1.1 404 ") && r.contains("Custom Not Found"),
+        "expected rendered 404.md: {r}"
+    );
 
     // Query guards block matching root queries, allow partial/other paths
-    let r = srv.raw(b"GET /?dns=example.com HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
+    let r = srv
+        .raw(b"GET /?dns=example.com HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
     assert!(r.starts_with("HTTP/1.1 403 "), "expected 403 on ?dns=: {r}");
-    let r = srv.raw(b"GET /?name=foo&type=A HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 403 "), "expected 403 on ?name=&type=: {r}");
-    let r = srv.raw(b"GET /?name=foo HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 200 "), "partial query must pass: {r}");
+    let r = srv
+        .raw(b"GET /?name=foo&type=A HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
+    assert!(
+        r.starts_with("HTTP/1.1 403 "),
+        "expected 403 on ?name=&type=: {r}"
+    );
+    let r =
+        srv.raw(b"GET /?name=foo HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
+    assert!(
+        r.starts_with("HTTP/1.1 200 "),
+        "partial query must pass: {r}"
+    );
 
     // Non-ASCII UTF-8 exact redirect matches percent-encoded non-ASCII bytes (upper & lower hex)
     for encoded in ["/article/foo%E2%80%91bar", "/article/foo%e2%80%91bar"] {
-        let req = format!("GET {encoded} HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n");
+        let req =
+            format!("GET {encoded} HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n");
         let r = srv.raw(req.as_bytes())?;
         assert!(
             r.starts_with("HTTP/1.1 301 ") && r.contains("location: https://target.test/clean"),
@@ -291,15 +334,23 @@ fn static_single_file_shared_mime_error_documents_query_guards_and_utf8_exact() 
     }
 
     // ASCII encoded slash remains strictly rejected with 400; encoded dot segment never traverses
-    let r = srv.raw(b"GET /article/foo%2Fbar HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 400 "), "encoded ASCII slash must remain 400: {r}");
+    let r = srv.raw(
+        b"GET /article/foo%2Fbar HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n",
+    )?;
+    assert!(
+        r.starts_with("HTTP/1.1 400 "),
+        "encoded ASCII slash must remain 400: {r}"
+    );
     let r = srv.raw(b"GET /article/%2e%2e/etc/passwd HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
     assert!(
         (r.starts_with("HTTP/1.1 400 ") || r.starts_with("HTTP/1.1 404 ")) && !r.contains("root:"),
         "encoded dot segment must never traverse: {r}"
     );
     let r = srv.raw(b"GET /article/%2e%2e%2fetc/passwd HTTP/1.1\r\nHost: static.test\r\nConnection: close\r\n\r\n")?;
-    assert!(r.starts_with("HTTP/1.1 400 "), "encoded slash traversal must be 400: {r}");
+    assert!(
+        r.starts_with("HTTP/1.1 400 "),
+        "encoded slash traversal must be 400: {r}"
+    );
     Ok(())
 }
 
@@ -566,7 +617,10 @@ fn standalone_tls_relay_migration_compiles_and_fails_closed() -> Result {
         let rep = inspect_apache(&s2, &broken)?;
         let dep2 = relay_deployment(&rep.source_sha256);
         let c = migration::compile_schema_only(rep, dep2.as_bytes());
-        assert!(!c.report.compatible && c.candidate().is_none(), "broken relay must fail closed");
+        assert!(
+            !c.report.compatible && c.candidate().is_none(),
+            "broken relay must fail closed"
+        );
     }
     Ok(())
 }

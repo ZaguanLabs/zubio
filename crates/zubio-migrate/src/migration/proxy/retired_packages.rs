@@ -143,7 +143,9 @@ pub(in crate::migration) fn plan(
                 let a = args(source, r.id);
                 let url_path = match (n.as_str(), a) {
                     ("proxypass", [p, ..]) => Some(p.as_str()),
-                    ("aliasmatch", [pat, _]) => pat.strip_prefix('^').and_then(|s| s.strip_suffix('$')),
+                    ("aliasmatch", [pat, _]) => {
+                        pat.strip_prefix('^').and_then(|s| s.strip_suffix('$'))
+                    }
                     ("redirectmatch", [_, pat, _]) => {
                         pat.strip_prefix('^').and_then(|s| s.strip_suffix('$'))
                     }

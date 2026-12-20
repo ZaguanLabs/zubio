@@ -174,15 +174,20 @@ impl StaticFiles {
         let root = self.root.clone();
         let has_md_html = self.representation.markdown_html.is_some();
         let lease = blocking.clone().try_acquire_owned().ok()?;
-        let opened = tokio::task::spawn_blocking(move || -> io::Result<(std::fs::File, std::fs::Metadata)> {
-            let _lease = lease;
-            let file = root.open(&rel)?;
-            let meta = file.metadata()?;
-            if !meta.is_file() {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "error document must be a regular file"));
-            }
-            Ok((file, meta))
-        })
+        let opened = tokio::task::spawn_blocking(
+            move || -> io::Result<(std::fs::File, std::fs::Metadata)> {
+                let _lease = lease;
+                let file = root.open(&rel)?;
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "error document must be a regular file",
+                    ));
+                }
+                Ok((file, meta))
+            },
+        )
         .await
         .ok()?
         .ok()?;

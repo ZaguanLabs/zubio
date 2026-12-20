@@ -411,7 +411,12 @@ impl PendingAccess {
         }))
     }
 
-    pub(super) fn format_access(&self, status: u16, bytes: u64, now: SystemTime) -> Option<(SinkId, Vec<u8>)> {
+    pub(super) fn format_access(
+        &self,
+        status: u16,
+        bytes: u64,
+        now: SystemTime,
+    ) -> Option<(SinkId, Vec<u8>)> {
         let sink = self.access?;
         let line = format_access_line(
             sink.format,
@@ -745,9 +750,9 @@ fn writer_loop(mut rx: mpsc::Receiver<LogCommand>, write_errors: Arc<AtomicU64>)
 
     while let Some(first) = rx.blocking_recv() {
         let handle = |cmd: LogCommand,
-                          tables: &mut Vec<SinkTable>,
-                          in_error_streak: &mut bool,
-                          shutting_down: &mut bool| {
+                      tables: &mut Vec<SinkTable>,
+                      in_error_streak: &mut bool,
+                      shutting_down: &mut bool| {
             match cmd {
                 LogCommand::Write {
                     table_id,
@@ -866,7 +871,11 @@ fn capture_target(uri: &http::Uri, include_query: bool) -> String {
     out
 }
 
-fn capture_header(headers: &HeaderMap, name: &header::HeaderName, max_escaped: usize) -> Option<String> {
+fn capture_header(
+    headers: &HeaderMap,
+    name: &header::HeaderName,
+    max_escaped: usize,
+) -> Option<String> {
     let raw = headers.get(name)?.as_bytes();
     if raw.is_empty() {
         return None;
@@ -1007,7 +1016,10 @@ fn format_access_line(
     } else {
         let _ = write!(&mut line, "{status} {bytes}");
     }
-    if matches!(format, AccessLogFormat::VCombined | AccessLogFormat::Combined) {
+    if matches!(
+        format,
+        AccessLogFormat::VCombined | AccessLogFormat::Combined
+    ) {
         let referer = referer.unwrap_or("-");
         let user_agent = user_agent.unwrap_or("-");
         let _ = write!(&mut line, " \"{referer}\" \"{user_agent}\"");
@@ -1047,9 +1059,7 @@ const MONTHS: [&[u8; 3]; 12] = [
     b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
 ];
 
-const WEEKDAYS: [&[u8; 3]; 7] = [
-    b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat",
-];
+const WEEKDAYS: [&[u8; 3]; 7] = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
 
 /// Howard Hinnant's proleptic Gregorian civil-from-days algorithm (UTC).
 /// Returns `(year, month 1..=12, day 1..=31, weekday 0=Sun..=6=Sat)`.
@@ -1162,7 +1172,10 @@ mod tests {
         let err = format_error_timestamp(ts);
         assert_eq!(&err, b"[Sat Dec 19 13:14:32.540555 2026]");
         // Epoch check: 1970-01-01T00:00:00Z (Thursday)
-        assert_eq!(&format_clf_timestamp_secs(0), b"[01/Jan/1970:00:00:00 +0000]");
+        assert_eq!(
+            &format_clf_timestamp_secs(0),
+            b"[01/Jan/1970:00:00:00 +0000]"
+        );
         assert_eq!(
             &format_error_timestamp(UNIX_EPOCH),
             b"[Thu Jan 01 00:00:00.000000 1970]"

@@ -114,9 +114,7 @@ impl Plan {
     }
 
     pub(super) fn root_http_with_optional_ws(&self) -> bool {
-        self.path == "/"
-            && self.target_path == "/"
-            && matches!(self.target, Target::Direct { .. })
+        self.path == "/" && self.target_path == "/" && matches!(self.target, Target::Direct { .. })
     }
 
     pub(super) fn root_any_http(&self) -> bool {
@@ -311,7 +309,9 @@ pub(super) fn plan_with_options(
         .filter_map(|id| rule(source, *id))
         .filter(|r| {
             matches!(name(source, r).as_str(), "proxypass" | "proxypassreverse")
-                && !ws_location.as_ref().is_some_and(|ws| ws.rules.contains(&r.id))
+                && !ws_location
+                    .as_ref()
+                    .is_some_and(|ws| ws.rules.contains(&r.id))
         })
         .collect();
     if declarations.is_empty() || declarations.iter().any(|r| !supports(source, r)) {
@@ -697,7 +697,10 @@ pub(super) fn emit_route(
     options: &SiteProxyOptions<'_>,
 ) -> io::Result<()> {
     let directive = if plan.exact { "exact" } else { "route" };
-    text.push_str(&format!("\n    {directive} {} {{\n", config::quote(&plan.path)));
+    text.push_str(&format!(
+        "\n    {directive} {} {{\n",
+        config::quote(&plan.path)
+    ));
     emit_headers(
         text,
         8,

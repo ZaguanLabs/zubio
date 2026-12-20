@@ -76,7 +76,9 @@ fn is_denied_parent_dir(source: &Report, ids: &[usize], dir_id: usize) -> bool {
                     denied = true;
                     true
                 }
-                "allowoverride" => matches!(args(source, c.id), [v] if v.eq_ignore_ascii_case("none")),
+                "allowoverride" => {
+                    matches!(args(source, c.id), [v] if v.eq_ignore_ascii_case("none"))
+                }
                 "allowoverridelist" => {
                     matches!(args(source, c.id), [v] if v.eq_ignore_ascii_case("none"))
                 }
@@ -129,8 +131,8 @@ fn view(
                     // protected by an explicit deny-all parent directory).
                     let is_strict_alias_subtree = roots.iter().skip(1).any(|other| {
                         let same_or_desc = path == *other || path.starts_with(other);
-                        let is_denied_parent = other.parent() == Some(path)
-                            && is_denied_parent_dir(source, ids, r.id);
+                        let is_denied_parent =
+                            other.parent() == Some(path) && is_denied_parent_dir(source, ids, r.id);
                         same_or_desc || is_denied_parent
                     });
                     is_strict_alias_subtree
@@ -302,22 +304,24 @@ pub(super) fn plan(
                     "exact file alias requires zubio_alias_directories_v2 and a plain filename under an explicit directory root",
                 ));
             }
-            let mut found = file_declarations.iter().copied().filter(|r| {
-                alias_match_exact(source, r).is_some_and(|(p, _)| p == mapping.path)
-            });
+            let mut found = file_declarations
+                .iter()
+                .copied()
+                .filter(|r| alias_match_exact(source, r).is_some_and(|(p, _)| p == mapping.path));
             let Some(declaration) = found.next().filter(|_| found.next().is_none()) else {
                 return Err(fail(
                     "E_ALIAS_SOURCE",
                     "file alias contract path must match a unique AliasMatch declaration",
                 ));
             };
-            let (_, dest_file) =
-                alias_match_exact(source, declaration).ok_or_else(|| {
-                    fail("E_ALIAS_SOURCE", "invalid AliasMatch declaration")
-                })?;
+            let (_, dest_file) = alias_match_exact(source, declaration)
+                .ok_or_else(|| fail("E_ALIAS_SOURCE", "invalid AliasMatch declaration"))?;
             let dest_path = Path::new(&args(source, declaration.id)[1]);
             let Some(parent) = dest_path.parent() else {
-                return Err(fail("E_ALIAS_TARGET", "file alias must have a parent directory"));
+                return Err(fail(
+                    "E_ALIAS_TARGET",
+                    "file alias must have a parent directory",
+                ));
             };
             if dest_path.file_name().and_then(|n| n.to_str()) != Some(filename.as_str())
                 || !super::root_matches(
@@ -381,8 +385,10 @@ pub(super) fn plan(
 
     let mut sealed_rules = BTreeSet::new();
     let mut sealed_denied_prefixes = BTreeSet::new();
-    let dir_mappings: Vec<&ResolvedMapping<'_>> =
-        resolved_mappings.iter().filter(|m| m.file.is_none()).collect();
+    let dir_mappings: Vec<&ResolvedMapping<'_>> = resolved_mappings
+        .iter()
+        .filter(|m| m.file.is_none())
+        .collect();
     if !v2 {
         let mut src_roots = vec![doc_root_path];
         src_roots.extend(dir_mappings.iter().map(|m| m.source_dir));
@@ -508,15 +514,25 @@ pub(super) fn plan(
         }
     }
 
-    let root_alt = (deployment.root.as_path() != doc_root_path).then_some(deployment.root.as_path());
-    let root_view = view(source, ids, doc_root_path, root_alt, &all_roots, false, false);
+    let root_alt =
+        (deployment.root.as_path() != doc_root_path).then_some(deployment.root.as_path());
+    let root_view = view(
+        source,
+        ids,
+        doc_root_path,
+        root_alt,
+        &all_roots,
+        false,
+        false,
+    );
     let (mut result, mut mapped) =
         super::plan_root(source, scope, &root_view, levels, deployment.clone(), None)?;
     mapped.extend(&sealed_rules);
     result.sealed_denied_prefixes = sealed_denied_prefixes.into_iter().collect();
     let mut mime_entries = result.mime_types.len();
     for m in &resolved_mappings {
-        let alias_alt = (m.target_root.as_path() != m.source_dir).then_some(m.target_root.as_path());
+        let alias_alt =
+            (m.target_root.as_path() != m.source_dir).then_some(m.target_root.as_path());
         let alias_view = view(source, ids, m.source_dir, alias_alt, &all_roots, true, v2);
         let mut contract = deployment.clone();
         contract.root = m.target_root.clone();

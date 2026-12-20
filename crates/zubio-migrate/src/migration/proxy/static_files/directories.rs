@@ -160,9 +160,8 @@ pub(super) fn plan(
         .collect::<Vec<&Rule>>();
     let mut directories = Vec::new();
     let mut descendant_rules = BTreeSet::new();
-    let matches_root_ancestor = |p: &Path| {
-        root.starts_with(p) || target_root.is_some_and(|tr| tr.starts_with(p))
-    };
+    let matches_root_ancestor =
+        |p: &Path| root.starts_with(p) || target_root.is_some_and(|tr| tr.starts_with(p));
     let matches_root_descendant = |p: &Path| {
         (p.starts_with(root) && p != root)
             || target_root.is_some_and(|tr| p.starts_with(tr) && p != tr)

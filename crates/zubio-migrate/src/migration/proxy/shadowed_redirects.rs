@@ -8,7 +8,10 @@ pub(super) const HTTPS_REWRITE_POLICY: &str = "zubio_shadowed_https_rewrite_v1";
 pub(super) const ALIAS_BY_REWRITE_POLICY: &str = "zubio_shadowed_alias_by_rewrite_v1";
 
 pub(super) fn supported_policy(value: &str) -> bool {
-    matches!(value, POLICY | HTTPS_REWRITE_POLICY | ALIAS_BY_REWRITE_POLICY)
+    matches!(
+        value,
+        POLICY | HTTPS_REWRITE_POLICY | ALIAS_BY_REWRITE_POLICY
+    )
 }
 
 pub(super) fn rules(
@@ -54,9 +57,9 @@ pub(super) fn rules(
             })
             .collect();
         if nodes.len() != 5
-            || nodes
-                .iter()
-                .any(|r| r.block || r.parent != Some(scope) || !super::https_redirects::supports(source, r))
+            || nodes.iter().any(|r| {
+                r.block || r.parent != Some(scope) || !super::https_redirects::supports(source, r)
+            })
         {
             return Err(fail());
         }
@@ -102,13 +105,17 @@ pub(super) fn rules(
             let a = args(source, r.id);
             let valid = match (n.as_str(), a) {
                 ("redirect", [status, path, target]) => {
-                    matches!(status.to_ascii_lowercase().as_str(), "permanent" | "301" | "302" | "308")
-                        && path == "/"
+                    matches!(
+                        status.to_ascii_lowercase().as_str(),
+                        "permanent" | "301" | "302" | "308"
+                    ) && path == "/"
                         && target.starts_with("https://")
                         && !target.contains(['$', '?', '#'])
                 }
                 ("redirectpermanent", [path, target]) => {
-                    path == "/" && target.starts_with("https://") && !target.contains(['$', '?', '#'])
+                    path == "/"
+                        && target.starts_with("https://")
+                        && !target.contains(['$', '?', '#'])
                 }
                 ("redirectmatch", [status, pat, target]) => {
                     matches!(status.to_ascii_lowercase().as_str(), "permanent" | "301")

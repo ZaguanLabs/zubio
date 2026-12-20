@@ -208,9 +208,9 @@ pub(super) fn apache_v2_target<'a>(
             let inner = pattern.strip_prefix('^')?.strip_suffix('$')?;
             if !inner.starts_with('/')
                 || inner.len() > 1024
-                || !inner.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.')
-                })
+                || !inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
                 || !config::valid_redirect_prefix(inner)
                 || !config::valid_redirect(target)
                 || target.contains('$')
@@ -257,7 +257,7 @@ pub(super) fn plan_with_options(
     let mut result = Vec::new();
     let mut bytes = 0usize;
     let fail = |id, code, reason| issue(scope, Some(id), code, reason);
-        let mut add = |r: &Rule,
+    let mut add = |r: &Rule,
                    exact: bool,
                    path: &str,
                    status: u16,
@@ -347,7 +347,14 @@ pub(super) fn plan_with_options(
                         "return requires a qualified literal absolute HTTP(S) redirect",
                     )
                 })?;
-                add(r, false, "/", code, Some(target), &[None, http, Some(scope)])?;
+                add(
+                    r,
+                    false,
+                    "/",
+                    code,
+                    Some(target),
+                    &[None, http, Some(scope)],
+                )?;
             } else {
                 for loc in ids
                     .iter()
@@ -420,9 +427,9 @@ pub(super) fn plan_with_options(
                     && result.iter().all(|redir| {
                         redir.exact
                             && proxy_passes.iter().all(|pp| {
-                                args(source, pp.id).first().is_some_and(|p| {
-                                    !crate::routing::path_prefix(&redir.path, p)
-                                })
+                                args(source, pp.id)
+                                    .first()
+                                    .is_some_and(|p| !crate::routing::path_prefix(&redir.path, p))
                             })
                     });
                 if !disjoint {

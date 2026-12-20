@@ -47,7 +47,10 @@ impl Running {
         } else {
             None
         };
-        let extra = extra_res.as_ref().map(TcpListener::local_addr).transpose()?;
+        let extra = extra_res
+            .as_ref()
+            .map(TcpListener::local_addr)
+            .transpose()?;
         let mut tls_block = String::new();
         if tls {
             let status = Command::new("openssl")
@@ -144,11 +147,10 @@ fn tls_connector(cert_path: &std::path::Path) -> Result<tokio_rustls::TlsConnect
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from_pem_slice(&fs::read(cert_path)?)?)?;
-    let cfg =
-        rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok(tokio_rustls::TlsConnector::from(Arc::new(cfg)))
 }
 
@@ -248,7 +250,8 @@ fn f05_http1_chunk_extensions_and_trailers_are_bounded_by_header_bytes() -> Resu
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
 
@@ -343,11 +346,18 @@ site audit.test {{
         ))
     })?;
 
-    let resp = server.raw(b"GET /page.md HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
+    let resp =
+        server.raw(b"GET /page.md HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
     assert_eq!(status_code(&resp), 200, "{resp}");
     let lower = resp.to_ascii_lowercase();
-    assert!(!lower.contains("javascript:"), "javascript scheme leaked: {resp}");
-    assert!(!lower.contains("data:text/html"), "data scheme leaked: {resp}");
+    assert!(
+        !lower.contains("javascript:"),
+        "javascript scheme leaked: {resp}"
+    );
+    assert!(
+        !lower.contains("data:text/html"),
+        "data scheme leaked: {resp}"
+    );
     assert!(resp.contains("https://example.test"));
     assert!(
         lower.contains("content-security-policy:"),
@@ -359,7 +369,8 @@ site audit.test {{
     );
 
     // Ordinary non-markdown assets must NOT gain Vary: Accept.
-    let plain = server.raw(b"GET /plain.txt HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
+    let plain =
+        server.raw(b"GET /plain.txt HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
     assert_eq!(status_code(&plain), 200);
     assert!(!plain.to_ascii_lowercase().contains("\r\nvary:"));
     Ok(())
@@ -416,13 +427,20 @@ site audit.test {{
     let two_hop = server.raw(
         b"GET /local.txt HTTP/1.1\r\nHost: audit.test\r\nX-Forwarded-For: 198.51.100.7, 10.0.0.5\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&two_hop), 403, "2-hop private proxy bypassed Require local: {two_hop}");
+    assert_eq!(
+        status_code(&two_hop),
+        403,
+        "2-hop private proxy bypassed Require local: {two_hop}"
+    );
 
     // Direct loopback without XFF still passes Require local.
-    let direct = server.raw(
-        b"GET /local.txt HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n",
-    )?;
-    assert_eq!(status_code(&direct), 200, "direct local access broken: {direct}");
+    let direct =
+        server.raw(b"GET /local.txt HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
+    assert_eq!(
+        status_code(&direct),
+        200,
+        "direct local access broken: {direct}"
+    );
 
     // F-07: Client 198.51.100.10 hits tarpit canary /.env behind trusted proxy 127.0.0.1.
     let canary = server.raw(
@@ -434,7 +452,11 @@ site audit.test {{
     let diverted = server.raw(
         b"GET /ok.txt HTTP/1.1\r\nHost: audit.test\r\nX-Forwarded-For: 198.51.100.10\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&diverted), 403, "tagged client was not diverted: {diverted}");
+    assert_eq!(
+        status_code(&diverted),
+        403,
+        "tagged client was not diverted: {diverted}"
+    );
 
     // Different legitimate client 198.51.100.11 behind the SAME trusted proxy MUST still get 200 OK!
     let other_user = server.raw(
@@ -466,7 +488,9 @@ async fn f12_f15_basic_auth_eliminates_preauth_oracles_and_strips_upstream_autho
             if req.contains("authorization:") {
                 saw_auth_bg.fetch_add(1, Ordering::SeqCst);
             }
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied");
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied",
+            );
         }
     });
 
@@ -564,7 +588,11 @@ site other.test {{
             req.as_bytes(),
         )
         .await?;
-        assert_eq!(status_code(&resp), 401, "pre-auth oracle leaked on {req:?}: {resp}");
+        assert_eq!(
+            status_code(&resp),
+            401,
+            "pre-auth oracle leaked on {req:?}: {resp}"
+        );
     }
 
     // Authenticated requests still see real status codes AND F-15 strips Authorization upstream.
@@ -609,7 +637,8 @@ fn f10_f11_raw_dot_segments_on_multi_route_original_and_read_only_websocket_bloc
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
 
@@ -652,9 +681,8 @@ site audit.test {{
 
     // F-10: /admin/../public on a multi-route ProxyTarget::Original site must be rejected (400)
     // before contacting upstream so upstream cannot disagree with Zubio's route normalization.
-    let dot_resp = server.raw(
-        b"GET /admin/../public HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n",
-    )?;
+    let dot_resp = server
+        .raw(b"GET /admin/../public HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
     assert_eq!(
         status_code(&dot_resp),
         400,
@@ -851,7 +879,8 @@ fn r01_client_ip_untrusted_private_and_loopback_hops_cannot_bypass_acl_proxy_or_
                         .push(v.trim().to_owned());
                 }
             }
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
 
@@ -916,18 +945,30 @@ site strict.test {{
     let admin_lan = server.raw(
         b"GET /admin HTTP/1.1\r\nHost: audit.test\r\nX-Forwarded-For: 10.0.0.99\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&admin_lan), 403, "LAN client bypassed allow 127.0.0.1/32: {admin_lan}");
+    assert_eq!(
+        status_code(&admin_lan),
+        403,
+        "LAN client bypassed allow 127.0.0.1/32: {admin_lan}"
+    );
 
     let denied_lan = server.raw(
         b"GET /no-lan HTTP/1.1\r\nHost: audit.test\r\nX-Forwarded-For: 10.0.0.99\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&denied_lan), 403, "LAN client bypassed deny 10.0.0.0/8: {denied_lan}");
+    assert_eq!(
+        status_code(&denied_lan),
+        403,
+        "LAN client bypassed deny 10.0.0.0/8: {denied_lan}"
+    );
 
     // Untrusted loopback hop (127.0.0.2) behind a /32 loopback proxy MUST NOT inherit 127.0.0.1/32.
     let strict_lb = server.raw(
         b"GET / HTTP/1.1\r\nHost: strict.test\r\nX-Forwarded-For: 127.0.0.2\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&strict_lb), 403, "untrusted loopback hop bypassed /32 allow: {strict_lb}");
+    assert_eq!(
+        status_code(&strict_lb),
+        403,
+        "untrusted loopback hop bypassed /32 allow: {strict_lb}"
+    );
 
     // Public route forwards the actual LAN client IP upstream, NEVER 127.0.0.1.
     let ok_lan = server.raw(
@@ -947,16 +988,25 @@ site strict.test {{
     let diverted = server.raw(
         b"GET /public HTTP/1.1\r\nHost: audit.test\r\nX-Forwarded-For: 10.0.0.88\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&diverted), 403, "tagged LAN peer evaded tarpit: {diverted}");
+    assert_eq!(
+        status_code(&diverted),
+        403,
+        "tagged LAN peer evaded tarpit: {diverted}"
+    );
     let other_lan = server.raw(
         b"GET /public HTTP/1.1\r\nHost: audit.test\r\nX-Forwarded-For: 10.0.0.89\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&other_lan), 200, "tarpit affected unrelated LAN peer: {other_lan}");
+    assert_eq!(
+        status_code(&other_lan),
+        200,
+        "tarpit affected unrelated LAN peer: {other_lan}"
+    );
     Ok(())
 }
 
 #[test]
-fn r02_verbatim_proxy_rejects_encoded_dots_protected_precollapse_and_readonly_single_route() -> Result {
+fn r02_verbatim_proxy_rejects_encoded_dots_protected_precollapse_and_readonly_single_route()
+-> Result {
     let backend = TcpListener::bind("127.0.0.1:0")?;
     let backend_addr = backend.local_addr()?;
     let accepted = Arc::new(AtomicUsize::new(0));
@@ -967,7 +1017,8 @@ fn r02_verbatim_proxy_rejects_encoded_dots_protected_precollapse_and_readonly_si
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
 
@@ -1039,21 +1090,36 @@ site ro.test {{
         let resp = server.raw(
             format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
         )?;
-        assert_eq!(status_code(&resp), 400, "path {path} on {host} was not rejected: {resp}");
+        assert_eq!(
+            status_code(&resp),
+            400,
+            "path {path} on {host} was not rejected: {resp}"
+        );
     }
 
     // Single-route original proxy with read_only MUST reject dot-segment smuggling toward exempt paths.
     let ro_resp = server.raw(
         b"POST /mutating/../exempt HTTP/1.1\r\nHost: ro.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&ro_resp), 400, "read_only single-route bypassed: {ro_resp}");
-    assert_eq!(accepted.load(Ordering::SeqCst), 0, "upstream was contacted on rejected paths");
+    assert_eq!(
+        status_code(&ro_resp),
+        400,
+        "read_only single-route bypassed: {ro_resp}"
+    );
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        0,
+        "upstream was contacted on rejected paths"
+    );
 
     // Plain unguarded literal dot segment on single-route original proxy still passes.
-    let plain_ok = server.raw(
-        b"GET /%61pi/../public HTTP/1.1\r\nHost: single.test\r\nConnection: close\r\n\r\n",
-    )?;
-    assert_eq!(status_code(&plain_ok), 200, "plain single-route original broke: {plain_ok}");
+    let plain_ok = server
+        .raw(b"GET /%61pi/../public HTTP/1.1\r\nHost: single.test\r\nConnection: close\r\n\r\n")?;
+    assert_eq!(
+        status_code(&plain_ok),
+        200,
+        "plain single-route original broke: {plain_ok}"
+    );
     Ok(())
 }
 
@@ -1131,22 +1197,40 @@ site php.test {{
     let remote_restricted = server.raw(
         b"GET /go/secret HTTP/1.1\r\nHost: php.test\r\nX-Forwarded-For: 198.51.100.7\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&remote_restricted), 403, "if_missing bypassed url_access: {remote_restricted}");
+    assert_eq!(
+        status_code(&remote_restricted),
+        403,
+        "if_missing bypassed url_access: {remote_restricted}"
+    );
 
     // Even local client hitting if_missing rewrite to a route-denied script MUST get 403.
-    let route_denied = server.raw(
-        b"GET /hidden/item HTTP/1.1\r\nHost: php.test\r\nConnection: close\r\n\r\n",
-    )?;
-    assert_eq!(status_code(&route_denied), 403, "if_missing bypassed route deny: {route_denied}");
-    assert_eq!(accepted.load(Ordering::SeqCst), 0, "PHP backend contacted on forbidden if_missing rewrites");
+    let route_denied =
+        server.raw(b"GET /hidden/item HTTP/1.1\r\nHost: php.test\r\nConnection: close\r\n\r\n")?;
+    assert_eq!(
+        status_code(&route_denied),
+        403,
+        "if_missing bypassed route deny: {route_denied}"
+    );
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        0,
+        "PHP backend contacted on forbidden if_missing rewrites"
+    );
 
     // Remote client hitting if_missing rewrite to public.php STILL succeeds even though default /index.php is local-only.
     let public_rw = server.raw(
         b"GET /open/hello HTTP/1.1\r\nHost: php.test\r\nX-Forwarded-For: 198.51.100.7\r\nConnection: close\r\n\r\n",
     )?;
-    assert_eq!(status_code(&public_rw), 200, "public if_missing rewrite failed: {public_rw}");
     assert_eq!(
-        seen_scripts.lock().unwrap_or_else(|p| p.into_inner()).as_slice(),
+        status_code(&public_rw),
+        200,
+        "public if_missing rewrite failed: {public_rw}"
+    );
+    assert_eq!(
+        seen_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_slice(),
         ["/public.php"]
     );
     Ok(())
@@ -1206,7 +1290,11 @@ site audit.test {{
         b"GET /?dns=1 HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n",
     )
     .await?;
-    assert_eq!(status_code(&unauth), 401, "query_guard leaked pre-auth 403: {unauth}");
+    assert_eq!(
+        status_code(&unauth),
+        401,
+        "query_guard leaked pre-auth 403: {unauth}"
+    );
 
     let auth = base64::engine::general_purpose::STANDARD.encode(b"admin:audit-pass");
     for blocked in [
@@ -1230,7 +1318,11 @@ site audit.test {{
             format!("GET {blocked} HTTP/1.1\r\nHost: audit.test\r\nAuthorization: Basic {auth}\r\nConnection: close\r\n\r\n").as_bytes(),
         )
         .await?;
-        assert_eq!(status_code(&resp), 403, "query_guard bypassed by {blocked}: {resp}");
+        assert_eq!(
+            status_code(&resp),
+            403,
+            "query_guard bypassed by {blocked}: {resp}"
+        );
     }
 
     let allowed = tls_raw_from(
@@ -1241,7 +1333,11 @@ site audit.test {{
         format!("GET /?safe=1 HTTP/1.1\r\nHost: audit.test\r\nAuthorization: Basic {auth}\r\nConnection: close\r\n\r\n").as_bytes(),
     )
     .await?;
-    assert_eq!(status_code(&allowed), 200, "legitimate query blocked: {allowed}");
+    assert_eq!(
+        status_code(&allowed),
+        200,
+        "legitimate query blocked: {allowed}"
+    );
     Ok(())
 }
 
@@ -1444,7 +1540,10 @@ site audit.test {{
     sock.bind(SocketAddr::new(Ipv4Addr::new(127, 0, 0, 2).into(), 0))?;
     let tcp = sock.connect(auth_server.address).await?;
     let mut tls = tls_connector(&cert)?
-        .connect(rustls::pki_types::ServerName::try_from("audit.test".to_owned())?, tcp)
+        .connect(
+            rustls::pki_types::ServerName::try_from("audit.test".to_owned())?,
+            tcp,
+        )
         .await?;
     tls.write_all(
         format!(
@@ -1537,7 +1636,10 @@ site php.test {{
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     while zubioctl::control(&spool_server.config, false)?["spool_uploads_active"] != 2 {
-        assert!(Instant::now() < deadline, "two held spool uploads did not activate");
+        assert!(
+            Instant::now() < deadline,
+            "two held spool uploads did not activate"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
@@ -1579,7 +1681,8 @@ fn d01_bare_lf_in_http1_head_rejected_while_body_lf_allowed() -> Result {
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf);
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
 
@@ -1636,7 +1739,8 @@ fn d02_r13_proxy_rejects_chunked_get_and_never_pools_http10_or_close_delimited()
             let _ = s.read(&mut buf);
             let resp = if n < 2 {
                 // HTTP/1.0 with Keep-Alive must never be pooled.
-                b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nok".as_slice()
+                b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nok"
+                    .as_slice()
             } else {
                 // Close-delimited HTTP/1.1 (no Content-Length / no Transfer-Encoding) must never be pooled.
                 b"HTTP/1.1 200 OK\r\n\r\nok".as_slice()
@@ -1675,7 +1779,11 @@ site audit.test {{
     let chunked_get = server.raw(
         b"GET /test HTTP/1.1\r\nHost: audit.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\na\r\n0\r\n\r\n",
     )?;
-    assert_eq!(status_code(&chunked_get), 400, "chunked GET was not rejected: {chunked_get}");
+    assert_eq!(
+        status_code(&chunked_get),
+        400,
+        "chunked GET was not rejected: {chunked_get}"
+    );
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
 
     // Two requests against HTTP/1.0 keep-alive backend must open 2 distinct TCP connections.
@@ -1683,14 +1791,22 @@ site audit.test {{
     let r2 = server.raw(b"GET /2 HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
     assert_eq!(status_code(&r1), 200);
     assert_eq!(status_code(&r2), 200);
-    assert_eq!(accepted.load(Ordering::SeqCst), 2, "HTTP/1.0 connection was wrongly pooled");
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        2,
+        "HTTP/1.0 connection was wrongly pooled"
+    );
 
     // Two requests against close-delimited HTTP/1.1 backend must both succeed on fresh connections.
     let r3 = server.raw(b"GET /3 HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
     let r4 = server.raw(b"GET /4 HTTP/1.1\r\nHost: audit.test\r\nConnection: close\r\n\r\n")?;
     assert_eq!(status_code(&r3), 200);
     assert_eq!(status_code(&r4), 200);
-    assert_eq!(accepted.load(Ordering::SeqCst), 4, "close-delimited HTTP/1.1 connection was wrongly pooled");
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        4,
+        "close-delimited HTTP/1.1 connection was wrongly pooled"
+    );
     Ok(())
 }
 

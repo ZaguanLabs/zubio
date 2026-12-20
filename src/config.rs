@@ -420,10 +420,17 @@ pub struct UpstreamTls {
 
 #[derive(Clone, Debug)]
 pub enum Endpoint {
-    Tcp { address: SocketAddr },
-    Unix { path: PathBuf },
+    Tcp {
+        address: SocketAddr,
+    },
+    Unix {
+        path: PathBuf,
+    },
     /// Public DNS HTTPS upstream; strictly requires verified UpstreamTls and refuses private/loopback IPs at dial time.
-    Host { host: String, port: u16 },
+    Host {
+        host: String,
+        port: u16,
+    },
 }
 
 impl<'de> Deserialize<'de> for Endpoint {
@@ -1952,7 +1959,8 @@ impl ValidatedConfig {
                     entry.span(),
                 );
             }
-            if p.tcp_keepalive && !matches!(u.endpoint, Endpoint::Tcp { .. } | Endpoint::Host { .. })
+            if p.tcp_keepalive
+                && !matches!(u.endpoint, Endpoint::Tcp { .. } | Endpoint::Host { .. })
             {
                 add(
                     "E_POOL_TRANSPORT",
@@ -3323,7 +3331,11 @@ impl ValidatedConfig {
                 }
             }
         }
-        if access_log_formats.len().saturating_add(error_log_paths.len()) > MAX_UNIQUE_LOG_FILES {
+        if access_log_formats
+            .len()
+            .saturating_add(error_log_paths.len())
+            > MAX_UNIQUE_LOG_FILES
+        {
             add(
                 "E_LOGGING",
                 "at most 256 distinct access_log and error_log files may be configured",

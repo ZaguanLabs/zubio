@@ -177,8 +177,10 @@ pub(super) fn plan(
             "sslsessiontickets" => matches!(a, [v] if v.eq_ignore_ascii_case("off")),
             "ssloptions" => {
                 !a.is_empty()
-                    && a.iter()
-                        .all(|v| v.eq_ignore_ascii_case("+StrictRequire") || v.eq_ignore_ascii_case("StrictRequire"))
+                    && a.iter().all(|v| {
+                        v.eq_ignore_ascii_case("+StrictRequire")
+                            || v.eq_ignore_ascii_case("StrictRequire")
+                    })
             }
             _ => false,
         };

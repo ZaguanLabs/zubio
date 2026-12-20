@@ -25,10 +25,10 @@ pub(super) use content::{
 };
 pub(super) use directories::rewrite_enabled;
 pub(super) use disabled_cgi::rules as cgi_rules;
+pub(super) use htaccess_rules::{STATIC_HTACCESS_POLICY, is_php_htaccess_policy};
 pub(super) use protected_directories::{
     guards as protected_directory_guards, rules as protected_directory_rules,
 };
-pub(super) use htaccess_rules::{STATIC_HTACCESS_POLICY, is_php_htaccess_policy};
 pub(super) use retired_php::rules as retired_php_rules;
 pub(super) use transport::inactive_tls as inactive_upstream_tls_rules;
 
@@ -729,8 +729,8 @@ fn plan_root(
     }
     let mut descendant_rules = BTreeSet::new();
     if source.source_kind == SourceKind::Apache && deployment.directory_policy.is_some() {
-        let resolved_target = (Path::new(source_root) != deployment.root)
-            .then_some(deployment.root.as_path());
+        let resolved_target =
+            (Path::new(source_root) != deployment.root).then_some(deployment.root.as_path());
         let tree = directories::plan(
             source,
             scope,
@@ -1652,7 +1652,10 @@ pub(super) fn emit_with_file(
         .ok_or_else(|| io::Error::other("root must be UTF-8"))?;
     let mut text = format!("        static {} {{\n", crate::config::quote(root));
     if let Some(filename) = file {
-        text.push_str(&format!("            file {}\n", crate::config::quote(filename)));
+        text.push_str(&format!(
+            "            file {}\n",
+            crate::config::quote(filename)
+        ));
     } else if strip_prefix {
         text.push_str("            strip_prefix true\n");
     }

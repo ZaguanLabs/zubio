@@ -826,7 +826,10 @@ impl Peer {
     }
 
     #[inline]
-    pub(super) fn try_acquire_handshake(self: &Arc<Self>, limit: u32) -> Option<PeerHandshakeGuard> {
+    pub(super) fn try_acquire_handshake(
+        self: &Arc<Self>,
+        limit: u32,
+    ) -> Option<PeerHandshakeGuard> {
         self.handshakes
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                 (current < limit).then_some(current + 1)
@@ -1171,8 +1174,14 @@ impl State {
     fn log_global_error(&self, level: file_log::ErrorLevel, message: &str) {
         let generation = self.generation();
         if let Some(sink) = generation.file_logs.global_error() {
-            self.file_logs
-                .emit_error(generation.file_logs.table_id(), sink, level, None, None, message);
+            self.file_logs.emit_error(
+                generation.file_logs.table_id(),
+                sink,
+                level,
+                None,
+                None,
+                message,
+            );
         }
     }
     fn generation(&self) -> Arc<Generation> {
@@ -1403,7 +1412,9 @@ fn auxiliary_buffer_budget(limits: &Limits) -> usize {
     let budget = if limits.buffered_bytes >= floor_reserve.saturating_add(16 * 1024 * 1024) {
         limits.buffered_bytes.saturating_sub(desired_reserve)
     } else {
-        limits.buffered_bytes.saturating_sub(floor_reserve.min(half))
+        limits
+            .buffered_bytes
+            .saturating_sub(floor_reserve.min(half))
     };
     usize::try_from(budget).unwrap_or(usize::MAX)
 }
@@ -1486,9 +1497,13 @@ impl Drop for RequestLease {
                 elapsed_us = started.elapsed().as_micros() as u64);
         }
         if let Some(pending) = &self.file_access {
-            self.state
-                .file_logs
-                .emit_request(pending, self.status, self.bytes, self.complete, None);
+            self.state.file_logs.emit_request(
+                pending,
+                self.status,
+                self.bytes,
+                self.complete,
+                None,
+            );
         }
     }
 }
@@ -1712,8 +1727,10 @@ impl RequestContext {
                 && let Some(query) = rw.matches(&self.target.route_path, self.uri.query())
             {
                 let script = rw.script.clone();
-                if routing::protected(&script, &self.generation.config.sites().nth(self.site)?.well_known)
-                    || !self.static_request().ok()?.permits_resolved(&script)
+                if routing::protected(
+                    &script,
+                    &self.generation.config.sites().nth(self.site)?.well_known,
+                ) || !self.static_request().ok()?.permits_resolved(&script)
                 {
                     return Some(self.error_or_empty(StatusCode::FORBIDDEN).await);
                 }
@@ -1801,12 +1818,8 @@ impl RequestContext {
                                 rw.matches(&self.target.route_path, self.uri.query())
                         {
                             let script = rw.script.clone();
-                            let well_known = &self
-                                .generation
-                                .config
-                                .sites()
-                                .nth(self.site)?
-                                .well_known;
+                            let well_known =
+                                &self.generation.config.sites().nth(self.site)?.well_known;
                             if routing::protected(&script, well_known)
                                 || !self.static_request().ok()?.permits_resolved(&script)
                             {
@@ -2007,159 +2020,85 @@ impl RequestContext {
                     .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
             let client_ip = resolved_client.effective_ip();
             reject_client_ip = client_ip;
-        let forwarded_untrusted_private = resolved_client.forwarded_untrusted_private;
-        if !resolved_client.permits(&site.access) {
-            return Err(fail(
-                StatusCode::FORBIDDEN,
-                response_policy,
-                None,
-                false,
-                policy_private,
-            ));
-        }
-        if method == Method::CONNECT || method.as_str().eq_ignore_ascii_case("TRACE") {
-            return Err(fail(
-                StatusCode::METHOD_NOT_ALLOWED,
-                response_policy,
-                None,
-                false,
-                policy_private,
-            ));
-        }
-        if uri.path() == "*" {
-            let status = if method == Method::OPTIONS {
-                StatusCode::METHOD_NOT_ALLOWED
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            return Err(fail(status, response_policy, None, false, policy_private));
-        }
-        let mut target =
-            routing::target_with_encoded_slashes(uri.path(), site.preserve_encoded_slashes)
-                .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
-        if site.merge_slashes {
-            target.merge_slashes();
-        }
-        let defer_auth_oracles = site.basic_auth.is_some();
-        let mut deferred_denial: Option<StatusCode> = None;
-        match routing::check_and_guarded_url(
-            &site.url_access,
-            &target,
-            client_ip,
-            forwarded_untrusted_private,
-            endpoints.peer,
-            endpoints.local,
-        ) {
-            Ok(guarded) => {
-                policy_private |= guarded;
-            }
-            Err(status) => {
-                policy_private = true;
-                return Err(fail(status, response_policy, None, false, policy_private));
-            }
-        }
-        if let Some(status) = query_guard_status(&site.query_guards, &target, uri.query()) {
-            if defer_auth_oracles {
-                deferred_denial.get_or_insert(status);
-            } else {
-                return Err(fail(status, response_policy, None, false, policy_private));
-            }
-        }
-        let selected = generation.route_indices[site_index]
-            .select_target(site, &target, &host, method.as_str())
-            .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
-        let agent_policy = site.agent_policy.is_some()
-            && crate::agent::path(&target.route_path)
-            && target.same_paths();
-
-        let policy_route = selected.map(|(index, _)| index);
-        reject_route = policy_route;
-        let policy_agent = agent_policy;
-        policy_private |= selected.is_some_and(|(_, route)| {
-            route.access.allow.is_some() || !route.access.deny.is_empty()
-        });
-        let delegated = selected
-            .is_some_and(|(_, route)| matches!(route.handler, Handler::ApacheFallback { .. }));
-        if !delegated
-            && !agent_policy
-            && !selected.is_some_and(|(_, route)| matches!(route.handler, Handler::Tarpit { .. }))
-            && routing::protected(target.file_path(), &site.well_known)
-        {
-            if defer_auth_oracles {
-                deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
-            } else {
+            let forwarded_untrusted_private = resolved_client.forwarded_untrusted_private;
+            if !resolved_client.permits(&site.access) {
                 return Err(fail(
                     StatusCode::FORBIDDEN,
                     response_policy,
-                    policy_route,
-                    policy_agent,
+                    None,
+                    false,
                     policy_private,
                 ));
             }
-        }
-        if selected.is_none() && !agent_policy {
-            if defer_auth_oracles {
-                deferred_denial.get_or_insert(StatusCode::NOT_FOUND);
-            } else {
-                return Err(fail(
-                    StatusCode::NOT_FOUND,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
-            }
-        }
-        let route_index = selected.map(|(index, _)| index);
-        let route = selected.map(|(_, route)| route);
-        let body_limit = route
-            .and_then(|r| r.body_bytes)
-            .unwrap_or(body_limit);
-        if body_limit == 0 && headers.contains_key(header::TRANSFER_ENCODING) {
-            if defer_auth_oracles {
-                deferred_denial.get_or_insert(StatusCode::PAYLOAD_TOO_LARGE);
-            } else {
-                return Err(fail(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
-            }
-        }
-        let upload_policy = route
-            .map(|r| r.upload)
-            .unwrap_or_default()
-            .resolve(site.limits.upload.resolve(limits.upload));
-        if route.is_some_and(|r| !resolved_client.permits(&r.access)) {
-            if defer_auth_oracles {
-                deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
-            } else {
-                return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
-            }
-        }
-        if agent_policy && !matches!(method, Method::GET | Method::HEAD) {
-            if defer_auth_oracles {
-                deferred_denial.get_or_insert(StatusCode::METHOD_NOT_ALLOWED);
-            } else {
+            if method == Method::CONNECT || method.as_str().eq_ignore_ascii_case("TRACE") {
                 return Err(fail(
                     StatusCode::METHOD_NOT_ALLOWED,
                     response_policy,
-                    policy_route,
-                    policy_agent,
+                    None,
+                    false,
                     policy_private,
                 ));
             }
-        }
-        match route.map(|r| &r.handler) {
-            Some(Handler::Deny) => {
+            if uri.path() == "*" {
+                let status = if method == Method::OPTIONS {
+                    StatusCode::METHOD_NOT_ALLOWED
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return Err(fail(status, response_policy, None, false, policy_private));
+            }
+            let mut target =
+                routing::target_with_encoded_slashes(uri.path(), site.preserve_encoded_slashes)
+                    .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+            if site.merge_slashes {
+                target.merge_slashes();
+            }
+            let defer_auth_oracles = site.basic_auth.is_some();
+            let mut deferred_denial: Option<StatusCode> = None;
+            match routing::check_and_guarded_url(
+                &site.url_access,
+                &target,
+                client_ip,
+                forwarded_untrusted_private,
+                endpoints.peer,
+                endpoints.local,
+            ) {
+                Ok(guarded) => {
+                    policy_private |= guarded;
+                }
+                Err(status) => {
+                    policy_private = true;
+                    return Err(fail(status, response_policy, None, false, policy_private));
+                }
+            }
+            if let Some(status) = query_guard_status(&site.query_guards, &target, uri.query()) {
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(status);
+                } else {
+                    return Err(fail(status, response_policy, None, false, policy_private));
+                }
+            }
+            let selected = generation.route_indices[site_index]
+                .select_target(site, &target, &host, method.as_str())
+                .map_err(|s| fail(s, response_policy, None, false, policy_private))?;
+            let agent_policy = site.agent_policy.is_some()
+                && crate::agent::path(&target.route_path)
+                && target.same_paths();
+
+            let policy_route = selected.map(|(index, _)| index);
+            reject_route = policy_route;
+            let policy_agent = agent_policy;
+            policy_private |= selected.is_some_and(|(_, route)| {
+                route.access.allow.is_some() || !route.access.deny.is_empty()
+            });
+            let delegated = selected
+                .is_some_and(|(_, route)| matches!(route.handler, Handler::ApacheFallback { .. }));
+            if !delegated
+                && !agent_policy
+                && !selected
+                    .is_some_and(|(_, route)| matches!(route.handler, Handler::Tarpit { .. }))
+                && routing::protected(target.file_path(), &site.well_known)
+            {
                 if defer_auth_oracles {
                     deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
                 } else {
@@ -2172,19 +2111,12 @@ impl RequestContext {
                     ));
                 }
             }
-            Some(
-                Handler::Proxy {
-                    websocket: false, ..
-                }
-                | Handler::ApacheFallback {
-                    websocket: false, ..
-                },
-            ) if proxy::websocket::requested(&headers) => {
+            if selected.is_none() && !agent_policy {
                 if defer_auth_oracles {
-                    deferred_denial.get_or_insert(StatusCode::BAD_REQUEST);
+                    deferred_denial.get_or_insert(StatusCode::NOT_FOUND);
                 } else {
                     return Err(fail(
-                        StatusCode::BAD_REQUEST,
+                        StatusCode::NOT_FOUND,
                         response_policy,
                         policy_route,
                         policy_agent,
@@ -2192,80 +2124,10 @@ impl RequestContext {
                     ));
                 }
             }
-            Some(Handler::Static { .. })
-                if site.read_only.is_none() && !matches!(method, Method::GET | Method::HEAD) =>
-            {
-                if defer_auth_oracles {
-                    deferred_denial.get_or_insert(StatusCode::METHOD_NOT_ALLOWED);
-                } else {
-                    return Err(fail(
-                        StatusCode::METHOD_NOT_ALLOWED,
-                        response_policy,
-                        policy_route,
-                        policy_agent,
-                        policy_private,
-                    ));
-                }
-            }
-            _ => {}
-        }
-        let preserve_authority = !agent_policy
-            && (delegated
-                || matches!(
-                    route.map(|r| &r.handler),
-                    Some(
-                        Handler::Proxy {
-                            authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
-                            ..
-                        } | Handler::Fastcgi {
-                            authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
-                            ..
-                        }
-                    )
-                ));
-        let validated_authority = if preserve_authority {
-            Some(
-                routing::validated_request_authority(&headers, &uri, version, &site.public_origin)
-                    .map_err(|s| {
-                        fail(
-                            s,
-                            response_policy,
-                            policy_route,
-                            policy_agent,
-                            policy_private,
-                        )
-                    })?,
-            )
-        } else {
-            None
-        };
-        if let Some(length) = cl_value {
-            if cl_count > 1
-                || length.is_empty()
-                || !length.as_bytes().iter().all(u8::is_ascii_digit)
-            {
-                return Err(fail(
-                    StatusCode::BAD_REQUEST,
-                    response_policy,
-                    policy_route,
-                    policy_agent,
-                    policy_private,
-                ));
-            }
-            let length = length
-                .to_str()
-                .ok()
-                .and_then(|s| s.parse::<u64>().ok())
-                .ok_or_else(|| {
-                    fail(
-                        StatusCode::BAD_REQUEST,
-                        response_policy,
-                        policy_route,
-                        policy_agent,
-                        policy_private,
-                    )
-                })?;
-            if length > body_limit {
+            let route_index = selected.map(|(index, _)| index);
+            let route = selected.map(|(_, route)| route);
+            let body_limit = route.and_then(|r| r.body_bytes).unwrap_or(body_limit);
+            if body_limit == 0 && headers.contains_key(header::TRANSFER_ENCODING) {
                 if defer_auth_oracles {
                     deferred_denial.get_or_insert(StatusCode::PAYLOAD_TOO_LARGE);
                 } else {
@@ -2278,57 +2140,246 @@ impl RequestContext {
                     ));
                 }
             }
-        }
-        if expect_count > 0 && (expect_count > 1 || !expect_valid) {
-            return Err(fail(
-                StatusCode::EXPECTATION_FAILED,
-                response_policy,
-                policy_route,
-                policy_agent,
-                policy_private,
-            ));
-        }
-        let tag = route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { tag_peer: true }));
-        let is_trusted_proxy_ip = site
-            .client_ip
-            .as_ref()
-            .is_some_and(|policy| policy.trusted_proxies.iter().any(|net| net.contains(&client_ip)));
-        let can_tag = tag && !is_trusted_proxy_ip;
-        let tagged = if is_trusted_proxy_ip {
-            false
-        } else {
-            state
-                .tarpits
-                .divert(generation.id, site_index, client_ip, can_tag)
-        };
-        let admission =
-            if tagged || route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { .. })) {
-                RequestAdmission::Tarpit(state.tarpits.acquire(client_ip).map_err(|s| {
-                    fail(
-                        s,
+            let upload_policy = route
+                .map(|r| r.upload)
+                .unwrap_or_default()
+                .resolve(site.limits.upload.resolve(limits.upload));
+            if route.is_some_and(|r| !resolved_client.permits(&r.access)) {
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
+                } else {
+                    return Err(fail(
+                        StatusCode::FORBIDDEN,
                         response_policy,
                         policy_route,
                         policy_agent,
                         policy_private,
+                    ));
+                }
+            }
+            if agent_policy && !matches!(method, Method::GET | Method::HEAD) {
+                if defer_auth_oracles {
+                    deferred_denial.get_or_insert(StatusCode::METHOD_NOT_ALLOWED);
+                } else {
+                    return Err(fail(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
+            }
+            match route.map(|r| &r.handler) {
+                Some(Handler::Deny) => {
+                    if defer_auth_oracles {
+                        deferred_denial.get_or_insert(StatusCode::FORBIDDEN);
+                    } else {
+                        return Err(fail(
+                            StatusCode::FORBIDDEN,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
+                }
+                Some(
+                    Handler::Proxy {
+                        websocket: false, ..
+                    }
+                    | Handler::ApacheFallback {
+                        websocket: false, ..
+                    },
+                ) if proxy::websocket::requested(&headers) => {
+                    if defer_auth_oracles {
+                        deferred_denial.get_or_insert(StatusCode::BAD_REQUEST);
+                    } else {
+                        return Err(fail(
+                            StatusCode::BAD_REQUEST,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
+                }
+                Some(Handler::Static { .. })
+                    if site.read_only.is_none()
+                        && !matches!(method, Method::GET | Method::HEAD) =>
+                {
+                    if defer_auth_oracles {
+                        deferred_denial.get_or_insert(StatusCode::METHOD_NOT_ALLOWED);
+                    } else {
+                        return Err(fail(
+                            StatusCode::METHOD_NOT_ALLOWED,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            let preserve_authority = !agent_policy
+                && (delegated
+                    || matches!(
+                        route.map(|r| &r.handler),
+                        Some(
+                            Handler::Proxy {
+                                authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
+                                ..
+                            } | Handler::Fastcgi {
+                                authority_policy: crate::config::ProxyAuthority::ValidatedRequest,
+                                ..
+                            }
+                        )
+                    ));
+            let validated_authority = if preserve_authority {
+                Some(
+                    routing::validated_request_authority(
+                        &headers,
+                        &uri,
+                        version,
+                        &site.public_origin,
                     )
-                })?)
+                    .map_err(|s| {
+                        fail(
+                            s,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        )
+                    })?,
+                )
             } else {
-                let rejected = &state.stats.0.admission_rejections;
-                state.try_acquire_request().map_err(|s| {
-                    rejected.active_requests.fetch_add(1, Ordering::Relaxed);
-                    fail(
-                        s,
+                None
+            };
+            if let Some(length) = cl_value {
+                if cl_count > 1
+                    || length.is_empty()
+                    || !length.as_bytes().iter().all(u8::is_ascii_digit)
+                {
+                    return Err(fail(
+                        StatusCode::BAD_REQUEST,
                         response_policy,
                         policy_route,
                         policy_agent,
                         policy_private,
-                    )
-                })?;
-                let buffer_bytes = limits.request_reservation();
-                let buffer_permit = match state.buffers.try_acquire_many(buffer_bytes) {
-                    Ok(permit) => permit,
-                    Err(_) => {
-                        rejected.request_buffers.fetch_add(1, Ordering::Relaxed);
+                    ));
+                }
+                let length = length
+                    .to_str()
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        fail(
+                            StatusCode::BAD_REQUEST,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        )
+                    })?;
+                if length > body_limit {
+                    if defer_auth_oracles {
+                        deferred_denial.get_or_insert(StatusCode::PAYLOAD_TOO_LARGE);
+                    } else {
+                        return Err(fail(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
+                }
+            }
+            if expect_count > 0 && (expect_count > 1 || !expect_valid) {
+                return Err(fail(
+                    StatusCode::EXPECTATION_FAILED,
+                    response_policy,
+                    policy_route,
+                    policy_agent,
+                    policy_private,
+                ));
+            }
+            let tag =
+                route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { tag_peer: true }));
+            let is_trusted_proxy_ip = site.client_ip.as_ref().is_some_and(|policy| {
+                policy
+                    .trusted_proxies
+                    .iter()
+                    .any(|net| net.contains(&client_ip))
+            });
+            let can_tag = tag && !is_trusted_proxy_ip;
+            let tagged = if is_trusted_proxy_ip {
+                false
+            } else {
+                state
+                    .tarpits
+                    .divert(generation.id, site_index, client_ip, can_tag)
+            };
+            let admission =
+                if tagged || route.is_some_and(|r| matches!(r.handler, Handler::Tarpit { .. })) {
+                    RequestAdmission::Tarpit(state.tarpits.acquire(client_ip).map_err(|s| {
+                        fail(
+                            s,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        )
+                    })?)
+                } else {
+                    let rejected = &state.stats.0.admission_rejections;
+                    state.try_acquire_request().map_err(|s| {
+                        rejected.active_requests.fetch_add(1, Ordering::Relaxed);
+                        fail(
+                            s,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        )
+                    })?;
+                    let buffer_bytes = limits.request_reservation();
+                    let buffer_permit = match state.buffers.try_acquire_many(buffer_bytes) {
+                        Ok(permit) => permit,
+                        Err(_) => {
+                            rejected.request_buffers.fetch_add(1, Ordering::Relaxed);
+                            state.release_request();
+                            return Err(fail(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                response_policy,
+                                policy_route,
+                                policy_agent,
+                                policy_private,
+                            ));
+                        }
+                    };
+                    if let Err(status) = peer_slot.try_acquire_request(limits.per_peer_requests) {
+                        rejected.per_peer_requests.fetch_add(1, Ordering::Relaxed);
+                        drop(buffer_permit);
+                        state.release_request();
+                        return Err(fail(
+                            status,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
+                    if let Some(budget) = state
+                        .site_budgets
+                        .as_deref()
+                        .and_then(|b| b.get(site_index))
+                        && !budget.acquire()
+                    {
+                        rejected.site_requests.fetch_add(1, Ordering::Relaxed);
+                        peer_slot.release_request();
                         state.release_request();
                         return Err(fail(
                             StatusCode::SERVICE_UNAVAILABLE,
@@ -2338,123 +2389,96 @@ impl RequestContext {
                             policy_private,
                         ));
                     }
+                    buffer_permit.forget();
+                    RequestAdmission::Normal { buffer_bytes }
                 };
-                if let Err(status) = peer_slot.try_acquire_request(limits.per_peer_requests) {
-                    rejected.per_peer_requests.fetch_add(1, Ordering::Relaxed);
-                    drop(buffer_permit);
-                    state.release_request();
-                    return Err(fail(
-                        status,
-                        response_policy,
-                        policy_route,
-                        policy_agent,
-                        policy_private,
-                    ));
-                }
-                if let Some(budget) = state.site_budgets.as_deref().and_then(|b| b.get(site_index))
-                    && !budget.acquire()
-                {
-                    rejected.site_requests.fetch_add(1, Ordering::Relaxed);
-                    peer_slot.release_request();
-                    state.release_request();
-                    return Err(fail(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        response_policy,
-                        policy_route,
-                        policy_agent,
-                        policy_private,
-                    ));
-                }
-                buffer_permit.forget();
-                RequestAdmission::Normal { buffer_bytes }
+            if let Some(worker) = state.workers.get(usize::from(worker_id)) {
+                worker.record_request();
+            } else {
+                state.stats.0.requests.fetch_add(1, Ordering::Relaxed);
+            }
+            let access_log = generation.config.logging().access;
+            let id = if access_log {
+                state
+                    .stats
+                    .0
+                    .request_ids
+                    .fetch_add(1, Ordering::Relaxed)
+                    .wrapping_add(1)
+            } else {
+                0
             };
-        if let Some(worker) = state.workers.get(usize::from(worker_id)) {
-            worker.record_request();
-        } else {
-            state.stats.0.requests.fetch_add(1, Ordering::Relaxed);
-        }
-        let access_log = generation.config.logging().access;
-        let id = if access_log {
-            state
-                .stats
-                .0
-                .request_ids
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-        } else {
-            0
-        };
-        let started = access_log.then(std::time::Instant::now);
-        let file_access = if generation.file_logs.has_file_logs() {
-            file_log::PendingAccess::capture_admitted(
-                &generation.file_logs,
+            let started = access_log.then(std::time::Instant::now);
+            let file_access = if generation.file_logs.has_file_logs() {
+                file_log::PendingAccess::capture_admitted(
+                    &generation.file_logs,
+                    site_index,
+                    route_index,
+                    file_log::RequestInfo {
+                        vhost: Some(&host),
+                        local_port: endpoints.local.port(),
+                        client_ip,
+                        client_port: endpoints.peer.port(),
+                        method: &method,
+                        uri: &uri,
+                        version,
+                        headers: &headers,
+                    },
+                )
+            } else {
+                None
+            };
+            let needs_host = matches!(
+                route.map(|r| &r.handler),
+                Some(
+                    Handler::Static { .. }
+                        | Handler::Fastcgi { .. }
+                        | Handler::Redirect {
+                            authority_policy: config::RedirectAuthority::ValidatedName,
+                            ..
+                        }
+                )
+            );
+            let host = if needs_host {
+                host.into_owned()
+            } else {
+                String::new()
+            };
+            let lease = RequestLease {
+                state: state.clone(),
+                peer: PeerKey::from_ip(peer),
+                peer_slot: peer_slot.clone(),
+                admission,
+                id,
+                generation: generation.id,
+                site: site_index,
+                worker_id,
+                status: 500,
+                bytes: 0,
+                committed: false,
+                complete: false,
+                started,
+                file_access,
+            };
+            Ok((
+                policy_private,
+                client_ip,
+                forwarded_untrusted_private,
+                deferred_denial,
+                body_limit,
+                http1_keepalive_requests,
+                upload_policy,
+                validated_authority,
                 site_index,
                 route_index,
-                file_log::RequestInfo {
-                    vhost: Some(&host),
-                    local_port: endpoints.local.port(),
-                    client_ip,
-                    client_port: endpoints.peer.port(),
-                    method: &method,
-                    uri: &uri,
-                    version,
-                    headers: &headers,
-                },
-            )
-        } else {
-            None
-        };
-        let needs_host = matches!(
-            route.map(|r| &r.handler),
-            Some(
-                Handler::Static { .. }
-                    | Handler::Fastcgi { .. }
-                    | Handler::Redirect {
-                        authority_policy: config::RedirectAuthority::ValidatedName,
-                        ..
-                    }
-            )
-        );
-        let host = if needs_host {
-            host.into_owned()
-        } else {
-            String::new()
-        };
-        let lease = RequestLease {
-            state: state.clone(),
-            peer: PeerKey::from_ip(peer),
-            peer_slot: peer_slot.clone(),
-            admission,
-            id,
-            generation: generation.id,
-            site: site_index,
-            worker_id,
-            status: 500,
-            bytes: 0,
-            committed: false,
-            complete: false,
-            started,
-            file_access,
-        };
-        Ok((
-            policy_private,
-            client_ip,
-            forwarded_untrusted_private,
-            deferred_denial,
-            body_limit,
-            http1_keepalive_requests,
-            upload_policy,
-            validated_authority,
-            site_index,
-            route_index,
-            agent_policy,
-            host,
-            target,
-            lease,
-            defer_auth_oracles,
-            policy_route,
-            policy_agent,
-        ))
+                agent_policy,
+                host,
+                target,
+                lease,
+                defer_auth_oracles,
+                policy_route,
+                policy_agent,
+            ))
         })();
         let (
             policy_private,

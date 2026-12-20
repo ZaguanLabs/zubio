@@ -514,16 +514,12 @@ impl Pool {
                             "host upstream requires verified TLS",
                         ));
                     };
-                    let dns_permit = state
-                        .blocking
-                        .clone()
-                        .try_acquire_owned()
-                        .map_err(|_| {
-                            io::Error::new(
-                                io::ErrorKind::WouldBlock,
-                                "blocking pool exhausted for upstream DNS resolution",
-                            )
-                        })?;
+                    let dns_permit = state.blocking.clone().try_acquire_owned().map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "blocking pool exhausted for upstream DNS resolution",
+                        )
+                    })?;
                     let host_owned = host.clone();
                     let port_val = *port;
                     let addrs = tokio::task::spawn_blocking(move || {
@@ -570,8 +566,7 @@ impl Pool {
                 return Err(if error.kind() == io::ErrorKind::TimedOut {
                     StatusCode::GATEWAY_TIMEOUT
                 } else if error.kind() == io::ErrorKind::WouldBlock
-                    && (self.tunnel.is_some()
-                        || matches!(self.endpoint, Endpoint::Host { .. }))
+                    && (self.tunnel.is_some() || matches!(self.endpoint, Endpoint::Host { .. }))
                 {
                     StatusCode::SERVICE_UNAVAILABLE
                 } else {

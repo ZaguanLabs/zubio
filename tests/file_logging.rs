@@ -152,8 +152,8 @@ fn assert_status(response: &str, expected: u16) {
 }
 
 #[test]
-fn apache_access_and_error_logs_cover_vcombined_combined_redaction_escaping_and_client_ip()
--> Result {
+fn apache_access_and_error_logs_cover_vcombined_combined_redaction_escaping_and_client_ip() -> Result
+{
     let server = FixtureServer::start(false, |addr, runtime, logs, public, _| {
         let global_access = logs.join("access.log");
         let global_error = logs.join("error.log");
@@ -265,7 +265,11 @@ site "quiet.test" {{
     assert_status(&server.get("quiet.test", "/hello.txt", "")?, 200);
 
     let alpha_lines = wait_log_lines(&global_access, |lines| lines.len() >= 5)?;
-    assert_eq!(alpha_lines.len(), 5, "unexpected global access lines: {alpha_lines:#?}");
+    assert_eq!(
+        alpha_lines.len(),
+        5,
+        "unexpected global access lines: {alpha_lines:#?}"
+    );
 
     // Verify GoAccess VCOMBINED structure (`%v:%p %h - - [ts] "M P H" S B "R" "UA"`).
     assert!(
@@ -282,7 +286,9 @@ site "quiet.test" {{
 
     // Route-level opt-in query logging on /search.
     assert!(
-        alpha_lines[1].contains("\"GET /search/index.html?q=rust&page=2 HTTP/1.1\" 200 14 \"-\" \"SearchBot/2.0\""),
+        alpha_lines[1].contains(
+            "\"GET /search/index.html?q=rust&page=2 HTTP/1.1\" 200 14 \"-\" \"SearchBot/2.0\""
+        ),
         "line 1: {}",
         alpha_lines[1]
     );
@@ -318,10 +324,16 @@ site "quiet.test" {{
     // Per-site beta.access.log uses COMBINED (starts with IP, no vhost prefix), includes ?page=2,
     // strips ?code=oauth-secret-123 on /auth.
     let beta_lines = wait_log_lines(&beta_access, |lines| lines.len() >= 3)?;
-    assert_eq!(beta_lines.len(), 3, "unexpected beta lines: {beta_lines:#?}");
+    assert_eq!(
+        beta_lines.len(),
+        3,
+        "unexpected beta lines: {beta_lines:#?}"
+    );
     assert!(
         beta_lines[0].starts_with("127.0.0.1 - - [")
-            && beta_lines[0].contains("\"GET /hello.txt?page=2 HTTP/1.1\" 200 17 \"https://beta.test/\" \"BetaUA/1.0\""),
+            && beta_lines[0].contains(
+                "\"GET /hello.txt?page=2 HTTP/1.1\" 200 17 \"https://beta.test/\" \"BetaUA/1.0\""
+            ),
         "beta line 0: {}",
         beta_lines[0]
     );
@@ -343,14 +355,29 @@ site "quiet.test" {{
         lines.iter().any(|l| l.contains("status=503"))
             && lines.iter().any(|l| l.contains("status=400"))
     })?;
-    assert!(global_err_lines.iter().any(|l| l.contains("[zubio:notice]") && l.contains("ready generation=1")));
-    assert!(global_err_lines.iter().any(|l| l.contains("[zubio:error]") && l.contains("[host alpha.test]") && l.contains("status=503") && l.contains("path=/fail503")));
-    assert!(global_err_lines.iter().any(|l| l.contains("[zubio:warn]") && l.contains("status=400")));
+    assert!(
+        global_err_lines
+            .iter()
+            .any(|l| l.contains("[zubio:notice]") && l.contains("ready generation=1"))
+    );
+    assert!(global_err_lines.iter().any(|l| l.contains("[zubio:error]")
+        && l.contains("[host alpha.test]")
+        && l.contains("status=503")
+        && l.contains("path=/fail503")));
+    assert!(
+        global_err_lines
+            .iter()
+            .any(|l| l.contains("[zubio:warn]") && l.contains("status=400"))
+    );
     assert!(!global_err_lines.iter().any(|l| l.contains("beta.test")));
     assert!(!global_err_lines.iter().any(|l| l.contains("secret=nope")));
 
     let beta_err_lines = wait_log_lines(&beta_error, |lines| !lines.is_empty())?;
-    assert_eq!(beta_err_lines.len(), 1, "beta error lines: {beta_err_lines:#?}");
+    assert_eq!(
+        beta_err_lines.len(),
+        1,
+        "beta error lines: {beta_err_lines:#?}"
+    );
     assert!(
         beta_err_lines[0].contains("[zubio:error]")
             && beta_err_lines[0].contains("[host beta.test]")
@@ -401,7 +428,10 @@ site "rotate.test" {{
     let rotated_1 = server.logs.join("access.log.1");
     let rotated_2 = server.logs.join("access.log.2");
 
-    assert_status(&server.get("rotate.test", "/hello.txt", "User-Agent: Req1\r\n")?, 200);
+    assert_status(
+        &server.get("rotate.test", "/hello.txt", "User-Agent: Req1\r\n")?,
+        200,
+    );
     let initial = wait_log_lines(&access, |lines| lines.len() == 1)?;
     assert!(initial[0].contains("Req1"));
     let inode_1 = fs::metadata(&access)?.ino();
@@ -422,7 +452,10 @@ site "rotate.test" {{
     assert_eq!(reopen_json["reopened"], true);
     assert_eq!(reopen_json["files"], 2);
 
-    assert_status(&server.get("rotate.test", "/hello.txt", "User-Agent: Req2\r\n")?, 200);
+    assert_status(
+        &server.get("rotate.test", "/hello.txt", "User-Agent: Req2\r\n")?,
+        200,
+    );
     let after_cli = wait_log_lines(&access, |lines| lines.len() == 1)?;
     assert!(after_cli[0].contains("Req2"));
     let inode_2 = fs::metadata(&access)?.ino();
@@ -440,8 +473,14 @@ site "rotate.test" {{
     while !access.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(access.exists(), "SIGUSR1 did not recreate rotated access.log");
-    assert_status(&server.get("rotate.test", "/hello.txt", "User-Agent: Req3\r\n")?, 200);
+    assert!(
+        access.exists(),
+        "SIGUSR1 did not recreate rotated access.log"
+    );
+    assert_status(
+        &server.get("rotate.test", "/hello.txt", "User-Agent: Req3\r\n")?,
+        200,
+    );
     let after_sig = wait_log_lines(&access, |lines| lines.len() == 1)?;
     assert!(after_sig[0].contains("Req3"));
     let old_2 = fs::read_to_string(&rotated_2)?;
@@ -456,7 +495,10 @@ site "rotate.test" {{
     let failed = zubioctl::reopen_logs(&server.config)?;
     assert_eq!(failed["reopened"], false);
     // Daemon keeps serving and retains its previous FD without ever touching the symlink target!
-    assert_status(&server.get("rotate.test", "/hello.txt", "User-Agent: Req4\r\n")?, 200);
+    assert_status(
+        &server.get("rotate.test", "/hello.txt", "User-Agent: Req4\r\n")?,
+        200,
+    );
     let kept_lines = wait_log_lines(&kept, |lines| lines.iter().any(|l| l.contains("Req4")))?;
     assert!(kept_lines.iter().any(|l| l.contains("Req4")));
     assert_eq!(fs::read_to_string(&victim)?, "untouched");
@@ -504,7 +546,10 @@ site "reload.test" {{
     assert_eq!(doctor_json["resources"]["log_files"], 1);
 
     let access = server.logs.join("secret-log-filename.log");
-    assert_status(&server.get("reload.test", "/hello.txt?a=1", "User-Agent: Gen1\r\n")?, 200);
+    assert_status(
+        &server.get("reload.test", "/hello.txt?a=1", "User-Agent: Gen1\r\n")?,
+        200,
+    );
     let lines = wait_log_lines(&access, |lines| lines.len() == 1)?;
     assert!(lines[0].starts_with(&format!("reload.test:{} 127.0.0.1", server.address.port())));
     assert!(lines[0].contains("\"GET /hello.txt HTTP/1.1\"") && lines[0].contains("\"Gen1\""));
@@ -521,7 +566,10 @@ site "reload.test" {{
     fs::write(&server.config, updated)?;
     assert_eq!(zubioctl::control(&server.config, true)?["reloaded"], true);
 
-    assert_status(&server.get("reload.test", "/hello.txt?a=1", "User-Agent: Gen2\r\n")?, 200);
+    assert_status(
+        &server.get("reload.test", "/hello.txt?a=1", "User-Agent: Gen2\r\n")?,
+        200,
+    );
     let common_lines = wait_log_lines(&common_log, |lines| lines.len() == 1)?;
     assert!(
         common_lines[0].starts_with("127.0.0.1 - - [")
@@ -609,8 +657,10 @@ site "one.test" {{
     let lines = wait_log_lines(&access, |lines| !lines.is_empty())?;
     assert_eq!(lines.len(), 1);
     assert!(
-        lines[0].starts_with(&format!("one.test:{} 127.0.0.1 - - [", server.address.port()))
-            && lines[0].contains("\"GET /hello.txt HTTP/2.0\" 200 17 \"-\" \"H2GoAccess/1.0\""),
+        lines[0].starts_with(&format!(
+            "one.test:{} 127.0.0.1 - - [",
+            server.address.port()
+        )) && lines[0].contains("\"GET /hello.txt HTTP/2.0\" 200 17 \"-\" \"H2GoAccess/1.0\""),
         "h2 access line: {}",
         lines[0]
     );

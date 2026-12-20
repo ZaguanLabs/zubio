@@ -1049,13 +1049,15 @@ fn compile_inner(source: Source, deployment: &[u8], schema_only: bool) -> Compil
     {
         result.report.policy_differences.push("explicit Apache-only zubio_response_headers_v2 adds bounded onsuccess Header set and Header always append rules while preserving mandatory header safety checks");
     }
-    if selected
-        .values()
-        .any(|s| s.proxy_environment_policy.as_deref() == Some("zubio_proxy_environment_modern_http11_v1"))
-    {
+    if selected.values().any(|s| {
+        s.proxy_environment_policy.as_deref() == Some("zubio_proxy_environment_modern_http11_v1")
+    }) {
         result.report.policy_differences.push("explicit Apache-only zubio_proxy_environment_modern_http11_v1 interprets SetEnv force-proxy-request-1.0 0 as native HTTP/1.1 rather than Apache's presence-truthy HTTP/1.0 downgrade");
     }
-    if selected.values().any(|s| s.body_policy.as_deref() == Some("zubio_body_limit_cap_v1")) {
+    if selected
+        .values()
+        .any(|s| s.body_policy.as_deref() == Some("zubio_body_limit_cap_v1"))
+    {
         result.report.policy_differences.push("explicit Apache-only zubio_body_limit_cap_v1 replaces Apache LimitRequestBody 0 (unlimited) with an operator-declared finite site_body_bytes cap");
     }
     if selected
@@ -1356,9 +1358,9 @@ fn compile_inner(source: Source, deployment: &[u8], schema_only: bool) -> Compil
                     selected
                         .get(&site.scope)
                         .and_then(|s| s.redirect_rewrite_policy.as_deref()),
-                    selected
-                        .get(&site.scope)
-                        .is_some_and(|s| s.response_header_policy.as_deref() == Some("zubio_response_headers_v2")),
+                    selected.get(&site.scope).is_some_and(|s| {
+                        s.response_header_policy.as_deref() == Some("zubio_response_headers_v2")
+                    }),
                 )
             } else {
                 BTreeSet::new()
@@ -1465,7 +1467,12 @@ fn compile_inner(source: Source, deployment: &[u8], schema_only: bool) -> Compil
             let log_flags = selected
                 .get(&site.scope)
                 .map(|selection| {
-                    proxy::inactive_log_flag_rules(source, &site.rule_ids, selection, journal_logging)
+                    proxy::inactive_log_flag_rules(
+                        source,
+                        &site.rule_ids,
+                        selection,
+                        journal_logging,
+                    )
                 })
                 .unwrap_or_default();
             inactive.extend(&log_flags);
@@ -1740,7 +1747,9 @@ fn compile_inner(source: Source, deployment: &[u8], schema_only: bool) -> Compil
                     && f.encoded_slash_policy.is_none()
                     && !matches!(
                         f.directory_policy.as_deref(),
-                        Some("zubio_directory_tree_nofollow_v2" | "zubio_directory_tree_nofollow_v3")
+                        Some(
+                            "zubio_directory_tree_nofollow_v2" | "zubio_directory_tree_nofollow_v3"
+                        )
                     )
             })
         {
@@ -2160,52 +2169,53 @@ fn compile_inner(source: Source, deployment: &[u8], schema_only: bool) -> Compil
                             native.preflight()
                         }
                     }) {
-                    Ok(()) => {
-                        result.report.candidate_sha256 = Some(hash(candidate.as_bytes()));
-                        result.report.candidate_ready = true;
-                        result.candidate = Some(candidate);
-                        for (index, plan) in plans.iter().enumerate() {
-                            result
-                                .report
-                                .access_rules
-                                .extend(plan.access_evaluations(index));
-                            if let Some(site) = result
-                                .report
-                                .sites
-                                .iter_mut()
-                                .find(|s| s.scope == plan.scope)
-                            {
-                                site.candidate = true;
-                            }
-                            for evaluation in &mut result.report.rules {
-                                if evaluation.affected_scopes.contains(&plan.scope)
-                                    && !evaluation.retained_scopes.contains(&plan.scope)
-                                    && !evaluation.inactive_scopes.contains(&plan.scope)
+                        Ok(()) => {
+                            result.report.candidate_sha256 = Some(hash(candidate.as_bytes()));
+                            result.report.candidate_ready = true;
+                            result.candidate = Some(candidate);
+                            for (index, plan) in plans.iter().enumerate() {
+                                result
+                                    .report
+                                    .access_rules
+                                    .extend(plan.access_evaluations(index));
+                                if let Some(site) = result
+                                    .report
+                                    .sites
+                                    .iter_mut()
+                                    .find(|s| s.scope == plan.scope)
                                 {
-                                    if evaluation.code == "S_JOURNAL_LOGGING" {
-                                        if evaluation.generated.is_empty() {
-                                            evaluation.generated.push("logging.access".into());
-                                        }
-                                    } else if tls_lifecycle
-                                        .as_ref()
-                                        .is_some_and(|p| p.cache_rules.contains(&evaluation.rule))
+                                    site.candidate = true;
+                                }
+                                for evaluation in &mut result.report.rules {
+                                    if evaluation.affected_scopes.contains(&plan.scope)
+                                        && !evaluation.retained_scopes.contains(&plan.scope)
+                                        && !evaluation.inactive_scopes.contains(&plan.scope)
                                     {
-                                        if evaluation.generated.is_empty() {
-                                            evaluation.generated.push("limits.tls_sessions".into());
+                                        if evaluation.code == "S_JOURNAL_LOGGING" {
+                                            if evaluation.generated.is_empty() {
+                                                evaluation.generated.push("logging.access".into());
+                                            }
+                                        } else if tls_lifecycle.as_ref().is_some_and(|p| {
+                                            p.cache_rules.contains(&evaluation.rule)
+                                        }) {
+                                            if evaluation.generated.is_empty() {
+                                                evaluation
+                                                    .generated
+                                                    .push("limits.tls_sessions".into());
+                                            }
+                                        } else {
+                                            evaluation
+                                                .generated
+                                                .extend(plan.generated(index, evaluation.rule));
                                         }
-                                    } else {
-                                        evaluation
-                                            .generated
-                                            .extend(plan.generated(index, evaluation.rule));
                                     }
                                 }
                             }
                         }
-                    }
-                    Err(diagnostics) => {
-                        result.report.native_diagnostics = diagnostics;
-                        result.problem("E_NATIVE_PREFLIGHT", None, None, "generated configuration failed schema or local preflight; no candidate file is emitted");
-                    }
+                        Err(diagnostics) => {
+                            result.report.native_diagnostics = diagnostics;
+                            result.problem("E_NATIVE_PREFLIGHT", None, None, "generated configuration failed schema or local preflight; no candidate file is emitted");
+                        }
                     }
                 }
                 Err(_) => result.problem(
