@@ -445,12 +445,19 @@ fn parse_limits(stmts: &[Stmt]) -> PResult<Limits> {
                     "connections" => limits.connections = parse_u32(arg)?,
                     "active_requests" => limits.active_requests = parse_u32(arg)?,
                     "upstream_connections" => limits.upstream_connections = parse_u32(arg)?,
+                    "idle_pool_pressure" => limits.idle_pool_pressure = parse_bool(arg)?,
                     "per_peer_connections" => limits.per_peer_connections = parse_u32(arg)?,
                     "per_peer_requests" => limits.per_peer_requests = parse_u32(arg)?,
                     "per_peer_handshakes" => limits.per_peer_handshakes = parse_u32(arg)?,
                     "handshakes" => limits.handshakes = parse_u32(arg)?,
                     "http2_streams_per_connection" => {
                         limits.http2_streams_per_connection = parse_u32(arg)?
+                    }
+                    "http2_upload_window_bytes" => {
+                        limits.http2_upload_window_bytes = parse_u32(arg)?
+                    }
+                    "http2_upload_budget_bytes" => {
+                        limits.http2_upload_budget_bytes = parse_u64(arg)?
                     }
                     "header_bytes" => limits.header_bytes = parse_u32(arg)?,
                     "header_count" => limits.header_count = parse_u32(arg)?,
@@ -1125,6 +1132,10 @@ fn parse_site_limits(stmts: &[Stmt]) -> PResult<SiteLimits> {
         let kw = directive_name(stmt)?;
         mark_seen(&mut seen, kw, stmt)?;
         match kw {
+            "active_requests" => {
+                no_block(stmt)?;
+                limits.active_requests = Some(parse_u32(one_arg(stmt)?)?);
+            }
             "body_bytes" => {
                 no_block(stmt)?;
                 limits.body_bytes = Some(parse_u64(one_arg(stmt)?)?);
@@ -1603,6 +1614,7 @@ fn parse_route(stmt: &Stmt) -> PResult<Route> {
 
 fn parse_static_handler(stmt: &Stmt) -> PResult<Handler> {
     let root = PathBuf::from(&one_arg(stmt)?.value);
+    let mut asset_manifest = None;
     let mut file = None;
     let mut strip_prefix = None;
     let mut index = None;
@@ -1616,6 +1628,14 @@ fn parse_static_handler(stmt: &Stmt) -> PResult<Handler> {
         for child in sub {
             let kw = directive_name(child)?;
             match kw {
+                "asset_manifest" => {
+                    no_block(child)?;
+                    set_once(
+                        &mut asset_manifest,
+                        PathBuf::from(&one_arg(child)?.value),
+                        child,
+                    )?;
+                }
                 "file" => {
                     no_block(child)?;
                     set_once(&mut file, one_arg(child)?.value.clone(), child)?;
@@ -1665,6 +1685,7 @@ fn parse_static_handler(stmt: &Stmt) -> PResult<Handler> {
 
     Ok(Handler::Static {
         root,
+        asset_manifest,
         file,
         strip_prefix: strip_prefix.unwrap_or(false),
         index: index.unwrap_or_else(index_files),

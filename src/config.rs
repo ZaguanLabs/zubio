@@ -100,11 +100,14 @@ pub struct Limits {
     pub connections: u32,
     pub active_requests: u32,
     pub upstream_connections: u32,
+    pub idle_pool_pressure: bool,
     pub per_peer_connections: u32,
     pub per_peer_requests: u32,
     pub per_peer_handshakes: u32,
     pub handshakes: u32,
     pub http2_streams_per_connection: u32,
+    pub http2_upload_window_bytes: u32,
+    pub http2_upload_budget_bytes: u64,
     pub header_bytes: u32,
     pub header_count: u32,
     pub request_target_bytes: u32,
@@ -123,6 +126,27 @@ pub struct Limits {
     pub shutdown_timeout_seconds: u32,
 }
 
+impl Limits {
+    /// Base charge shared by a frontend socket and a dialed upstream socket.
+    /// Idle sockets retain their reservation.
+    pub fn socket_reservation(&self) -> u32 {
+        self.header_bytes
+            .saturating_mul(2)
+            .saturating_add(self.request_reservation())
+    }
+
+    /// Additional base charge per ordinary active request, including H2 streams.
+    pub fn request_reservation(&self) -> u32 {
+        self.stream_buffer_bytes.saturating_mul(2)
+    }
+
+    /// Connection-wide extra receive credit, charged once across all streams.
+    pub fn http2_upload_reservation(&self) -> u32 {
+        self.http2_upload_window_bytes
+            .saturating_sub(self.stream_buffer_bytes)
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -132,11 +156,14 @@ impl Default for Limits {
             connections: 1024,
             active_requests: 512,
             upstream_connections: 256,
+            idle_pool_pressure: false,
             per_peer_connections: 32,
             per_peer_requests: 32,
             per_peer_handshakes: 4,
             handshakes: 128,
             http2_streams_per_connection: 16,
+            http2_upload_window_bytes: 0,
+            http2_upload_budget_bytes: 0,
             header_bytes: 32768,
             header_count: 96,
             request_target_bytes: 8192,
@@ -570,6 +597,7 @@ pub struct AgentPolicy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SiteLimits {
     pub body_bytes: Option<u64>,
+    pub active_requests: Option<u32>,
     pub http1_keepalive_requests: Option<u32>,
     pub upload: UploadOverrides,
 }
@@ -810,6 +838,8 @@ pub enum Handler {
     },
     Static {
         root: PathBuf,
+        /// Private release metadata for precompressed representations.
+        asset_manifest: Option<PathBuf>,
         /// Optional single regular filename inside `root` served directly for exact routes.
         file: Option<String>,
         /// Map the matched URL prefix to the opened root directory.
@@ -1076,6 +1106,23 @@ impl ValidatedConfig {
     pub fn limits(&self) -> &Limits {
         &self.document.limits
     }
+
+    /// Request counters belong to the process and keep their slot across
+    /// generations. Never give a live slot to a different site on reload.
+    pub fn same_site_budgets(&self, candidate: &Self) -> bool {
+        type Slot<'a> = (usize, &'a [String], Option<&'a [String]>, u32);
+        fn budgets(config: &ValidatedConfig) -> impl Iterator<Item = Slot<'_>> {
+            config.sites().enumerate().filter_map(|(i, site)| {
+                Some((
+                    i,
+                    site.names.as_slice(),
+                    site.listeners.as_deref(),
+                    site.limits.active_requests?,
+                ))
+            })
+        }
+        budgets(self).eq(budgets(candidate))
+    }
     pub fn runtime(&self) -> &Runtime {
         &self.document.runtime
     }
@@ -1138,6 +1185,7 @@ impl ValidatedConfig {
     #[cold]
     #[inline(never)]
     pub fn preflight(&self) -> Result<(), Vec<Diagnostic>> {
+        let mut asset_budget = crate::assets::GENERATION_LIMIT;
         let mut errors = Vec::new();
         use std::os::unix::fs::PermissionsExt;
         // Hoist canonicalized boundary paths once (O(S) instead of O(R * S)).
@@ -1399,7 +1447,19 @@ impl ValidatedConfig {
                     ));
                 }
                 let ok = match &route.get_ref().handler {
-                    Handler::Static { root, .. } => crate::source::ReadRoot::new(root).is_ok(),
+                    Handler::Static {
+                        root,
+                        asset_manifest,
+                        ..
+                    } => crate::source::ReadRoot::new(root)
+                        .and_then(|root| {
+                            crate::assets::Catalog::load(
+                                &root,
+                                asset_manifest.as_deref(),
+                                &mut asset_budget,
+                            )
+                        })
+                        .is_ok(),
                     Handler::Fastcgi {
                         script,
                         document_root,
@@ -1711,6 +1771,18 @@ impl ValidatedConfig {
             add(
                 "E_LIMIT_RANGE",
                 "protocol limits exceed supported ranges (headers 1..512 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1 TiB buffer budget)",
+                0..0,
+            );
+        }
+        if (l.http2_upload_window_bytes != 0 || l.http2_upload_budget_bytes != 0)
+            && (!(65536..=1048576).contains(&l.http2_upload_window_bytes)
+                || l.http2_upload_window_bytes <= l.stream_buffer_bytes
+                || l.http2_upload_budget_bytes < u64::from(l.http2_upload_reservation())
+                || l.http2_upload_budget_bytes > l.buffered_bytes)
+        {
+            add(
+                "E_HTTP2_UPLOAD_WINDOW",
+                "set both HTTP/2 upload limits to zero or use a 64 KiB..1 MiB window above stream_buffer_bytes with an extra budget covering the increase within buffered_bytes",
                 0..0,
             );
         }
@@ -2235,6 +2307,17 @@ impl ValidatedConfig {
                 );
             }
             let site_upload = site.limits.upload.resolve(l.upload);
+            if site
+                .limits
+                .active_requests
+                .is_some_and(|n| n == 0 || n > l.active_requests)
+            {
+                add(
+                    "E_SITE_REQUEST_LIMIT",
+                    "site active_requests must fit within global active_requests and be positive",
+                    entry.span(),
+                );
+            }
             if site
                 .limits
                 .http1_keepalive_requests
@@ -2797,6 +2880,7 @@ impl ValidatedConfig {
                 match &route.handler {
                     Handler::Static {
                         root,
+                        asset_manifest,
                         file,
                         strip_prefix,
                         index,
@@ -2806,6 +2890,31 @@ impl ValidatedConfig {
                         representation,
                         ..
                     } => {
+                        if let Some(path) = asset_manifest
+                            && (!normal_absolute(path)
+                                || path.file_name().is_none()
+                                || path.parent().is_none_or(|private| {
+                                    d.sites
+                                        .iter()
+                                        .flat_map(|s| &s.get_ref().routes)
+                                        .filter_map(|r| match &r.get_ref().handler {
+                                            Handler::Fastcgi { document_root, .. } => {
+                                                document_root.as_deref()
+                                            }
+                                            handler => handler.static_root(),
+                                        })
+                                        .any(|public| {
+                                            private.starts_with(public)
+                                                || public.starts_with(private)
+                                        })
+                                }))
+                        {
+                            add(
+                                "E_ASSET_MANIFEST",
+                                "asset_manifest requires a private absolute path outside every document root",
+                                route_entry.span(),
+                            );
+                        }
                         if let Some(name) = mime_table {
                             if !mime_names.contains(name.as_str()) {
                                 add(

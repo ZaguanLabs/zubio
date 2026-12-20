@@ -24,6 +24,7 @@ const INLINE_READ_LIMIT: u64 = 65_536;
 
 pub(crate) struct StaticFiles {
     root: Arc<ReadRoot>,
+    assets: Option<Box<crate::assets::Catalog>>,
     index: Arc<[String]>,
     mime_table: Option<Arc<BTreeMap<String, HeaderValue>>>,
     mime_headers: BTreeMap<String, HeaderValue>,
@@ -105,6 +106,7 @@ impl StaticFiles {
             HeaderValue::from_str(&representation.default_type).map_err(io::Error::other)?;
         Ok(Self {
             root: Arc::new(ReadRoot::new(root)?),
+            assets: None,
             index: Arc::from(index),
             mime_table: None,
             mime_headers,
@@ -115,6 +117,11 @@ impl StaticFiles {
             mount: mount.map(str::to_owned),
             fixed_file: None,
         })
+    }
+
+    pub(crate) fn with_assets(mut self, path: Option<&Path>, budget: &mut u64) -> io::Result<Self> {
+        self.assets = crate::assets::Catalog::load(&self.root, path, budget)?.map(Box::new);
+        Ok(self)
     }
 
     pub(crate) fn with_fixed_file(mut self, file: Option<String>) -> Self {
@@ -411,7 +418,8 @@ impl StaticFiles {
         let indexes = self.index.clone();
         let directory_url = target.route_path.ends_with('/');
         let has_md_html = self.representation.markdown_html.is_some();
-        let try_inline = *method == Method::GET
+        let try_inline = self.assets.is_none()
+            && *method == Method::GET
             && !headers.contains_key(header::RANGE)
             && !headers.contains_key(header::IF_NONE_MATCH)
             && !headers.contains_key(header::IF_MODIFIED_SINCE)
@@ -597,6 +605,17 @@ impl StaticFiles {
                 .map(Some);
             }
         }
+        // Resolve the public resource and all of its access checks before
+        // looking up a private representation. Conditions and ranges follow.
+        let mut asset = if let Some(assets) = &self.assets {
+            Box::pin(assets.select(&selected, uri.path(), &metadata, headers, blocking)).await?
+        } else {
+            None
+        };
+        let (file, metadata) = asset
+            .as_mut()
+            .and_then(|a| a.encoded.take())
+            .unwrap_or((file, metadata));
         self.build_representation(
             file,
             metadata,
@@ -606,6 +625,7 @@ impl StaticFiles {
             negotiated,
             raw_markdown,
             inline_body,
+            asset.as_ref(),
         )
     }
 
@@ -654,9 +674,14 @@ impl StaticFiles {
         negotiated: bool,
         raw_markdown: bool,
         inline_body: Option<Bytes>,
+        asset: Option<&crate::assets::Selected>,
     ) -> Result<Option<Representation>, StatusCode> {
         use std::os::unix::fs::MetadataExt;
-        let etag: Option<ETag> = if self.representation.etag {
+        let etag: Option<ETag> = if !self.representation.etag {
+            None
+        } else if let Some(asset) = asset {
+            Some(asset.etag.clone())
+        } else {
             let inode_tag = crate::digest::hmac_sha256(
                 crate::digest::process_key(),
                 &[
@@ -690,8 +715,6 @@ impl StaticFiles {
             .parse()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             Some(value)
-        } else {
-            None
         };
         let now = SystemTime::now();
         let modified = metadata
@@ -709,12 +732,35 @@ impl StaticFiles {
         if self.representation.markdown_variants || raw_markdown {
             output.insert(header::VARY, HeaderValue::from_static("Accept"));
         }
+        if let Some(asset) = asset {
+            output.append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            if let Some(coding) = asset.coding {
+                output.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+            }
+        }
         if let Some(etag) = &etag {
             output.typed_insert(etag.clone());
         }
         output.typed_insert(last_modified);
         if self.representation.cache_control {
-            output.insert(header::CACHE_CONTROL, self.cache_control.clone());
+            let mut cache = self.cache_control.clone();
+            if asset.is_some_and(|a| a.immutable) {
+                let base = cache
+                    .to_str()
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                if base.split(',').map(str::trim).any(|s| {
+                    s.strip_prefix("max-age=")
+                        .is_some_and(|v| v.parse::<u64>().is_ok_and(|n| n > 0))
+                }) && !base.split(',').map(str::trim).any(|s| {
+                    ["no-store", "no-cache", "immutable"]
+                        .iter()
+                        .any(|d| s.eq_ignore_ascii_case(d))
+                }) {
+                    cache = HeaderValue::from_str(&format!("{base}, immutable"))
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                }
+            }
+            output.insert(header::CACHE_CONTROL, cache);
         }
         output.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         output.insert(
@@ -730,6 +776,7 @@ impl StaticFiles {
         let condition = conditions(headers, etag.as_ref(), modified, now)?;
         if condition != StatusCode::OK {
             if condition != StatusCode::NOT_MODIFIED {
+                output.remove(header::CONTENT_ENCODING);
                 output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
             }
             return Ok(Some(Representation {
@@ -756,6 +803,7 @@ impl StaticFiles {
         let (status, offset, count) = match requested {
             ByteRange::Ignore => (StatusCode::OK, 0, length),
             ByteRange::Unsatisfiable => {
+                output.remove(header::CONTENT_ENCODING);
                 output.insert(
                     header::CONTENT_RANGE,
                     HeaderValue::from_str(&format!("bytes */{length}"))

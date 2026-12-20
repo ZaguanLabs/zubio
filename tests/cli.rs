@@ -77,6 +77,70 @@ fn cli_distinguishes_success_invalid_input_invocation_and_io()
 }
 
 #[test]
+fn capacity_uses_shared_reservations_without_preflight() -> Result<(), Box<dyn std::error::Error>> {
+    let scratch = common::Scratch::new()?;
+    let path = scratch.write(
+        "capacity.conf",
+        include_str!("../config/zubio.example.conf"),
+    )?;
+    let run = |args: &[&str]| {
+        cli()
+            .args(["capacity", "--json", "--config"])
+            .arg(&path)
+            .args(args)
+            .output()
+    };
+    let proxy = run(&["--clients", "1", "--requests", "1", "--upstreams", "1"])?;
+    assert!(proxy.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&proxy.stdout)?;
+    assert_eq!(value["base_bytes"], 524288);
+    assert_eq!(value["capacity"]["idle_client_ceiling"], 341);
+    assert_eq!(value["capacity"]["idle_client_limit"], "buffered_bytes");
+    assert_eq!(value["capacity"]["single_proxy_client_ceiling"], 128);
+    let full = run(&[
+        "--clients",
+        "128",
+        "--requests",
+        "128",
+        "--upstreams",
+        "128",
+    ])?;
+    assert!(full.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&full.stdout)?;
+    assert_eq!(value["remaining_bytes"], 0);
+    let over = run(&["--clients", "342"])?;
+    assert_eq!(over.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&over.stdout)?;
+    assert_eq!(value["shortfall_bytes"], 131072);
+    assert_eq!(value["exceeded"], serde_json::json!(["buffered_bytes"]));
+    let max = run(&["--clients", "4294967295", "--upstreams", "4294967295"])?;
+    assert_eq!(max.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&max.stdout)?;
+    assert_eq!(value["base_bytes"], 2 * u64::from(u32::MAX) * 196608);
+    assert_eq!(
+        value["exceeded"],
+        serde_json::json!(["connections", "upstream_connections", "buffered_bytes"])
+    );
+    let client = ["--clients", "2", "--grown-http2", "1"];
+    assert_eq!(run(&client)?.status.code(), Some(1));
+    std::fs::write(&path, include_str!("../config/zubio.example.conf").replace(
+        "schema 1", "schema 1\nlimits {\n    http2_upload_window_bytes 131072\n    http2_upload_budget_bytes 65536\n}"
+    ))?;
+    let grown = run(&client)?;
+    assert!(grown.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&grown.stdout)?;
+    assert_eq!(value["total_bytes"], 458752);
+    let full = run(&["--clients", "2", "--grown-http2", "2"])?;
+    assert_eq!(full.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&full.stdout)?;
+    assert_eq!(
+        value["exceeded"],
+        serde_json::json!(["http2_upload_budget_bytes"])
+    );
+    Ok(())
+}
+
+#[test]
 fn doctor_is_local_read_only_redacted_and_reports_the_effective_fd_budget()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, io, net::TcpListener, os::unix::net::UnixListener};
@@ -146,6 +210,8 @@ site private-site.example.test {{
     assert_eq!(json["upstreams"][1]["effective_write_access"], true);
     assert!(json["resources"]["runtime_available_bytes"].is_u64());
     assert_eq!(json["resources"]["frontend_workers"], 1);
+    assert_eq!(json["resources"]["capacity"]["socket_bytes"], 196608);
+    assert_eq!(json["resources"]["capacity"]["request_bytes"], 131072);
     assert_eq!(json["resources"]["worker_queue_capacity"], 32);
     assert_eq!(json["resources"]["thread_planning_estimate"], 22);
     assert_eq!(json["resources"]["static_roots"], 1);

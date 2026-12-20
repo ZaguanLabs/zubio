@@ -340,12 +340,23 @@ async fn serve_tls(
     if tokio::time::Instant::now() >= deadline {
         return;
     }
-    let Some(peer_handshake) =
-        peer_slot.try_acquire_handshake(state.limits.per_peer_handshakes)
+    let Some(peer_handshake) = peer_slot.try_acquire_handshake(state.limits.per_peer_handshakes)
     else {
+        state
+            .stats
+            .0
+            .admission_rejections
+            .per_peer_handshakes
+            .fetch_add(1, Ordering::Relaxed);
         return;
     };
     let Ok(handshake) = state.handshakes.clone().try_acquire_owned() else {
+        state
+            .stats
+            .0
+            .admission_rejections
+            .handshakes
+            .fetch_add(1, Ordering::Relaxed);
         return;
     };
     let Some(Some(options)) = generation.tls.get(endpoints.listener) else {

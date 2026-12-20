@@ -1,7 +1,7 @@
 # Native configuration and operator commands
 
 The [binary layout](BINARY_LAYOUT.md) separates runtime and operator commands.
-`zubio run` serves traffic; `zubioctl` provides check/doctor/status/reload,
+`zubio run` serves traffic. `zubioctl` provides local checks and private controls,
 `zubio-migrate` handles source configurations and `zubio-verify` runs comparisons.
 The daemon's [fixed command grammar](DAEMON_CLI.md) uses standard-library OS
 arguments; the operator tools retain clap. Run accepts `--config PATH` or
@@ -25,6 +25,7 @@ Build and try the repository example:
 ```console
 cargo build --workspace --bins --locked
 cargo run -p zubioctl --locked -- check --config config/zubio.example.conf --schema-only
+cargo run -p zubioctl --locked -- capacity --config config/zubio.example.conf --clients 128 --requests 32 --upstreams 32
 cargo run -p zubioctl --locked -- check --config /absolute/path/zubio.conf
 cargo run -p zubioctl --locked -- check --config /absolute/path/zubio.conf --json
 cargo run -p zubioctl --locked -- doctor --config /absolute/path/zubio.conf --json
@@ -49,7 +50,7 @@ PATH --output DIR` compiles the documented proxy subset into a new private stagi
 directory, without activation. See [CONVERSION.md](CONVERSION.md) for the contract,
 source fingerprint, strict policy differences, scope blockers and output gates.
 
-`zubio-verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH] [--disposable]`
+`zubio-verify --baseline URL --candidate URL --cases PATH [--ca-file PATH] [--report PATH] [--disposable] [--http2]`
 actively connects only to the explicit numeric-IP HTTP(S) targets. Its manifest
 sets public Host/SNI, expected statuses and deterministic comparisons. It defaults
 to read-only requests. Bounded bodies/mutations require both `--disposable` and
@@ -533,7 +534,143 @@ and body and emits empty 500 with the applicable error policy, without replay.
 The exact operations, boundaries and source equivalents are documented in
 [ADR_RESPONSE_HEADERS.md](ADR_RESPONSE_HEADERS.md).
 
+## Explain and compare routes
+
+Use a synthetic request to inspect a listener and route before deployment.
+These two commands read native configuration and print JSON. They never open a
+service connection, load deployment credentials, replay traffic or reload the server.
+
+```console
+zubioctl explain --config config/zubio.example.conf --listener local-http --host corex.example.test --peer 192.0.2.1 --target /
+zubioctl diff --config /etc/zubio/current.conf --candidate /etc/zubio/next.conf --cases requests.json
+```
+
+The bounded `requests.json` file accepts 1 through 256 requests and at most
+256 KiB. Each row describes an unauthenticated, bodyless request. Supply the
+physical peer IP and the public Host, including an explicit public port if
+needed. Use an origin-form target. The default method is GET. The model
+assumes a matching TLS name on HTTPS listeners and no forwarding headers.
+
+```json
+[
+  {"listener":"local-http","host":"corex.example.test","peer":"192.0.2.1","target":"/"},
+  {"listener":"local-http","host":"app.example.test","peer":"192.0.2.1","method":"HEAD","target":"/private/"}
+]
+```
+
+Look at `blocked_by` first. The selected handler describes the configuration
+even when access is blocked. A null `local_status` leaves the response open.
+`runtime_checks` lists unresolved work. A static path or fixed script is a
+candidate. Existence, directory indexes, rewrites, resolved access, read-only
+markers, actual cache headers and upstream behavior require runtime checks.
+The byte fields give unit charges for planning. Reusing an idle pool member
+does not add another socket reservation.
+
+`diff` compares these decisions, identifies cases by position starting at 1
+and reports listener, runtime and global limit changes that require restart.
+Exit 0 means no observed changes in these fields, 1 indicates changes,
+2 indicates invalid invocation and 3 indicates unreadable or rejected inputs.
+No difference on a finite sample establishes equivalence. In particular,
+changing an endpoint behind an unchanged upstream name, changing a redirect
+query or editing an untested branch can escape detection. Follow up with
+`check` and [behavioral verification](VERIFICATION.md). Treat the output
+as private because it can contain configured paths, names and policies.
+Use synthetic paths and queries without secrets.
+
 ## Development resource defaults
+
+### Planning and diagnosing admission
+
+`zubioctl capacity --config PATH [--clients N] [--requests N] [--upstreams N] [--grown-http2 N] [--json]`
+reads and validates the configuration without checking deployment resources
+or contacting a service. Counts default to zero. Count every frontend socket,
+every ordinary active request (including each active HTTP/2 stream) and every
+upstream socket, including idle pool members. Use `--grown-http2` for the
+subset of clients with expanded upload windows, including idle clients.
+The command checks global counts, the buffer ceiling and the growth budget.
+It exits 1 if any are exceeded or the config is
+invalid, 2 for invocation errors and 3 for read errors. An exact fit leaves
+no spare capacity for additional buffers.
+
+The base charge for either socket is twice the header limit plus twice the
+stream buffer. Each ordinary request adds two stream buffers. With defaults,
+128 client sockets, 32 active requests and 32 upstream sockets reserve 34 MiB.
+The three separate ceilings reported by `capacity` and `doctor` assume idle
+clients alone, one request per client, or one request and one upstream per
+client. The output names one limiting resource per ceiling. Those ceilings
+assume base windows and omit constraints such as peer limits, worker queues, pool
+limits and extra storage. A byte reservation is an admission charge. Use host
+measurements to size resident memory, kernel buffers and tmpfs spooling.
+
+`zubioctl diagnose --config PATH` summarizes the running daemon's private
+`status` counters. Compare successive readings during an incident. The
+`admission_rejections` object records the first failed connection, peer,
+handshake, request, upstream socket or associated base buffer check. Worker
+handoff failures retain their separate counter. These counts are cumulative
+since process start, including across reloads. They do not measure unique clients
+or all HTTP errors. In particular, pool waits, application errors and handshake
+failures after admission are separate. A daemon without these counters requires
+a matching upgrade for `diagnose` to work.
+
+### Optional HTTP/2 upload window growth
+
+The default window remains `stream_buffer_bytes`. To allow larger uploads
+to make progress across longer round trips, set both global limits and
+restart. For example, with the default 64 KiB stream buffer, this permits up
+to 64 connections to hold 64 KiB each from a shared 4 MiB allowance.
+
+```conf
+limits {
+    http2_upload_window_bytes 131072
+    http2_upload_budget_bytes 4194304
+}
+```
+
+After an unfinished streaming upload passes one initial window of data
+through body checks and into the bounded upload channel, Zubio can raise
+both the stream and connection receive windows. The connection window
+caps the aggregate credit across all streams. Zubio first reserves the
+difference from **both** the upload allowance and `buffered_bytes`. If
+either is full or the peer has yet to acknowledge the initial settings,
+the connection keeps its original windows. Growth gets one attempt per
+connection. HTTP/1, the HTTP/2 send buffer and body size limits are unchanged.
+
+Credit already advertised to the client cannot be withdrawn immediately.
+The reservation stays through stream resets and idle reuse until connection
+teardown. In private status, `http2_upload_reserved_bytes` is included in
+`buffer_reserved_bytes`. The cumulative `http2_upload_growth_skipped` counter
+records unsuccessful growth attempts. These do not reject requests.
+Leave headroom for other sites, particularly with many long-lived connections.
+See [RFC 9113 §5.2.3](https://www.rfc-editor.org/rfc/rfc9113.html#section-5.2.3).
+
+### Isolating busy sites
+
+Both controls are optional. A site may specify `limits { active_requests 24 }`
+to cap ordinary active requests shared by its aliases and workers. Every active
+HTTP/2 stream counts separately. Long responses and upgrades retain their
+charge until the request lease ends. The cap must be positive and no larger
+than global `active_requests`. A full site returns 503 and increments
+`admission_rejections.site_requests`. The control does not reserve a guaranteed
+share for other sites or cover handshake admission, idle sockets or the
+separate tarpit budget.
+
+Site counters survive compatible reloads. Changing a capped site's position,
+names, listener bindings or limit, adding a cap or removing it requires a
+restart. `zubioctl diff` reports these changes.
+
+Enable `idle_pool_pressure true` in global `limits` to reclaim idle HTTP
+backend sockets when either free upstream slots or free buffer bytes falls
+below 10%. One process-wide task checks every 25 ms and aims to restore
+20% headroom. It rotates through up to 16 pools and retires up to four idle
+sockets per tick. Busy pool locks are skipped. The socket driver releases
+its permits on teardown, so the first request can still encounter a full
+budget. Active exchanges are never interrupted by this cleanup.
+
+Watch `idle_pool_retirements`, pool connects and reuses in private status.
+Repeated retirement can increase connection setup work, especially for TLS.
+Leave this off when the existing retention policy provides enough headroom.
+
+### Limits
 
 All fields are strict; counts/timeouts must be positive except explicitly noted
 pool capacities. These are initial development defaults, not production tuning.
@@ -546,10 +683,14 @@ a separate M0/M6 gate.
 | connections | 1024 | accepted sockets |
 | active_requests | 512 | requests across protocols |
 | upstream_connections | 256 | active + idle upstream sockets, shared by all pools |
+| idle_pool_pressure | false | opt-in bounded retirement under socket or shared buffer pressure |
 | per_peer_connections | 32 | sockets per observed peer |
 | per_peer_requests | 32 | active requests per observed peer |
-| handshakes | 32 | concurrent TLS handshakes |
+| handshakes | 128 | concurrent TLS handshakes |
+| per_peer_handshakes | 4 | concurrent TLS handshakes per observed peer, capped by handshakes and per_peer_connections when omitted |
 | http2_streams_per_connection | 16 | concurrent HTTP/2 streams |
+| http2_upload_window_bytes | 0 | optional receive target in bytes, 64 KiB through 1 MiB and greater than stream_buffer_bytes |
+| http2_upload_budget_bytes | 0 | shared extra credit (u64), at least one increase and at most buffered_bytes. Zero for both fields disables growth |
 | header_bytes | 32768 | bytes |
 | header_count | 96 | fields |
 | request_target_bytes | 8192 | bytes |
@@ -691,6 +832,65 @@ and canonical physical identity. Logical include order and sibling scope IDs
 survive aliases/repeated includes. Captured argument values are excluded from
 both JSON and Debug output. Apache section annotations get an explicit review
 finding; they are not silently converted into general inline-comment support.
+
+## Precompressed static releases
+
+Keep a read-only public release and a separate, private directory for its
+manifest and encoded files. Choose a new directory for every build. The
+offline Python 3 builder accepts explicit relative paths under the public
+root. It generates gzip, optionally Brotli with the Python `brotli` module,
+and verifies that each decoded body equals the original. No compression
+library runs inside the server.
+
+```console
+python3 scripts/build_asset_manifest.py --root /srv/www/v32 --output /srv/packs/v32 --brotli app.js style.css
+```
+
+```conf
+route /assets/ {
+    static "/srv/www/v32" {
+        strip_prefix true
+        asset_manifest "/srv/packs/v32/manifest.json"
+        cache_control "public, max-age=3600"
+    }
+}
+```
+
+The public root, input directories and files must have all write bits
+cleared before building. Use trusted local paths without symlinks. Build
+as the account that will read the pack. The private directory and files
+default to modes 0500 and 0400. Use root or service ownership, keep the
+private tree outside all web roots and keep each release unchanged from
+build through final drain. File identity includes device, inode, length,
+modification time and change time. Copying, touching or changing permissions
+afterward can invalidate the manifest. Build on the deployment filesystem.
+A failed build may leave a partial directory. Only publish a successful
+release after `zubioctl check`.
+
+The manifest is trusted release metadata. The daemon checks file identities
+on preflight and generation preparation, then checks opened files on each
+lookup. A stale release fails preparation. A changed listed source or selected
+variant fails the request with 503. These checks rely on read-only deployments,
+including during transmission. Keep old directories until prior generations
+drain. A build accepts 1–2048 files of 1 byte to 16 MiB each. Each manifest
+is bounded to 1 MiB, with up to 4 MiB of manifest input across all routes
+in one generation. Decoded indexes use additional memory and coexist during
+reload. Routes without the directive do no manifest or variant I/O.
+
+Absent or empty Accept-Encoding selects identity. Supported codings use
+quality weights with Brotli preferred over gzip at equal weights. An
+explicit exclusion overrides a wildcard. An unacceptable selection returns
+406. Negotiation preserves the original type, adds Vary for Accept-Encoding
+and evaluates validators and byte ranges on the selected bytes. Listed
+representations use distinct strong tags when ETags are enabled. Unlisted
+files keep their ordinary weak tags.
+
+For versioned URLs only, the builder's `--immutable` flag requires every
+filename to include the full lowercase SHA-256 of the original as a
+dot-separated component. The server appends `immutable` only when that
+fingerprint is also in the requested filename and the configured cache
+policy has a positive `max-age` without `no-cache` or `no-store`. Access
+restrictions still enforce private response protections.
 
 ## Optional static Markdown and agent policy
 
@@ -951,6 +1151,19 @@ mandatory later milestones, not optional extensions.
 
 HTTP/1.1 upstreams use one reviewed Hyper client over typed private TCP or Unix
 stream transports. The frontend supports HTTP/1.1 and TLS HTTP/2.
+
+Every forwarded HTTP request, including Apache fallback and WebSocket handshakes,
+gets one additional Via entry naming the received version and the pseudonym
+`gateway`. Zubio appends it after request filtering and counts it against the
+outgoing header limits. Via carries no trusted client identity.
+
+On HTTP proxy and Apache fallback routes, OPTIONS with Max-Forwards zero
+receives an empty local 204 after access and authentication checks and before
+100 Continue or any backend acquisition. A positive decimal count is decremented
+and capped at 4294967295. The generated hop count survives client header removal.
+Malformed or duplicate counts receive 400. Without the field, ordinary OPTIONS
+requests pass through with application CORS policy unchanged. TRACE stays
+disabled. See the [HTTP regression index](HTTP_COMPLIANCE.md).
 
 An ordinary proxy handler's `authority_policy` defaults to `configured`: backend
 Host comes from `upstreams.authority`, while trusted forwarding authority comes

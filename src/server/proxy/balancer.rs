@@ -198,6 +198,10 @@ impl Attempt {
 }
 
 impl Group {
+    pub(in crate::server) fn pools(&self) -> &[Arc<Pool>] {
+        &self.members
+    }
+
     /// Stops new selections only. Already selected requests finish normally.
     pub(in crate::server) fn administer(
         &self,

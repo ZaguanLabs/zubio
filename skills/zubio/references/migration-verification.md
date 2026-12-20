@@ -923,9 +923,11 @@ expectations. Generic hidden-path status expectations are not universal across
 native routes and delegated applications.
 
 There is no redirect following, cookie jar, authentication negotiation, retry,
-connection reuse, DNS discovery or automatic cleanup. The tool uses fresh HTTP/1
-connections; it does not qualify HTTP/2, WebSockets, SSE, load or arbitrary browser
-flows. A passing corpus is evidence only for those requests and artifact pair.
+connection reuse, DNS discovery or automatic cleanup. The tool uses fresh HTTP/1.1
+connections by default. Add `--http2` to require HTTPS and negotiated h2 on
+both endpoints, with the same trust checks and manifest limits. WebSockets,
+SSE, multiplexed load and browser flows require dedicated tests. A passing
+corpus is evidence only for the tested requests, protocol and artifact pair.
 
 ## Disposable writes require two independent fixtures
 

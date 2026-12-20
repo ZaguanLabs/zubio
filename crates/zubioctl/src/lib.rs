@@ -4,7 +4,9 @@
 use std::{io, path::Path, time::Duration};
 use zubio::shared as source;
 pub use zubio::{config, diagnostic};
+pub mod capacity;
 pub mod doctor;
+pub mod explain;
 
 fn failure(message: &str) -> io::Error {
     io::Error::other(message.to_owned())

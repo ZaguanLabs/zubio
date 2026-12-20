@@ -132,6 +132,7 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
         }
         Handler::Static {
             root,
+            asset_manifest,
             file,
             strip_prefix,
             index,
@@ -142,6 +143,7 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
             representation,
         } => {
             m.insert("kind".into(), json!("static"));
+            opt_path(&mut m, "asset_manifest", asset_manifest.as_deref());
             m.insert("root".into(), json!(root.to_string_lossy()));
             opt_str(&mut m, "file", file.as_deref());
             m.insert("strip_prefix".into(), json!(strip_prefix));
@@ -500,8 +502,14 @@ pub(crate) fn parse_candidate(text: &str) -> crate::Result<Value> {
             if let Some(ls) = &s.listeners {
                 m.insert("listeners".into(), json!(ls));
             }
-            if s.limits.body_bytes.is_some() || s.limits.http1_keepalive_requests.is_some() {
+            if s.limits.body_bytes.is_some()
+                || s.limits.active_requests.is_some()
+                || s.limits.http1_keepalive_requests.is_some()
+            {
                 let mut lm = Map::new();
+                if let Some(active) = s.limits.active_requests {
+                    lm.insert("active_requests".into(), json!(active));
+                }
                 if let Some(b) = s.limits.body_bytes {
                     lm.insert("body_bytes".into(), json!(b));
                 }

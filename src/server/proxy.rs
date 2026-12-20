@@ -215,7 +215,14 @@ async fn respond_on(
     let fallback_type = path_policy.and_then(|policy| policy.mime_type(target.path()));
     context.omit_proxy_etag = path_policy.is_some_and(|policy| policy.omit_etag(target.path()));
     let upload_state = upload.state();
-    let request_headers = std::mem::take(&mut context.headers);
+    let mut request_headers = std::mem::take(&mut context.headers);
+    // This is now our outgoing hop count. Neither a Connection nomination
+    // nor a route stripping client fields may erase it during sanitization.
+    let max_forwards = if context.method == http::Method::OPTIONS {
+        request_headers.remove(header::MAX_FORWARDS)
+    } else {
+        None
+    };
     let mut request = Request::new(upload);
     *request.method_mut() = context.method.clone();
     *request.uri_mut() = target;
@@ -274,9 +281,12 @@ async fn respond_on(
         );
     }
     if let Some(length) = request.body().remaining() {
-        request
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, http::HeaderValue::from(length));
+        let length = if length == 0 {
+            http::HeaderValue::from_static("0")
+        } else {
+            http::HeaderValue::from(length)
+        };
+        request.headers_mut().insert(header::CONTENT_LENGTH, length);
     } else if matches!(context.method, http::Method::GET | http::Method::HEAD) {
         // Hyper forces Encoder::length(0) and drops unknown-length bodies on GET/HEAD
         // without polling Upload; reject explicitly rather than silently discarding data.
@@ -285,6 +295,13 @@ async fn respond_on(
     if let Some(negotiation) = websocket {
         negotiation.apply(request.headers_mut())?;
     }
+    if let Some(value) = max_forwards {
+        request.headers_mut().insert(header::MAX_FORWARDS, value);
+    }
+    // RFC 9110 §7.6.3. Append after sanitization and before the final limits.
+    request
+        .headers_mut()
+        .append(header::VIA, headers::via(context.version)?);
     let header_bytes = request
         .headers()
         .iter()

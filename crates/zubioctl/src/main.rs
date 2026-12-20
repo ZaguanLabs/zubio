@@ -15,8 +15,49 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Explain an unauthenticated synthetic request locally. Outputs JSON.
+    Explain {
+        #[arg(long)]
+        config: PathBuf,
+        #[command(flatten)]
+        request: zubioctl::explain::Request,
+    },
+    /// Compare synthetic requests across two configs. Exit 1 for changes.
+    Diff {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        candidate: PathBuf,
+        /// JSON array of 1..256 synthetic requests, at most 256 KiB.
+        #[arg(long)]
+        cases: PathBuf,
+    },
+    /// Estimate global admission against a hypothetical workload, without preflight.
+    Capacity {
+        #[arg(long)]
+        config: PathBuf,
+        /// Frontend sockets, including idle clients.
+        #[arg(long, default_value_t = 0)]
+        clients: u32,
+        /// Ordinary active requests, counting each HTTP/2 stream separately.
+        #[arg(long, default_value_t = 0)]
+        requests: u32,
+        /// Upstream sockets, including idle pooled connections.
+        #[arg(long, default_value_t = 0)]
+        upstreams: u32,
+        /// Clients retaining a larger HTTP/2 window, including idle connections.
+        #[arg(long, default_value_t = 0)]
+        grown_http2: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Query private local readiness and counters.
     Status {
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Explain cumulative admission failures from the private status socket.
+    Diagnose {
         #[arg(long)]
         config: PathBuf,
     },
@@ -71,6 +112,65 @@ fn main() -> ExitCode {
 
 fn execute(command: Command) -> io::Result<u8> {
     match command {
+        Command::Explain { config, request } => {
+            let config = zubioctl::explain::load(&config)?;
+            let table = zubio::server::selection::Table::new(&config);
+            print_json(&request.explain(&table, config.limits())?)?;
+            Ok(0)
+        }
+        Command::Diff {
+            config,
+            candidate,
+            cases,
+        } => {
+            let report = zubioctl::explain::compare(&config, &candidate, &cases)?;
+            print_json(&report)?;
+            Ok(u8::from(report.changed()))
+        }
+        Command::Capacity {
+            config: path,
+            clients,
+            requests,
+            upstreams,
+            grown_http2,
+            json,
+        } => {
+            let config = match config::load(&path) {
+                Ok(config) => config,
+                Err(diagnostics) => {
+                    let code = if diagnostics.iter().any(|d| d.code == "E_CONFIG_READ") {
+                        3
+                    } else {
+                        1
+                    };
+                    if json {
+                        print_json(&CheckResult {
+                            valid: false,
+                            preflight: false,
+                            diagnostics,
+                        })?;
+                    } else {
+                        for diagnostic in &diagnostics {
+                            writeln!(io::stderr().lock(), "{diagnostic}")?;
+                        }
+                    }
+                    return Ok(code);
+                }
+            };
+            let estimate = zubioctl::capacity::Estimate::new(
+                config.limits(),
+                clients,
+                requests,
+                upstreams,
+                grown_http2,
+            );
+            if json {
+                print_json(&estimate)?;
+            } else {
+                write!(io::stdout().lock(), "{estimate}")?;
+            }
+            Ok(u8::from(!estimate.exceeded.is_empty()))
+        }
         Command::Doctor { config, json } => {
             let report = zubioctl::doctor::inspect(&config);
             let code = if report.diagnostics.iter().any(|d| d.code == "E_CONFIG_READ") {
@@ -90,6 +190,11 @@ fn execute(command: Command) -> io::Result<u8> {
         }
         Command::Status { config } => {
             print_json(&zubioctl::control(&config, false)?)?;
+            Ok(0)
+        }
+        Command::Diagnose { config } => {
+            let status = zubioctl::control(&config, false)?;
+            zubioctl::capacity::diagnose(&status, io::stdout().lock())?;
             Ok(0)
         }
         Command::Reload { config } => {

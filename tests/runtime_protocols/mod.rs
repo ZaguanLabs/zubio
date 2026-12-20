@@ -4,8 +4,10 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod apache;
+mod assets;
 mod crypto;
 mod direct_apache;
+mod operator;
 mod site_charset;
 mod static_cgi;
 mod static_mime_tokens;

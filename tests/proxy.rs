@@ -11,6 +11,12 @@ mod corex;
 mod encoded_slashes;
 #[path = "proxy_runtime/etag.rs"]
 mod etag;
+#[path = "proxy_runtime/h2_window.rs"]
+mod h2_window;
+#[path = "proxy_runtime/intermediary.rs"]
+mod intermediary;
+#[path = "proxy_runtime/isolation.rs"]
+mod isolation;
 #[path = "proxy_runtime/read_only.rs"]
 mod read_only;
 #[path = "proxy_runtime/site_charset.rs"]
@@ -481,6 +487,36 @@ impl Server {
         progress: u32,
         shutdown: u32,
     ) -> Result<Self> {
+        Self::start_limits(scratch, endpoint, extra_pool, tls, progress, shutdown, "")
+    }
+    fn start_limits(
+        scratch: &common::Scratch,
+        endpoint: &str,
+        extra_pool: &str,
+        tls: bool,
+        progress: u32,
+        shutdown: u32,
+        limits: &str,
+    ) -> Result<Self> {
+        Self::configured(
+            scratch,
+            endpoint,
+            extra_pool,
+            tls,
+            (progress, shutdown),
+            limits,
+            |text| text,
+        )
+    }
+    fn configured(
+        scratch: &common::Scratch,
+        endpoint: &str,
+        extra_pool: &str,
+        tls: bool,
+        (progress, shutdown): (u32, u32),
+        limits: &str,
+        transform: impl FnOnce(String) -> String,
+    ) -> Result<Self> {
         let launch = common::process_lock();
         let mut tls_config = String::new();
         if tls {
@@ -520,7 +556,7 @@ impl Server {
         let address = reservation.local_addr()?;
         let config = scratch.write(
             "zubio.conf",
-            &format!(
+            &transform(format!(
                 r#"schema 1
 
 runtime {{
@@ -532,6 +568,7 @@ limits {{
     progress_timeout_seconds {progress}
     header_timeout_seconds 2
     shutdown_timeout_seconds {shutdown}
+    {limits}
 }}
 
 listener test {address}{https_flag}
@@ -557,7 +594,7 @@ site "public.test" {{
                 workers = common::frontend_workers()?,
                 https_flag = if tls { " https" } else { "" },
                 scheme = if tls { "https" } else { "http" },
-            ),
+            )),
         )?;
         drop(reservation);
         let startup_log = scratch.path().join("startup.stderr");
@@ -674,9 +711,36 @@ async fn trace_is_rejected_before_http_upstream_acquisition_or_body_wait() -> Re
     Ok(())
 }
 
+async fn h2_proxy_client(
+    server: &Server,
+    scratch: &common::Scratch,
+) -> Result<(
+    h2::client::SendRequest<Bytes>,
+    tokio::task::JoinHandle<std::result::Result<(), h2::Error>>,
+)> {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_slice(&std::fs::read(
+        scratch.path().join("tls.pem"),
+    )?)?)?;
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(zubio::config::ring_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(
+            ServerName::try_from("public.test")?,
+            tokio::net::TcpStream::connect(server.address).await?,
+        )
+        .await?;
+    let (client, connection) = h2::client::handshake(socket).await?;
+    Ok((client, tokio::spawn(connection)))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http2_trace_is_rejected_without_upstream_contact_and_keeps_connection_usable() -> Result {
-    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
     for unix in [false, true] {
         for delegated in [false, true] {
             let scratch = common::Scratch::new()?;
@@ -686,25 +750,7 @@ async fn http2_trace_is_rejected_without_upstream_contact_and_keeps_connection_u
             if delegated {
                 configure_fallback(&server)?;
             }
-            let mut roots = rustls::RootCertStore::empty();
-            roots.add(CertificateDer::from_pem_slice(&std::fs::read(
-                scratch.path().join("tls.pem"),
-            )?)?)?;
-            let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-                zubio::config::ring_provider(),
-            ))
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-            config.alpn_protocols = vec![b"h2".to_vec()];
-            let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
-                .connect(
-                    ServerName::try_from("public.test")?,
-                    tokio::net::TcpStream::connect(server.address).await?,
-                )
-                .await?;
-            let (mut client, connection) = h2::client::handshake(socket).await?;
-            let task = tokio::spawn(connection);
+            let (mut client, task) = h2_proxy_client(&server, &scratch).await?;
             for method in ["TRACE", "trace", "TrAcE"] {
                 let request = http::Request::builder()
                     .method(method)
@@ -2109,6 +2155,52 @@ async fn stalled_backend_headers_and_bodies_fail_once_and_release_resources() ->
             }
         }
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capacity_matches_live_upload_and_idle_socket_reservations() -> Result {
+    let scratch = common::Scratch::new()?;
+    let backend = Backend::start(false, &scratch)?;
+    let server = Server::start(&scratch, &backend.endpoint, "")?;
+    let config = zubio::config::load(&server.config).map_err(|_| "invalid server config")?;
+    let wait = |clients, requests, upstreams| {
+        let config = &config;
+        let server = &server;
+        async move {
+            let estimate =
+                zubioctl::capacity::Estimate::new(config.limits(), clients, requests, upstreams, 0);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let live = zubioctl::control(&server.config, false)?;
+                if live["connections"] == clients
+                    && live["active_requests"] == requests
+                    && live["upstream_connections"] == upstreams
+                    && live["buffer_reserved_bytes"] == estimate.base_bytes
+                {
+                    return Result::Ok(());
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "expected {estimate:?}, got {live}"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    };
+    let mut pending = tokio::net::TcpStream::connect(server.address).await?;
+    wait(1, 0, 0).await?;
+    pending.write_all(b"POST / HTTP/1.1\r\nHost: public.test\r\nContent-Length: 2\r\nConnection: close\r\n\r\na").await?;
+    wait(1, 1, 1).await?;
+    pending.write_all(b"b").await?;
+    let mut response = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        pending.read_to_string(&mut response),
+    )
+    .await??;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    wait(0, 0, 1).await?;
     Ok(())
 }
 

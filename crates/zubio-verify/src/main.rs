@@ -24,6 +24,9 @@ struct Cli {
     /// Explicit PEM trust roots, required for HTTPS; certificate checks stay enabled.
     #[arg(long)]
     ca_file: Option<PathBuf>,
+    /// Require HTTPS and negotiated HTTP/2 on both endpoints.
+    #[arg(long)]
+    http2: bool,
     /// Save a redacted result to a new 0600 file; never overwrite.
     #[arg(long)]
     report: Option<PathBuf>,
@@ -49,10 +52,16 @@ fn execute(cli: Cli) -> io::Result<u8> {
         cases,
         disposable,
         ca_file,
+        http2,
         report,
     } = cli;
 
-    let result = zubio_verify::verify::run(zubio_verify::verify::Options {
+    let run = if http2 {
+        zubio_verify::verify::run_http2
+    } else {
+        zubio_verify::verify::run
+    };
+    let result = run(zubio_verify::verify::Options {
         disposable,
         baseline,
         candidate,

@@ -245,6 +245,22 @@ impl Pool {
         self.idle.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.ready.notify_waiters();
     }
+    pub(in crate::server) fn retire_one_idle(&self) -> bool {
+        // Contention means someone is borrowing or returning a socket.
+        // Skip that pool and drop the driver handle outside the lock.
+        let candidate = {
+            let Ok(mut idle) = self.idle.try_lock() else {
+                return false;
+            };
+            if idle.is_empty() {
+                return false;
+            }
+            idle.swap_remove(0)
+        };
+        let live = !candidate.sender.is_closed();
+        drop(candidate);
+        live
+    }
     pub(super) async fn acquire_now(
         self: &Arc<Self>,
         state: &Arc<State>,
@@ -429,21 +445,25 @@ impl Pool {
             _buffer: None,
             pool: Arc::downgrade(self),
         };
+        let rejected = &state.stats.0.admission_rejections;
         resources._global = Some(
             state
                 .upstream_connections
                 .clone()
                 .try_acquire_owned()
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+                .map_err(|_| {
+                    rejected
+                        .upstream_connections
+                        .fetch_add(1, Ordering::Relaxed);
+                    StatusCode::SERVICE_UNAVAILABLE
+                })?,
         );
         resources._buffer = Some(
-            state.buffer(
-                state
-                    .limits
-                    .header_bytes
-                    .saturating_mul(2)
-                    .saturating_add(state.limits.stream_buffer_bytes.saturating_mul(2)),
-            )?,
+            state
+                .buffer(state.limits.socket_reservation())
+                .inspect_err(|_| {
+                    rejected.upstream_buffers.fetch_add(1, Ordering::Relaxed);
+                })?,
         );
         let connect = async {
             match &self.endpoint {

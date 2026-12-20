@@ -10,8 +10,10 @@ mod local_errors;
 mod names;
 #[cfg(feature = "experimental-phpd")]
 pub(crate) mod phpd;
+mod pressure;
 mod proxy;
 mod response_headers;
+pub mod selection;
 mod tarpit;
 mod tls_frontend;
 mod tls_sessions;
@@ -120,6 +122,7 @@ struct Generation {
     local_errors: local_errors::Pages,
     read_only: Vec<Option<Arc<crate::read_only::Guard>>>,
     pools: SortedTable<Arc<proxy::Pool>>,
+    idle_pools: Vec<Arc<proxy::Pool>>,
     balancers: SortedTable<Arc<proxy::balancer::Group>>,
     websocket_pools: SortedTable<Arc<proxy::Pool>>,
     websocket_balancers: SortedTable<Arc<proxy::balancer::Group>>,
@@ -234,6 +237,7 @@ impl Generation {
         let tls_sessions = sessions
             .unwrap_or_else(|| tls_sessions::Pool::new(config.limits().tls_sessions.clone()));
         let mut files = SortedTable::new();
+        let mut asset_budget = crate::assets::GENERATION_LIMIT;
         let mut agent_policies = Vec::with_capacity(site_count);
         let mut auth = Vec::with_capacity(site_count);
         let mut auth_files: Vec<(PathBuf, Arc<crate::auth::Database>)> = Vec::new();
@@ -365,6 +369,7 @@ impl Generation {
                 match &route.get_ref().handler {
                     Handler::Static {
                         root,
+                        asset_manifest,
                         file,
                         strip_prefix,
                         index,
@@ -412,6 +417,7 @@ impl Generation {
                                     None
                                 },
                             )?
+                            .with_assets(asset_manifest.as_deref(), &mut asset_budget)?
                             .with_fixed_file(file.clone())
                             .with_mime_table(
                                 mime_table
@@ -667,10 +673,26 @@ impl Generation {
             route_flags.push(flags);
             redirect_locations.push(redirects);
         }
+        let idle_pools = if config.limits().idle_pool_pressure {
+            pools
+                .values()
+                .chain(websocket_pools.values())
+                .chain(
+                    balancers
+                        .values()
+                        .chain(websocket_balancers.values())
+                        .flat_map(|group| group.pools()),
+                )
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok((
             Self {
                 id,
                 config,
+                idle_pools,
                 sites_meta,
                 route_indices,
                 route_flags,
@@ -892,6 +914,7 @@ impl Peer {
 struct CachePadded<T>(T);
 
 struct State {
+    site_budgets: Option<Box<[pressure::SiteBudget]>>,
     generation: RwLock<Arc<Generation>>,
     generation_id: CachePadded<AtomicU64>,
     connections: Arc<Semaphore>,
@@ -901,6 +924,7 @@ struct State {
     fpm_responses: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
     buffers: Arc<Semaphore>,
+    http2_upload_budget: Option<Arc<Semaphore>>,
     auxiliary_buffers: Arc<Semaphore>,
     blocking: Arc<Semaphore>,
     authentication: Arc<Semaphore>,
@@ -931,10 +955,31 @@ struct Counters {
     completed: AtomicU64,
     partial: AtomicU64,
     handoff_rejected: AtomicU64,
+    http2_upload_growth_skipped: AtomicU64,
+    idle_pool_retirements: AtomicU64,
+    admission_rejections: AdmissionRejections,
+}
+
+/// One relaxed increment on the first failed admission step. The successful
+/// path never writes these counters. No per-client or per-site labels.
+#[derive(Default, Serialize)]
+struct AdmissionRejections {
+    site_requests: AtomicU64,
+    connections: AtomicU64,
+    connection_buffers: AtomicU64,
+    per_peer_connections: AtomicU64,
+    handshakes: AtomicU64,
+    per_peer_handshakes: AtomicU64,
+    active_requests: AtomicU64,
+    request_buffers: AtomicU64,
+    per_peer_requests: AtomicU64,
+    upstream_connections: AtomicU64,
+    upstream_buffers: AtomicU64,
 }
 
 #[derive(Serialize)]
-struct Status {
+struct Status<'a> {
+    admission_rejections: &'a AdmissionRejections,
     tls_sessions: tls_sessions::Snapshot,
     ready: bool,
     frontend_workers: usize,
@@ -951,6 +996,9 @@ struct Status {
     active_requests: usize,
     upstream_connections: usize,
     buffer_reserved_bytes: u64,
+    http2_upload_reserved_bytes: u64,
+    http2_upload_growth_skipped: u64,
+    idle_pool_retirements: u64,
     spool_reserved_bytes: u64,
     spool_uploads_active: usize,
     fpm_buffered_responses_active: usize,
@@ -986,7 +1034,7 @@ struct BalancerStatus {
     stats: proxy::balancer::Snapshot,
 }
 
-impl Status {
+impl Status<'_> {
     #[cold]
     fn encoded(mut self) -> io::Result<Vec<u8>> {
         loop {
@@ -1025,6 +1073,7 @@ impl State {
         let limits = generation.config.limits().clone();
         let generation_id = generation.id;
         Ok(Arc::new(Self {
+            site_budgets: pressure::SiteBudget::build(&generation.config),
             tarpits: tarpit::Pool::new(&limits)?,
             generation: RwLock::new(generation.clone()),
             generation_id: CachePadded(AtomicU64::new(generation_id)),
@@ -1043,6 +1092,13 @@ impl State {
                     .map_err(|_| failure("buffer budget exceeds platform"))?,
             )),
             auxiliary_buffers: Arc::new(Semaphore::new(auxiliary_buffer_budget(&limits))),
+            http2_upload_budget: if limits.http2_upload_budget_bytes == 0 {
+                None
+            } else {
+                let bytes = usize::try_from(limits.http2_upload_budget_bytes)
+                    .map_err(|_| failure("HTTP/2 upload budget exceeds platform"))?;
+                Some(Arc::new(Semaphore::new(bytes)))
+            },
             blocking: Arc::new(Semaphore::new(
                 generation.config.runtime().blocking_tasks as usize,
             )),
@@ -1066,19 +1122,22 @@ impl State {
         }))
     }
     fn connection(self: &Arc<Self>, peer: IpAddr) -> Result<ConnectionLease, StatusCode> {
-        let permit = self
-            .connections
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let buffer = self.buffer(
-            self.limits
-                .header_bytes
-                .saturating_mul(2)
-                .saturating_add(self.limits.stream_buffer_bytes.saturating_mul(2)),
-        )?;
+        let rejected = &self.stats.0.admission_rejections;
+        let permit = self.connections.clone().try_acquire_owned().map_err(|_| {
+            rejected.connections.fetch_add(1, Ordering::Relaxed);
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
+        let buffer = self
+            .buffer(self.limits.socket_reservation())
+            .inspect_err(|_| {
+                rejected.connection_buffers.fetch_add(1, Ordering::Relaxed);
+            })?;
         let key = PeerKey::from_ip(peer);
-        let peer_slot = self.acquire_peer_connection(key)?;
+        let peer_slot = self.acquire_peer_connection(key).inspect_err(|_| {
+            rejected
+                .per_peer_connections
+                .fetch_add(1, Ordering::Relaxed);
+        })?;
         Ok(ConnectionLease {
             state: self.clone(),
             peer: key,
@@ -1181,7 +1240,7 @@ impl State {
         self.active_requests.0.fetch_sub(1, Ordering::Release);
     }
 
-    fn status(&self) -> Status {
+    fn status(&self) -> Status<'_> {
         let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
         let generation = self.generation();
         let now = std::time::SystemTime::now()
@@ -1199,6 +1258,7 @@ impl State {
             total_partial = total_partial.saturating_add(p);
         }
         Status {
+            admission_rejections: &self.stats.0.admission_rejections,
             tls_sessions: generation.tls_sessions.snapshot(),
             frontend_workers: self.workers.len(),
             tarpit: self.tarpits.snapshot(),
@@ -1228,6 +1288,13 @@ impl State {
                 .limits
                 .buffered_bytes
                 .saturating_sub(self.buffers.available_permits() as u64),
+            http2_upload_reserved_bytes: self.http2_upload_budget.as_ref().map_or(0, |budget| {
+                self.limits
+                    .http2_upload_budget_bytes
+                    .saturating_sub(budget.available_permits() as u64)
+            }),
+            http2_upload_growth_skipped: load(&self.stats.0.http2_upload_growth_skipped),
+            idle_pool_retirements: load(&self.stats.0.idle_pool_retirements),
             spool_reserved_bytes: self
                 .limits
                 .spool_bytes
@@ -1327,13 +1394,11 @@ impl State {
 }
 
 fn auxiliary_buffer_budget(limits: &Limits) -> usize {
-    let per_conn = u64::from(limits.header_bytes)
-        .saturating_mul(2)
-        .saturating_add(u64::from(limits.stream_buffer_bytes).saturating_mul(2));
+    let per_conn = u64::from(limits.socket_reservation());
     let half = limits.buffered_bytes / 2;
     let floor_reserve = per_conn
         .saturating_mul(2)
-        .saturating_add(u64::from(limits.stream_buffer_bytes).saturating_mul(2));
+        .saturating_add(u64::from(limits.request_reservation()));
     let desired_reserve = half.min(per_conn.saturating_mul(u64::from(limits.connections)));
     let budget = if limits.buffered_bytes >= floor_reserve.saturating_add(16 * 1024 * 1024) {
         limits.buffered_bytes.saturating_sub(desired_reserve)
@@ -1393,6 +1458,14 @@ impl RequestLease {
 impl Drop for RequestLease {
     fn drop(&mut self) {
         if let RequestAdmission::Normal { buffer_bytes } = self.admission {
+            if let Some(budget) = self
+                .state
+                .site_budgets
+                .as_deref()
+                .and_then(|b| b.get(self.site))
+            {
+                budget.release();
+            }
             self.state.release_peer_request(self.peer, &self.peer_slot);
             self.state.buffers.add_permits(buffer_bytes as usize);
             self.state.release_request();
@@ -1504,6 +1577,7 @@ impl RequestContext {
         self.route_flags().is_some_and(|flags| {
             flags.is_admin
                 || flags.is_fpm
+                || (self.method == Method::OPTIONS && flags.is_streaming)
                 || (flags.is_static && !matches!(self.method, Method::GET | Method::HEAD))
         })
     }
@@ -1601,6 +1675,9 @@ impl RequestContext {
         }
         if self.is_tarpit() || self.agent_policy {
             return None;
+        }
+        if self.method == Method::OPTIONS && self.is_proxy() {
+            return proxy::headers::prepare_options(&mut self.headers).map(empty);
         }
         let key = self.route.map(|route| (self.site, route))?;
         if self
@@ -2236,7 +2313,9 @@ impl RequestContext {
                     )
                 })?)
             } else {
+                let rejected = &state.stats.0.admission_rejections;
                 state.try_acquire_request().map_err(|s| {
+                    rejected.active_requests.fetch_add(1, Ordering::Relaxed);
                     fail(
                         s,
                         response_policy,
@@ -2245,10 +2324,11 @@ impl RequestContext {
                         policy_private,
                     )
                 })?;
-                let buffer_bytes = limits.stream_buffer_bytes.saturating_mul(2);
+                let buffer_bytes = limits.request_reservation();
                 let buffer_permit = match state.buffers.try_acquire_many(buffer_bytes) {
                     Ok(permit) => permit,
                     Err(_) => {
+                        rejected.request_buffers.fetch_add(1, Ordering::Relaxed);
                         state.release_request();
                         return Err(fail(
                             StatusCode::SERVICE_UNAVAILABLE,
@@ -2260,10 +2340,25 @@ impl RequestContext {
                     }
                 };
                 if let Err(status) = peer_slot.try_acquire_request(limits.per_peer_requests) {
+                    rejected.per_peer_requests.fetch_add(1, Ordering::Relaxed);
                     drop(buffer_permit);
                     state.release_request();
                     return Err(fail(
                         status,
+                        response_policy,
+                        policy_route,
+                        policy_agent,
+                        policy_private,
+                    ));
+                }
+                if let Some(budget) = state.site_budgets.as_deref().and_then(|b| b.get(site_index))
+                    && !budget.acquire()
+                {
+                    rejected.site_requests.fetch_add(1, Ordering::Relaxed);
+                    peer_slot.release_request();
+                    state.release_request();
+                    return Err(fail(
+                        StatusCode::SERVICE_UNAVAILABLE,
                         response_policy,
                         policy_route,
                         policy_agent,
@@ -2870,7 +2965,9 @@ async fn render_static_error_document(
 
 fn empty(status: StatusCode) -> Representation {
     let mut headers = HeaderMap::with_capacity(4);
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    if status != StatusCode::NO_CONTENT {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -3010,6 +3107,9 @@ async fn serve(
         Vec::<std::sync::Weak<Generation>>::new(),
     ));
     let mut control_tasks = JoinSet::new();
+    if state.limits.idle_pool_pressure {
+        control_tasks.spawn_local(pressure::reclaim(state.clone()));
+    }
     let control_slots = Arc::new(Semaphore::new(16));
     // Control has its own backoff but does not contribute to frontend pressure.
     let mut control_backoff = acceptance::Backoff::new(Arc::new(AtomicU64::new(0)));
@@ -3236,6 +3336,7 @@ async fn reload(
     .map_err(|_| failure("candidate preparation failed"))??;
     let candidate = Arc::new(candidate);
     if current.config.limits() != candidate.config.limits()
+        || !current.config.same_site_budgets(&candidate.config)
         || current.config.runtime() != candidate.config.runtime()
         || !current.config.listeners().eq(candidate.config.listeners())
     {

@@ -288,6 +288,7 @@ pub(super) async fn serve(
     let mut output = BytesMut::new();
     let mut first = true;
     let mut served_requests = 0u64;
+    let mut previous_proxy = false;
     let header_limit = limits.header_bytes as usize;
     let stop = state.stop.cancelled();
     let retired = generation.retired.cancelled();
@@ -488,7 +489,8 @@ pub(super) async fn serve(
         };
         let mut response_policy = None;
         let mut rejected_log = None;
-        let request = convert(&request).and_then(|(method, uri, version, headers)| {
+        let converted = convert(request, previous_proxy);
+        let request = converted.and_then(|(method, uri, version, headers)| {
             // Reload retires this TLS identity and persistent connection. Never
             // reuse an old handshake to access a newly assigned site name.
             if state.generation_id.0.load(Ordering::Acquire) != generation.id {
@@ -592,7 +594,8 @@ pub(super) async fn serve(
             break;
         }
         let message_type = codec.borrow().message_type();
-        if context.is_proxy() && super::proxy::websocket::requested(&context.headers) {
+        previous_proxy = context.is_proxy();
+        if previous_proxy && super::proxy::websocket::requested(&context.headers) {
             return Box::pin(serve_websocket(
                 io,
                 &codec,
@@ -947,7 +950,7 @@ fn to_http_header_name(
 
 type Head = (Method, Uri, Version, HeaderMap);
 #[inline]
-fn convert(request: &actix_http::Request) -> Result<Head, StatusCode> {
+fn convert(mut request: actix_http::Request, previous_proxy: bool) -> Result<Head, StatusCode> {
     let head = request.head();
     let method = match head.method.as_str() {
         "GET" => Method::GET,
@@ -975,7 +978,11 @@ fn convert(request: &actix_http::Request) -> Result<Head, StatusCode> {
         actix_http::Version::HTTP_11 => Version::HTTP_11,
         _ => return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED),
     };
-    let mut headers = HeaderMap::with_capacity(head.headers.len());
+    // A typical forwarded request has at least Host, four forwarding fields,
+    // Content-Length and Via. Size a fresh map once on hot proxy connections.
+    // The hint never carries a site, a field or a routing decision forward.
+    let minimum = if previous_proxy { 7 } else { 0 };
+    let mut headers = HeaderMap::with_capacity(head.headers.len().max(minimum));
     for (name, value) in head.headers.iter() {
         let name = to_http_header_name(name)?;
         let value = match value.as_bytes() {
@@ -985,6 +992,10 @@ fn convert(request: &actix_http::Request) -> Result<Head, StatusCode> {
         };
         headers.append(name, value);
     }
+    // Actix slices field values out of the input allocation. Its request
+    // pool clears them on the next checkout, too late for read-ahead.
+    // Release those slices as soon as the independent HTTP head exists.
+    request.headers_mut().clear();
     Ok((method, uri, version, headers))
 }
 
@@ -1633,6 +1644,45 @@ async fn send_streaming(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn converted_headers_release_read_buffer_and_preserve_pipeline() -> io::Result<()> {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut codec = ProtocolCodec::new(actix_http::ServiceConfig::default());
+                let mut input = BytesMut::with_capacity(2048);
+                input.extend_from_slice(
+                    b"GET /first HTTP/1.1\r\nHost: a.test\r\nX-First: yes\r\n\r\n",
+                );
+                let next = b"GET /next HTTP/1.1\r\nHost: b.test\r\n\r\n";
+                input.extend_from_slice(next);
+                let Some(Message::Item(request)) =
+                    codec.decode(&mut input).map_err(io::Error::other)?
+                else {
+                    return Err(io::Error::other("missing first request"));
+                };
+                let (_, _, _, first) =
+                    convert(request, false).map_err(|s| io::Error::other(s.to_string()))?;
+                // Reclaim the original allocation while the converted head is live.
+                assert!(input.try_reclaim(2048 - next.len()));
+                assert_eq!(&input[..], next);
+                let Some(Message::Item(request)) =
+                    codec.decode(&mut input).map_err(io::Error::other)?
+                else {
+                    return Err(io::Error::other("missing pipelined request"));
+                };
+                let (_, uri, _, second) =
+                    convert(request, true).map_err(|s| io::Error::other(s.to_string()))?;
+                assert!(input.try_reclaim(2048));
+                assert_eq!(uri.path(), "/next");
+                assert_eq!(first[header::HOST], "a.test");
+                assert_eq!(first["x-first"], "yes");
+                assert_eq!(second[header::HOST], "b.test");
+                assert!(!second.contains_key("x-first"));
+                Ok(())
+            })
+            .await
+    }
 
     #[tokio::test]
     async fn http10_stream_disables_chunked_and_forces_close() -> io::Result<()> {

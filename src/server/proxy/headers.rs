@@ -4,6 +4,43 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Version, header};
 
 pub(in crate::server) use crate::framing::response as framing;
 
+/// RFC 9110 §7.6.2. Only called for OPTIONS on HTTP gateway routes, after
+/// access checks and before handing an upload to either transport.
+pub(in crate::server) fn prepare_options(headers: &mut HeaderMap) -> Option<StatusCode> {
+    let mut fields = headers.get_all(header::MAX_FORWARDS).iter();
+    let digits = fields.next()?.as_bytes().trim_ascii();
+    if fields.next().is_some() || digits.is_empty() {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    // The grammar permits arbitrarily many digits. Keep validating after
+    // saturation, then cap the *outgoing* count after subtracting one.
+    let mut hops = 0u64;
+    for &byte in digits {
+        if !byte.is_ascii_digit() {
+            return Some(StatusCode::BAD_REQUEST);
+        }
+        hops = hops
+            .saturating_mul(10)
+            .saturating_add(u64::from(byte - b'0'));
+    }
+    if hops == 0 {
+        return Some(StatusCode::NO_CONTENT);
+    }
+    let remaining = u32::try_from(hops - 1).unwrap_or(u32::MAX);
+    headers.insert(header::MAX_FORWARDS, HeaderValue::from(remaining));
+    None
+}
+
+/// Record the received protocol, without disclosing host names or software.
+pub(in crate::server) fn via(version: Version) -> Result<HeaderValue, StatusCode> {
+    match version {
+        Version::HTTP_10 => Ok(HeaderValue::from_static("1.0 gateway")),
+        Version::HTTP_11 => Ok(HeaderValue::from_static("1.1 gateway")),
+        Version::HTTP_2 => Ok(HeaderValue::from_static("2 gateway")),
+        _ => Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED),
+    }
+}
+
 #[inline]
 fn is_hop_by_hop_or_framing(name: &str) -> bool {
     match name.as_bytes().first().copied() {
@@ -184,8 +221,11 @@ pub(in crate::server) fn request(
     }
     headers.insert(header::HOST, authority.clone());
     let scheme = if secure { "https" } else { "http" };
-    headers.insert("x-forwarded-proto", HeaderValue::from_static(scheme));
-    headers.insert("x-forwarded-host", public_authority_header.clone());
+    const FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+    const FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+    const FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+    headers.insert(FORWARDED_PROTO, HeaderValue::from_static(scheme));
+    headers.insert(FORWARDED_HOST, public_authority_header.clone());
 
     // Format peer IP on the stack once and reuse for both `x-forwarded-for` and `forwarded`.
     struct StackBuf<const N: usize> {
@@ -225,7 +265,7 @@ pub(in crate::server) fn request(
     write!(&mut ip_buf, "{peer}").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let xff = HeaderValue::from_bytes(ip_buf.as_slice())
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    headers.insert("x-forwarded-for", xff);
+    headers.insert(FORWARDED_FOR, xff);
 
     let mut fwd = StackBuf::<320>::new();
     let ok = fwd.push_bytes(b"for=")
@@ -258,7 +298,7 @@ pub(in crate::server) fn request(
         };
         HeaderValue::from_str(&s).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     };
-    headers.insert("forwarded", forwarded_header);
+    headers.insert(header::FORWARDED, forwarded_header);
     if !reuse {
         headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     }

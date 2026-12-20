@@ -82,6 +82,10 @@ and `site` block; optional `logging { ... }`, `limits { ... }`, `mime_table`,
 | `logging { ... }` | Optional `access true\|false` (default `true`, stderr JSON), `access_log "<path>" [{ format vcombined\|combined\|common; include_query true\|false }]`, `error_log "<path>"` |
 | `listener <name> <addr> [https]` | Unique name, numeric IP:port, optional trailing `https` flag |
 | `limits { ... }` | Optional global admission/buffer/spool/timer bounds plus nested `tls_sessions`, `tarpit`, `upload` blocks |
+| `http2_upload_window_bytes`, `http2_upload_budget_bytes` in global limits | Both default to zero. Optional receive growth after streaming progress charges the extra bytes once per connection against both the shared upload allowance and buffered_bytes until close. Requires restart |
+| `idle_pool_pressure true` in global limits | Disabled by default. Retires idle HTTP upstreams below 10% free sockets or buffer bytes, aiming for 20% free. Allow for extra connection setup and occasional rejections before recovery |
+| `limits { active_requests N }` inside a site | Optional positive cap shared across aliases, workers and reloads. Changing the cap or moving or renaming a capped site requires restart. A full site returns 503 |
+| `asset_manifest "/private/v32/manifest.json"` inside a static handler | Optional offline gzip and Brotli variants. Build with `scripts/build_asset_manifest.py` on the deployment filesystem. Keep each release read-only, outside other releases, with the private pack outside every web root. Check before activation and retain the prior release through drain |
 | `mime_table <name> { <ext> <type> ... }` | Optional shared proxy missing-type fallback table |
 | `upstream <name> <http\|fastcgi> { ... }` | Unique name, protocol, `tcp <addr>` or `unix "<path>"`, optional `pool { ... }`, TCP `tls { ... }`, or `tunnel wireguard "<iface>"`; HTTP requires `authority` |
 | `balancer <name> { ... }` | Optional weighted HTTP member group (`member <upstream> [weight <u16>]`, `failure_statuses`, `retry_seconds`, `health`) |

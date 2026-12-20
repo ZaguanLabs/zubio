@@ -193,12 +193,7 @@ pub(super) fn apply_for_generation(
         .sites()
         .nth(site)
         .and_then(|s| s.default_charset.as_deref());
-    let had_vary_accept = response.headers.get_all(header::VARY).iter().any(|value| {
-        value.to_str().ok().is_some_and(|s| {
-            s.split(',')
-                .any(|v| v.trim() == "*" || v.trim().eq_ignore_ascii_case("Accept"))
-        })
-    });
+    let had_vary_accept = varies_on(&response.headers, "Accept");
     let markdown = (!policies.markdown.is_empty()
         && route.is_some_and(|route| policies.is_markdown((site, route))))
         || (had_vary_accept
@@ -241,7 +236,19 @@ pub(super) fn apply_for_generation(
         mandatory(response, markdown, private_response);
         return true;
     }
+    let vary_encoding = !no_rules
+        && response.headers.get_all(header::VARY).iter().any(|v| {
+            v.to_str().ok().is_some_and(|s| {
+                s.split(',')
+                    .any(|v| v.trim().eq_ignore_ascii_case("Accept-Encoding"))
+            })
+        });
     policies.apply_at(site, route, response);
+    if vary_encoding && !varies_on(&response.headers, "Accept-Encoding") {
+        response
+            .headers
+            .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     if omit_etag && !response.status.is_informational() {
         response.headers.remove(http::header::ETAG);
     }
@@ -307,16 +314,18 @@ pub(in crate::server) fn default_charset(
     Ok(())
 }
 
+fn varies_on(headers: &HeaderMap, field: &str) -> bool {
+    headers.get_all(header::VARY).iter().any(|value| {
+        value.to_str().ok().is_some_and(|s| {
+            s.split(',')
+                .any(|v| v.trim() == "*" || v.trim().eq_ignore_ascii_case(field))
+        })
+    })
+}
+
 fn mandatory(response: &mut Representation, markdown: bool, agent: bool) {
     use http::header;
-    if markdown
-        && !response.headers.get_all(header::VARY).iter().any(|value| {
-            value.to_str().ok().is_some_and(|s| {
-                s.split(',')
-                    .any(|v| v.trim() == "*" || v.trim().eq_ignore_ascii_case("Accept"))
-            })
-        })
-    {
+    if markdown && !varies_on(&response.headers, "Accept") {
         response
             .headers
             .append(header::VARY, HeaderValue::from_static("Accept"));

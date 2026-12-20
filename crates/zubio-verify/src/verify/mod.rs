@@ -25,6 +25,7 @@ pub struct Options {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub report_version: u32,
+    pub protocol: &'static str,
     pub passed: bool,
     pub disposable: bool,
     pub tool_version: &'static str,
@@ -78,9 +79,19 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 /// File I/O failures return an error; invalid manifests and network differences
 /// return a failed, redacted report. This never writes or activates configuration.
 pub fn run(options: Options) -> io::Result<Report> {
+    run_with_protocol(options, false)
+}
+
+/// Require verified TLS and h2 ALPN for every comparison.
+pub fn run_http2(options: Options) -> io::Result<Report> {
+    run_with_protocol(options, true)
+}
+
+fn run_with_protocol(options: Options, http2: bool) -> io::Result<Report> {
     let bytes = read_bounded(&options.cases, 1_048_576)?;
     let mut report = Report {
         report_version: 1,
+        protocol: if http2 { "HTTP/2" } else { "HTTP/1.1" },
         passed: false,
         disposable: options.disposable,
         tool_version: env!("CARGO_PKG_VERSION"),
@@ -91,7 +102,7 @@ pub fn run(options: Options) -> io::Result<Report> {
         issues: vec![],
         cases: vec![],
         limitations: vec![
-            "HTTP/1 only; no redirects, DNS, cookie jar, decompression, reuse or retries",
+            "one protocol per run, no redirects, DNS, cookie jar, decompression, reuse or retries",
             "disposable mode requires operator-provisioned isolated data; no automatic cleanup, cookie jar or rollback",
             "deterministic bounded cases only; dynamic/streaming protocols need dedicated fixtures",
             "a passing finite corpus does not prove complete equivalence or production readiness",
@@ -99,8 +110,14 @@ pub fn run(options: Options) -> io::Result<Report> {
     };
     let inputs = (|| {
         let manifest = manifest::compile(&bytes, options.disposable)?;
-        let baseline = client::Target::parse(&options.baseline)?;
-        let candidate = client::Target::parse(&options.candidate)?;
+        let baseline = client::Target::parse(&options.baseline, http2)?;
+        let candidate = client::Target::parse(&options.candidate, http2)?;
+        if http2 && !(baseline.tls && candidate.tls) {
+            return Err(Issue {
+                code: "E_VERIFY_HTTP2_TLS",
+                case: None,
+            });
+        }
         Ok::<_, Issue>((manifest, baseline, candidate))
     })();
     let (manifest, baseline, candidate) = match inputs {
@@ -117,7 +134,7 @@ pub fn run(options: Options) -> io::Result<Report> {
         .map(|path| read_bounded(path, 1_048_576))
         .transpose()?;
     report.ca_sha256 = pem.as_deref().map(digest);
-    let tls = match client::tls_config(pem.as_deref(), baseline.tls || candidate.tls) {
+    let tls = match client::tls_config(pem.as_deref(), baseline.tls || candidate.tls, http2) {
         Ok(tls) => tls,
         Err(issue) => {
             report.issues.push(issue);

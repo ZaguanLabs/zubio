@@ -39,7 +39,7 @@ fn fields(value: &str, separator: u8, maximum: usize) -> Result<Vec<&str>, Statu
     result.push(value[start..].trim_matches([' ', '\t']));
     Ok(result)
 }
-fn quality(value: &str) -> Result<u16, StatusCode> {
+pub(crate) fn quality(value: &str) -> Result<u16, StatusCode> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return Err(StatusCode::BAD_REQUEST);

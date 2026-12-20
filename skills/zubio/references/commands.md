@@ -14,7 +14,11 @@ zubio run --config /absolute/path/zubio.conf
 zubioctl check --config /absolute/path/zubio.conf --schema-only --json
 zubioctl check --config /absolute/path/zubio.conf --json
 zubioctl doctor --config /absolute/path/zubio.conf --json
+zubioctl capacity --config /absolute/path/zubio.conf --clients 128 --requests 32 --upstreams 32 --json
+zubioctl explain --config /absolute/path/zubio.conf --listener web --host public.example.test --peer 192.0.2.1 --target /
+zubioctl diff --config /absolute/path/zubio.conf --candidate /absolute/path/next.conf --cases /protected/requests.json
 zubioctl status --config /absolute/path/zubio.conf
+zubioctl diagnose --config /absolute/path/zubio.conf
 zubioctl reload --config /absolute/path/zubio.conf
 zubioctl reopen-logs --config /absolute/path/zubio.conf
 ```
@@ -29,6 +33,11 @@ requirement to serve traffic.
 | --- | --- | --- |
 | `check --schema-only` | Reads bounded native config; validates semantics | This executable understands the candidate schema |
 | `check` | Also preflights local roots, scripts, TLS and socket access | Local snapshots of resources/access are acceptable |
+| `capacity` | Offline counts of all client sockets, active requests and all upstream sockets including idle ones. Count clients retaining larger HTTP/2 windows with `--grown-http2` | Tests global counts, buffer budget and optional growth allowance. Peer, pool and additional charges can still bind. Exit 1 for excess demand or invalid config, 2 for usage, 3 for I/O. |
+| `explain`, `diff` | Local JSON for synthetic requests with a physical peer and no credentials. Diff reads a separate JSON array of 1..256 cases, at most 256 KiB | Report selected routes, potential handlers and restart changes. Diff exits 1 on changes. Runtime behavior still needs verification. |
+| `http2_upload_reserved_bytes`, `http2_upload_growth_skipped` in status | Extra credit already counted in shared buffer reservations and cumulative skipped increases | A skipped increase keeps the initial window. Stream resets and idle reuse retain granted credit until connection teardown. |
+| `idle_pool_retirements`, `admission_rejections.site_requests` in status | Cumulative idle sockets retired under pressure and requests refused at site caps | Compare successive readings with pool connects and reuses. The counts cover all sites. |
+| `diagnose` | Summarizes cumulative private admission failures | Use successive readings to identify changes. Requires a daemon with admission counters. |
 | `doctor` | Adds redacted identity, certificate, storage, FD/thread/budget diagnostics | Local checks and planning observations; `service_health_checked: false` |
 | `status` | Parses disk config, connects to private Unix control socket | Daemon readiness/generation/counters at that instant |
 | `reload` | Requests preparation/publication from the startup config path | Only accepted when exit 0 and `reloaded: true` |

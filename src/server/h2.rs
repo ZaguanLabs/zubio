@@ -1,8 +1,11 @@
 use std::{
     io,
+    rc::Rc,
     sync::{Arc, atomic::Ordering},
 };
 mod deadline;
+mod window;
+use window::Window;
 
 use bytes::Bytes;
 use futures_util::future::poll_fn;
@@ -20,6 +23,15 @@ use super::{
 };
 use crate::streaming::Payload;
 
+// RFC 9110 §6.6.1 also covers replies generated before request admission.
+fn final_head(status: StatusCode, mut headers: http::HeaderMap) -> Response<()> {
+    headers.entry(header::DATE).or_insert_with(cached_http_date);
+    let mut head = Response::new(());
+    *head.status_mut() = status;
+    *head.headers_mut() = headers;
+    head
+}
+
 pub(super) async fn serve<T>(
     io: T,
     state: Arc<State>,
@@ -33,6 +45,10 @@ where
     T: AsyncRead + AsyncWrite + Unpin,
 {
     let limits = &state.limits;
+    let window = state
+        .http2_upload_budget
+        .as_ref()
+        .map(|_| Rc::new(Window::default()));
     let mut builder = ::h2::server::Builder::new();
     builder
         .initial_window_size(limits.stream_buffer_bytes)
@@ -61,6 +77,15 @@ where
             _ = state.stop.cancelled(), if !draining => { connection.graceful_shutdown(); draining = true; }
             _ = generation.retired.cancelled(), if !draining => { connection.graceful_shutdown(); draining = true; }
             _ = tasks.join_next(), if !tasks.is_empty() => {},
+            _ = async {
+                if let Some(window) = &window {
+                    window.wait().await;
+                }
+            }, if !draining && window.as_deref().is_some_and(Window::pending) => {
+                if let Some(window) = &window {
+                    window.grow(&state, &mut connection);
+                }
+            }
             accepted = async {
                 if idle {
                     tokio::time::timeout(seconds(limits.idle_timeout_seconds), connection.accept()).await
@@ -111,7 +136,7 @@ where
                     )
                 };
                 match context {
-                    Ok(context) => { tasks.spawn_local(stream(context, body, response, state.clone())); }
+                    Ok(context) => { tasks.spawn_local(stream(context, body, response, state.clone(), window.clone())); }
                     Err(status) => {
                         let mut representation = empty(status);
                         if let Some(policy) = &response_policy { let _ = policy.apply(&mut representation); }
@@ -126,9 +151,7 @@ where
                             body_bytes,
                             rejected_log.as_deref(),
                         );
-                        let mut head = Response::new(());
-                        *head.status_mut() = representation.status;
-                        *head.headers_mut() = representation.headers;
+                        let head = final_head(representation.status, representation.headers);
                         if let Ok(mut send) = response.send_response(head, data.is_none())
                             && let Some(data) = data
                         {
@@ -155,6 +178,7 @@ async fn stream(
     mut body: ::h2::RecvStream,
     mut response: ::h2::server::SendResponse<Bytes>,
     state: Arc<State>,
+    window: Option<Rc<Window>>,
 ) -> io::Result<()> {
     if let Some(deadline) = context.tarpit_deadline() {
         let generation = context.generation.clone();
@@ -222,8 +246,14 @@ async fn stream(
                     };
                     send_response(&mut context, &mut response, &state, representation).await
                 };
-                let input =
-                    read_payload(&mut body, &state, body_limit, upload_policy, Some(sender));
+                let input = read_payload(
+                    &mut body,
+                    &state,
+                    body_limit,
+                    upload_policy,
+                    Some(sender),
+                    window.as_deref(),
+                );
                 tokio::pin!(output);
                 tokio::pin!(input);
                 tokio::select! {
@@ -254,6 +284,7 @@ async fn stream(
                 context.body_limit,
                 context.upload_policy,
                 None,
+                None,
             )
             .await
         };
@@ -278,8 +309,10 @@ async fn read_payload(
     body_limit: u64,
     policy: crate::config::UploadPolicy,
     sender: Option<super::proxy::UploadSender>,
+    window: Option<&Window>,
 ) -> Result<bool, StatusCode> {
     let mut total = 0u64;
+    let mut interest = None;
     let mut guard = super::upload::BodyAdmissionGuard::new(
         policy,
         seconds(state.limits.progress_timeout_seconds),
@@ -313,6 +346,16 @@ async fn read_payload(
                 body.flow_control()
                     .release_capacity(count)
                     .map_err(|_| StatusCode::BAD_REQUEST)?;
+                // Only count accepted data after the bounded upload channel has
+                // made progress. Never grow for a declaration or discarded body.
+                if let Some(window) = window
+                    && interest.is_none()
+                    && total >= u64::from(state.limits.stream_buffer_bytes)
+                    && window.pending()
+                    && !body.is_end_stream()
+                {
+                    interest = Some(window.interested());
+                }
             }
             Ok(None) => break,
             Ok(Some(Err(_))) => return Err(StatusCode::BAD_REQUEST),
@@ -395,12 +438,7 @@ async fn send_response(
             inline_data = None;
         }
         context.lease.status = representation.status.as_u16();
-        let mut head = Response::new(());
-        *head.status_mut() = representation.status;
-        *head.headers_mut() = representation.headers;
-        head.headers_mut()
-            .entry(header::DATE)
-            .or_insert_with(cached_http_date);
+        let head = final_head(representation.status, representation.headers);
         let no_body = inline_data.is_none();
         context.lease.mark_committed();
         let mut send = response
@@ -436,12 +474,7 @@ async fn send_response(
         body = crate::streaming::empty();
     }
     context.lease.status = representation.status.as_u16();
-    let mut head = Response::new(());
-    *head.status_mut() = representation.status;
-    *head.headers_mut() = representation.headers;
-    head.headers_mut()
-        .entry(header::DATE)
-        .or_insert_with(cached_http_date);
+    let head = final_head(representation.status, representation.headers);
     let no_body = body.is_end_stream();
     context.lease.mark_committed();
     let mut send = response

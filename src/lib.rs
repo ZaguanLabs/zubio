@@ -3,6 +3,7 @@
 //! Native configuration and the bounded Zubio web-server runtime.
 
 mod agent;
+mod assets;
 mod auth;
 mod client_ip;
 pub mod config;

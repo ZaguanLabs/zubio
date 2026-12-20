@@ -39,6 +39,7 @@ pub struct Observation {
 
 #[derive(Debug, Serialize)]
 pub struct Resources {
+    pub capacity: crate::capacity::Capacity,
     /// None means unlimited, matching the reviewed OS API.
     pub nofile_soft: Option<u64>,
     pub nofile_hard: Option<u64>,
@@ -305,6 +306,7 @@ pub fn inspect(path: &Path) -> Report {
         }
     }
     report.resources = Some(Resources {
+        capacity: crate::capacity::Capacity::from_limits(limits),
         nofile_soft: nofile.current,
         nofile_hard: nofile.maximum,
         fd_planning_estimate,
@@ -388,6 +390,7 @@ impl fmt::Display for Report {
             writeln!(f, ": {}", observation.message)?;
         }
         if let Some(resources) = &self.resources {
+            write!(f, "{}", resources.capacity)?;
             writeln!(
                 f,
                 "NOFILE soft/hard: {:?}/{:?}; FD planning estimate: {} (None means unlimited)",

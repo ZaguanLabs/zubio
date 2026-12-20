@@ -2,8 +2,8 @@
 
 `zubio-verify` compares an explicitly supplied deterministic corpus. The default
 is read-only; an explicit disposable mode supports request bodies and mutations.
-It opens fresh HTTP/1 connections to numeric addresses while sending each case's
-public Host and, for HTTPS, checking its public TLS name. It never discovers
+It opens fresh HTTP/1.1 connections by default to numeric addresses while sending
+each case's public Host and, for HTTPS, checking its public TLS name. It never discovers
 requests or activates configuration. A passing finite corpus is evidence about
 those cases; application/security suites and production qualification remain
 separate gates.
@@ -16,6 +16,15 @@ zubio-verify \
   --cases /protected/site-cases.toml \
   --report /protected/new-verification.json
 ```
+
+Add `--http2` to run the same corpus with HTTP/2. Both URLs must use HTTPS.
+Each connection offers only `h2` through ALPN and requires the peer to select
+it. Cleartext targets fail before any connection with `E_VERIFY_HTTP2_TLS`.
+A failed handshake or missing negotiation reports `E_VERIFY_TLS` or
+`E_VERIFY_ALPN`. There is no protocol fallback. The report's `protocol`
+field identifies the requested mode. HTTP/2 uses the case authority and
+public TLS name, disables push and checks bodies and trailers under the
+same manifest limits. Run the corpus once per protocol to cover both.
 
 The connection URLs accept HTTP/HTTPS, numeric IPv4 or bracketed IPv6, optional
 nonzero ports and an optional single `/`. DNS, URL credentials, query strings,
@@ -198,6 +207,6 @@ codes require bounded-fixture review, not automatic limit increases. No raw
 backend exception text is included.
 
 Actual application authentication/disposable WebDAV/upload qualification,
-dynamic assertions, HTTP/2 comparison, WebSockets and streaming milestone clients
+dynamic assertions, multiplexed load, WebSockets and streaming milestone clients
 remain required later verification work. The runtime's dedicated HTTP2/FPM/proxy/upgrade tests
 cover implementation behavior but do not qualify the real deployed applications.

@@ -46,7 +46,7 @@ The four current executables have distinct jobs:
 | Executable | Responsibility |
 | --- | --- |
 | `zubio` | `run --config PATH`; owns serving, startup preflight and reload validation |
-| `zubioctl` | `check`, `doctor`, private `status`, confirmed `reload`, `reopen-logs` |
+| `zubioctl` | `check`, `doctor`, offline `capacity`, `explain` and `diff`, private `status` and `diagnose`, confirmed `reload`, `reopen-logs` |
 | `zubio-migrate` | Conservative Apache/nginx inspection and staging export |
 | `zubio-verify` | Explicit, bounded comparison of two approved endpoints |
 

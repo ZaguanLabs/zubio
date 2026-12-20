@@ -30,9 +30,9 @@ Zubio builds four separate executables so the serving runtime carries no migrati
 | Binary | Purpose |
 | --- | --- |
 | `zubio` | Web server daemon (`zubio run --config PATH`) |
-| `zubioctl` | Preflight validation (`check`), host diagnostics (`doctor`), live `status`, and transactional `reload` |
+| `zubioctl` | Local `check`, `doctor`, `capacity`, `explain` and `diff`, private `status` and `diagnose`, transactional `reload` and `reopen-logs` |
 | `zubio-migrate` | Offline Apache/nginx inspection (`--inspect`) and conservative config conversion (`--dry-run`) |
-| `zubio-verify` | Bounded behavioral comparison harness against a baseline server |
+| `zubio-verify` | Bounded HTTP/1.1 or explicit TLS HTTP/2 comparisons against a baseline server |
 
 See [BINARY_LAYOUT.md](docs/BINARY_LAYOUT.md) for package boundaries and installation details.
 
@@ -96,11 +96,15 @@ site "corex.example.test" {
 zubioctl check --config /etc/zubio/zubio.conf
 zubioctl doctor --config /etc/zubio/zubio.conf
 
+# Estimate base reservations for 128 client sockets and 32 proxied requests
+zubioctl capacity --config /etc/zubio/zubio.conf --clients 128 --requests 32 --upstreams 32
+
 # Start the server
 zubio run --config /etc/zubio/zubio.conf
 
 # Inspect status or perform a transactional reload over the private control socket
 zubioctl status --config /etc/zubio/zubio.conf
+zubioctl diagnose --config /etc/zubio/zubio.conf
 zubioctl reload --config /etc/zubio/zubio.conf
 ```
 
@@ -160,6 +164,12 @@ cargo deny check
 - [Configuration & CLI reference](docs/CONFIGURATION.md)
 - [Binary layout & package boundaries](docs/BINARY_LAYOUT.md)
 - [Daemon CLI grammar](docs/DAEMON_CLI.md)
+- [HTTP standards and regression coverage](docs/HTTP_COMPLIANCE.md)
+- [HTTP performance and resource measurements](docs/HTTP_PERFORMANCE.md)
+- [Reproduce the 132-host mixed-load test](docs/HTTP_PERFORMANCE.md#mixed-load-across-132-hosts)
+- [Explain routes and compare configuration changes](docs/CONFIGURATION.md#explain-and-compare-routes)
+- [Build and serve precompressed releases](docs/CONFIGURATION.md#precompressed-static-releases)
+- [Limit busy sites and reclaim idle backend sockets](docs/CONFIGURATION.md#isolating-busy-sites)
 - [Frontend worker architecture](docs/FRONTEND_WORKERS.md)
 - [Static Markdown & agent serving](docs/AGENT_SERVING.md)
 - [Opt-in tarpits & canary routes](docs/TARPITS.md)

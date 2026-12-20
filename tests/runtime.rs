@@ -387,24 +387,33 @@ async fn basic_auth_protects_static_proxy_uploads_and_upgrades_before_backend_ac
             1,
         )
     })?;
-    for (path, extra) in [
-        ("/data.txt", ""),
+    for (method, path, extra) in [
+        ("GET", "/data.txt", ""),
+        ("OPTIONS", "/guarded", "Max-Forwards: 0\r\n"),
         (
+            "GET",
             "/guarded",
             "Content-Length: 10000\r\nExpect: 100-continue\r\n",
         ),
         (
+            "GET",
             "/guarded",
             "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: cHJpdmF0ZWZpeHR1cmVrZXk=\r\n",
         ),
-        ("/data.txt", "Authorization: Basic !!!\r\n"),
-        ("/data.txt", "Authorization: Basic Zml4dHVyZTp3cm9uZw==\r\n"),
+        ("GET", "/data.txt", "Authorization: Basic !!!\r\n"),
+        (
+            "GET",
+            "/data.txt",
+            "Authorization: Basic Zml4dHVyZTp3cm9uZw==\r\n",
+        ),
     ] {
         let response = tls_request(
             &server,
             "one.test",
-            format!("GET {path} HTTP/1.1\r\nHost: one.test\r\nConnection: close\r\n{extra}\r\n")
-                .as_bytes(),
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: one.test\r\nConnection: close\r\n{extra}\r\n"
+            )
+            .as_bytes(),
         )
         .await?;
         status(&response, 401);
@@ -2275,13 +2284,11 @@ fn http2_route_aliases_and_indexes_preserve_guards_and_connection_reuse() -> Res
                     .uri(format!("https://one.test{path}"))
                     .body(())?;
                 let (response, _) = client.send_request(request, true)?;
-                assert_eq!(
-                    tokio::time::timeout(Duration::from_secs(3), response)
-                        .await??
-                        .status(),
-                    403,
-                    "guard bypass: {path}"
-                );
+                let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+                assert_eq!(response.status(), 403, "guard bypass: {path}");
+                let mut dates = response.headers().get_all("date").iter();
+                httpdate::parse_http_date(dates.next().ok_or("missing 403 Date")?.to_str()?)?;
+                assert!(dates.next().is_none(), "duplicate Date on {path}");
             }
             let request = http::Request::builder()
                 .uri("https://one.test/data.txt")
@@ -2968,6 +2975,17 @@ fn admission_is_bounded_and_shutdown_closes_idle_connections() -> Result {
         1
     );
     status(&server.request("GET", "/data.txt", "")?, 503);
+    let diagnosis = Command::new(common::tool_binary("zubioctl"))
+        .args(["diagnose", "--config"])
+        .arg(&server.config)
+        .output()?;
+    assert!(diagnosis.status.success());
+    let text = std::str::from_utf8(&diagnosis.stdout)?;
+    assert!(
+        text.contains("global request limit (active_requests)"),
+        "{text}"
+    );
+    assert!(!text.contains("per_peer_requests"));
     first.write_all(b"body")?;
     let mut response = String::new();
     first.read_to_string(&mut response)?;
@@ -3019,6 +3037,11 @@ fn changing_forwarded_identity_cannot_bypass_physical_peer_admission() -> Result
         &server.request("GET", "/data.txt", "CF-Connecting-IP: 198.51.100.2\r\n")?,
         503,
     );
+    let snapshot = zubioctl::control(&server.config, false)?;
+    let rejected = &snapshot["admission_rejections"];
+    assert_eq!(rejected["per_peer_requests"], 1);
+    assert_eq!(rejected["active_requests"], 0);
+    assert_eq!(rejected["request_buffers"], 0);
     first.write_all(b"body")?;
     let mut response = String::new();
     first.read_to_string(&mut response)?;
