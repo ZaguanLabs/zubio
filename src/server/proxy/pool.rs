@@ -396,34 +396,49 @@ impl Pool {
         chosen
     }
 
+    pub(in crate::server) fn wait_budget(&self) -> Duration {
+        seconds(self.options.wait_timeout_seconds)
+    }
+
+    /// FastCGI peer-buffer waits and socket waits share one bounded queue.
+    /// Only time spent waiting consumes the per-request queue budget.
+    pub(in crate::server) async fn acquire_slot(
+        &self,
+        slots: &Arc<Semaphore>,
+        remaining: &mut Duration,
+        deadline: Option<Instant>,
+    ) -> Result<OwnedSemaphorePermit, StatusCode> {
+        if let Ok(permit) = slots.clone().try_acquire_owned() {
+            return Ok(permit);
+        }
+        let _waiter = self.waiters.try_acquire().map_err(|_| {
+            self.queue.rejected.fetch_add(1, Ordering::Relaxed);
+            StatusCode::SERVICE_UNAVAILABLE
+        })?;
+        let queued = self.queue.entered();
+        let end = queued.started + *remaining;
+        let end = deadline.map_or(end, |limit| limit.min(end));
+        if end > queued.started
+            && let Ok(Ok(permit)) =
+                tokio::time::timeout_at(end, slots.clone().acquire_owned()).await
+            && Instant::now() < end
+        {
+            *remaining = remaining.saturating_sub(queued.started.elapsed());
+            queued.finish(QueueOutcome::Completed);
+            return Ok(permit);
+        }
+        queued.finish(QueueOutcome::TimedOut);
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    }
+
     pub(in crate::server) async fn acquire_raw(
         self: &Arc<Self>,
         state: &Arc<State>,
+        mut remaining: Duration,
     ) -> Result<Tracked, StatusCode> {
-        let permit = match self.capacity.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                let _waiter = self.waiters.clone().try_acquire_owned().map_err(|_| {
-                    self.queue.rejected.fetch_add(1, Ordering::Relaxed);
-                    StatusCode::SERVICE_UNAVAILABLE
-                })?;
-                let queued = self.queue.entered();
-                let permit = match tokio::time::timeout(
-                    seconds(self.options.wait_timeout_seconds),
-                    self.capacity.clone().acquire_owned(),
-                )
-                .await
-                {
-                    Ok(result) => result.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
-                    Err(_) => {
-                        queued.finish(QueueOutcome::TimedOut);
-                        return Err(StatusCode::SERVICE_UNAVAILABLE);
-                    }
-                };
-                queued.finish(QueueOutcome::Completed);
-                permit
-            }
-        };
+        let permit = self
+            .acquire_slot(&self.capacity, &mut remaining, None)
+            .await?;
         let io = self.dial(state, permit).await?;
         self.connects.fetch_add(1, Ordering::Relaxed);
         Ok(io)

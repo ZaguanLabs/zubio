@@ -13,7 +13,7 @@ pub fn diagnose(status: &serde_json::Value, mut out: impl io::Write) -> io::Resu
         "Admission failures since daemon start (compare successive snapshots)"
     )?;
     let mut any = false;
-    for (name, resource) in [
+    let common = [
         ("connections", "frontend socket limit"),
         ("per_peer_connections", "socket limit for one peer"),
         ("connection_buffers", "shared buffers at socket acceptance"),
@@ -26,7 +26,43 @@ pub fn diagnose(status: &serde_json::Value, mut out: impl io::Write) -> io::Resu
         ("upstream_connections", "global upstream socket limit"),
         ("upstream_buffers", "shared buffers at upstream dial"),
         ("handoff_rejected", "frontend worker queues"),
-    ] {
+    ];
+    let fpm = [
+        (
+            "per_peer_spool_uploads",
+            "FastCGI upload slots for one peer",
+        ),
+        (
+            "per_peer_fpm_buffered_responses",
+            "FastCGI response slots for one peer",
+        ),
+        ("spool_uploads", "global FastCGI upload slots"),
+        ("fpm_buffered_responses", "global FastCGI response slots"),
+        ("spool_bytes", "shared FastCGI spool bytes"),
+        (
+            "fpm_buffers",
+            "shared memory for FastCGI response buffering",
+        ),
+    ];
+    // Older daemons report only the original admission counters.
+    let fpm = match (
+        status.get("per_peer_spool_uploads"),
+        status.get("per_peer_fpm_buffered_responses"),
+    ) {
+        (None, None) if !fpm.iter().any(|(key, _)| counts.contains_key(*key)) => {
+            writeln!(out, "This daemon does not report FastCGI buffer admission.")?;
+            &[][..]
+        }
+        (Some(uploads), Some(responses)) if uploads.is_u64() && responses.is_u64() => {
+            writeln!(
+                out,
+                "FastCGI limits per peer are {uploads} spooled uploads and {responses} buffered responses."
+            )?;
+            &fpm[..]
+        }
+        _ => return Err(io::Error::other("missing or invalid FastCGI peer limits")),
+    };
+    for (name, resource) in common.into_iter().chain(fpm.iter().copied()) {
         let value = if name == "handoff_rejected" {
             status.get(name)
         } else {

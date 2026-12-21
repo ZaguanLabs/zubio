@@ -445,7 +445,12 @@ impl PendingAccess {
         use std::fmt::Write as _;
         let _ = write!(&mut msg, "{detail} status={status}");
         if let Some(req) = &self.request_line {
-            let _ = write!(&mut msg, " method={} path={}", req.method, req.target);
+            // Query opt-in only applies to the access log.
+            let path = req
+                .target
+                .split_once('?')
+                .map_or(req.target.as_str(), |(path, _)| path);
+            let _ = write!(&mut msg, " method={} path={path}", req.method);
         }
         let vhost = (self.vhost != "-").then_some(self.vhost.as_str());
         let line = format_error_line(
@@ -619,17 +624,22 @@ impl LogHub {
         bytes: u64,
         complete: bool,
         rejected_protocol: Option<&'static str>,
+        admission_reason: Option<&'static str>,
     ) {
         let now = SystemTime::now();
         if let Some((sink, line)) = pending.format_access(status, bytes, now) {
             self.emit(pending.table_id, sink, line);
         }
         if status >= 500 {
-            let detail = match (rejected_protocol, complete) {
+            let mut detail = match (rejected_protocol, complete) {
                 (Some(proto), _) => format!("request rejected protocol={proto}"),
                 (None, true) => "request failed".to_owned(),
                 (None, false) => "request failed incomplete=true".to_owned(),
             };
+            if let Some(reason) = admission_reason {
+                detail.push_str(" reason=");
+                detail.push_str(reason);
+            }
             if let Some((sink, line)) =
                 pending.format_server_error(ErrorLevel::Error, status, &detail, now)
             {

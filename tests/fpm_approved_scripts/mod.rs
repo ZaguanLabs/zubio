@@ -1,5 +1,6 @@
 use super::*;
 
+mod admission;
 mod path_info;
 
 fn policy(s: &common::Scratch, controller: bool) -> String {

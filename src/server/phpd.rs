@@ -172,7 +172,7 @@ pub(super) async fn respond(
         .get(&context.route_key()?)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let exchange = async {
-        let mut socket = pool.acquire_raw(state).await?;
+        let mut socket = pool.acquire_raw(state, pool.wait_budget()).await?;
         if socket
             .private_peer_uid()
             .map_err(|_| StatusCode::BAD_GATEWAY)?

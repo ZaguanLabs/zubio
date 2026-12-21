@@ -750,8 +750,7 @@ pub(super) struct Peer {
     requests: AtomicU32,
     handshakes: AtomicU32,
     auth_in_flight: AtomicU32,
-    spool_uploads: AtomicU32,
-    fpm_responses: AtomicU32,
+    fpm_buffers: fpm::PeerBuffers,
 }
 
 pub(super) struct PeerHandshakeGuard {
@@ -777,34 +776,8 @@ impl Drop for PeerAuthGuard {
     }
 }
 
-struct PeerSpoolGuard {
-    state: Arc<State>,
-    peer: PeerKey,
-    slot: Arc<Peer>,
-}
-
-impl Drop for PeerSpoolGuard {
-    fn drop(&mut self) {
-        self.slot.spool_uploads.fetch_sub(1, Ordering::SeqCst);
-        self.state.maybe_evict_peer(self.peer, &self.slot);
-    }
-}
-
-struct PeerFpmResponseGuard {
-    state: Arc<State>,
-    peer: PeerKey,
-    slot: Arc<Peer>,
-}
-
-impl Drop for PeerFpmResponseGuard {
-    fn drop(&mut self) {
-        self.slot.fpm_responses.fetch_sub(1, Ordering::SeqCst);
-        self.state.maybe_evict_peer(self.peer, &self.slot);
-    }
-}
-
 /// Cap any single peer to a bounded share of global FastCGI spool / buffered
-/// response slots while leaving small test configurations (`<= 4`) unthrottled.
+/// response slots. At four slots or fewer the global check alone suffices.
 #[inline]
 fn per_peer_spool_limit(global: u32) -> u32 {
     if global <= 4 {
@@ -821,8 +794,7 @@ impl Peer {
             && self.requests.load(Ordering::SeqCst) == 0
             && self.handshakes.load(Ordering::SeqCst) == 0
             && self.auth_in_flight.load(Ordering::SeqCst) == 0
-            && self.spool_uploads.load(Ordering::SeqCst) == 0
-            && self.fpm_responses.load(Ordering::SeqCst) == 0
+            && self.fpm_buffers.is_idle()
     }
 
     #[inline]
@@ -852,44 +824,6 @@ impl Peer {
             })
             .ok()
             .map(|_| PeerAuthGuard {
-                state: Arc::clone(state),
-                peer,
-                slot: Arc::clone(slot),
-            })
-    }
-
-    #[inline]
-    fn try_acquire_spool_upload(
-        state: &Arc<State>,
-        peer: PeerKey,
-        slot: &Arc<Self>,
-        limit: u32,
-    ) -> Option<PeerSpoolGuard> {
-        slot.spool_uploads
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                (current < limit).then_some(current + 1)
-            })
-            .ok()
-            .map(|_| PeerSpoolGuard {
-                state: Arc::clone(state),
-                peer,
-                slot: Arc::clone(slot),
-            })
-    }
-
-    #[inline]
-    fn try_acquire_fpm_response(
-        state: &Arc<State>,
-        peer: PeerKey,
-        slot: &Arc<Self>,
-        limit: u32,
-    ) -> Option<PeerFpmResponseGuard> {
-        slot.fpm_responses
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                (current < limit).then_some(current + 1)
-            })
-            .ok()
-            .map(|_| PeerFpmResponseGuard {
                 state: Arc::clone(state),
                 peer,
                 slot: Arc::clone(slot),
@@ -978,6 +912,12 @@ struct AdmissionRejections {
     per_peer_requests: AtomicU64,
     upstream_connections: AtomicU64,
     upstream_buffers: AtomicU64,
+    per_peer_spool_uploads: AtomicU64,
+    per_peer_fpm_buffered_responses: AtomicU64,
+    spool_uploads: AtomicU64,
+    fpm_buffered_responses: AtomicU64,
+    spool_bytes: AtomicU64,
+    fpm_buffers: AtomicU64,
 }
 
 #[derive(Serialize)]
@@ -1003,6 +943,8 @@ struct Status<'a> {
     http2_upload_growth_skipped: u64,
     idle_pool_retirements: u64,
     spool_reserved_bytes: u64,
+    per_peer_spool_uploads: u32,
+    per_peer_fpm_buffered_responses: u32,
     spool_uploads_active: usize,
     fpm_buffered_responses_active: usize,
     blocking_tasks_active: usize,
@@ -1167,8 +1109,14 @@ impl State {
             tracing::info!(target: "zubio", event = "request_rejected", request_id = id, status = status.as_u16(), protocol);
         }
         if let Some(pending) = pending {
-            self.file_logs
-                .emit_request(pending, status.as_u16(), bytes, true, Some(protocol));
+            self.file_logs.emit_request(
+                pending,
+                status.as_u16(),
+                bytes,
+                true,
+                Some(protocol),
+                None,
+            );
         }
     }
     fn log_global_error(&self, level: file_log::ErrorLevel, message: &str) {
@@ -1308,6 +1256,10 @@ impl State {
                 .limits
                 .spool_bytes
                 .saturating_sub(self.spool_bytes.available_permits() as u64),
+            per_peer_spool_uploads: per_peer_spool_limit(self.limits.spool_uploads),
+            per_peer_fpm_buffered_responses: per_peer_spool_limit(
+                self.limits.fpm_buffered_responses,
+            ),
             spool_uploads_active: self.limits.spool_uploads as usize
                 - self.spool_uploads.available_permits(),
             fpm_buffered_responses_active: self.limits.fpm_buffered_responses as usize
@@ -1451,6 +1403,7 @@ struct RequestLease {
     complete: bool,
     started: Option<std::time::Instant>,
     file_access: Option<Box<file_log::PendingAccess>>,
+    fpm_rejection: std::cell::Cell<Option<fpm::Rejection>>,
 }
 impl RequestLease {
     #[inline]
@@ -1503,6 +1456,7 @@ impl Drop for RequestLease {
                 self.bytes,
                 self.complete,
                 None,
+                self.fpm_rejection.get().map(fpm::Rejection::name),
             );
         }
     }
@@ -2459,6 +2413,7 @@ impl RequestContext {
                 complete: false,
                 started,
                 file_access,
+                fpm_rejection: std::cell::Cell::new(None),
             };
             Ok((
                 policy_private,

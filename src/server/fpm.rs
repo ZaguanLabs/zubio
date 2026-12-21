@@ -1,10 +1,12 @@
 //! Fixed-script, fresh-connection FastCGI adapter. No PHP source fallback.
 
+mod admission;
 mod headers;
 mod params;
 mod response;
 mod spool;
 
+pub(super) use admission::{PeerBuffers, Rejection};
 pub(super) use params::parameters;
 
 use std::{
@@ -360,6 +362,12 @@ pub(super) async fn respond(
         .get(&context.route_key()?)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     verify_script(context, mapping).await?;
+    let pool = context
+        .generation
+        .pools
+        .get(&context.route_key()?)
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut remaining = pool.wait_budget();
     let (length, input) = if mapping.request_buffering && upload.size_hint().exact() == Some(0) {
         // A length hint does not terminate an HTTP/2 stream. Validate actual
         // EOF before acquiring PHP, without allocating an empty disk spool.
@@ -382,33 +390,42 @@ pub(super) async fn respond(
     {
         (length, Input::Live(upload))
     } else {
-        let spool = spool::Spool::collect(context, upload).await?;
+        let spool = spool::Spool::collect(context, upload, pool, &mut remaining).await?;
         (spool.length, Input::Spool(spool))
     };
-    if mapping.request_buffering {
-        // The upload can outlive the initial metadata check. Re-open through
-        // the same pinned root immediately before PHP admission.
-        verify_script(context, mapping).await?;
-    }
-    let params = parameters(context, length)?;
-    let pool = context
-        .generation
-        .pools
-        .get(&context.route_key()?)
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?
-        .clone();
-    let buffered = mapping
-        .response_buffering
-        .map(|options| response::Buffer::new(context, options))
-        .transpose()?;
-    let deadline = buffered.as_ref().map(response::Buffer::deadline);
-    let acquire = pool.acquire_raw(state);
-    let io = if let Some(deadline) = deadline {
-        tokio::time::timeout_at(deadline, acquire)
+    // A queued response must not extend the lifetime of an upload we
+    // already hold. Keep the spool charged throughout PHP admission.
+    let admit = async {
+        let buffered = match mapping.response_buffering {
+            Some(options) => {
+                Some(response::Buffer::new(context, options, pool, &mut remaining).await?)
+            }
+            None => None,
+        };
+        let connect = async {
+            if mapping.request_buffering || remaining < pool.wait_budget() {
+                // Both the upload and a peer wait can outlive the script check.
+                verify_script(context, mapping).await?;
+            }
+            let params = parameters(context, length)?;
+            let io = pool.acquire_raw(state, remaining).await?;
+            Ok::<_, StatusCode>((params, io))
+        };
+        let (params, io) = if let Some(buffer) = &buffered {
+            tokio::time::timeout_at(buffer.deadline(), connect)
+                .await
+                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??
+        } else {
+            connect.await?
+        };
+        Ok::<_, StatusCode>((buffered, params, io))
+    };
+    let (buffered, params, io) = if let Input::Spool(spool) = &input {
+        tokio::time::timeout_at(spool.deadline, admit)
             .await
-            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??
+            .map_err(|_| StatusCode::REQUEST_TIMEOUT)??
     } else {
-        acquire.await?
+        admit.await?
     };
     let activity = io.activity();
     let (reader, writer) = tokio::io::split(io);
@@ -527,7 +544,7 @@ pub(super) async fn respond(
         expected: if metadata_only { None } else { head.length },
         received: 0,
         complete: false,
-        pool,
+        pool: pool.clone(),
     };
     if no_body {
         let drain_deadline =
@@ -576,7 +593,7 @@ pub(super) async fn respond(
         let collected = async {
             let mut buffer = buffer;
             while let Some(bytes) = output.chunk().await.map_err(|error| status(&error))? {
-                buffer = buffer.append(state, bytes).await?;
+                buffer = buffer.append(context, bytes).await?;
             }
             // End both physical halves before handing the response to the slow reader.
             output.writing.task.abort();

@@ -13,6 +13,12 @@ spool budget) and `timeout_seconds` (1 through 3600). Large download routes need
 explicit ceilings. Buffering delays first-byte delivery and computes a final
 Content-Length; it changes flush/SSE behavior and must be tested per application.
 
+First acquire the [peer's response slot](CONFIGURATION.md#fastcgi-peer-limits-and-queueing)
+when the peer has a separate ceiling. A contended slot uses the same waiter
+capacity and remaining queue time as upload and socket admission. The absolute
+response deadline starts before this wait. The request keeps any existing
+upload spool charged and releases its queue place on cancellation.
+
 Before acquiring an upstream, reserve a global buffered-response slot, the memory
 threshold and bounded parsing/I/O workspace. `limits.fpm_buffered_responses`
 defaults to 32 and includes responses being delivered from either memory or disk.

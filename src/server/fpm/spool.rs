@@ -10,8 +10,11 @@ use http_body_util::BodyExt;
 use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 use super::super::{
-    Peer, PeerSpoolGuard, RequestContext, State, per_peer_spool_limit, proxy::Upload, seconds,
+    RequestContext, State,
+    proxy::{Pool, Upload},
+    seconds,
 };
+use super::admission::{BufferKind, PeerGuard, Rejection};
 use http_body::Body;
 
 // File drops before its reservations. Each blocking job owns this whole value;
@@ -20,8 +23,8 @@ pub(super) struct Spool {
     file: File,
     _disk: OwnedSemaphorePermit,
     _slot: OwnedSemaphorePermit,
-    _peer: PeerSpoolGuard,
-    deadline: Instant,
+    _peer: Option<PeerGuard>,
+    pub(super) deadline: Instant,
     pub length: u64,
 }
 
@@ -54,7 +57,12 @@ pub(super) async fn disk<T: Send + 'static>(
 }
 
 impl Spool {
-    pub async fn collect(context: &RequestContext, mut upload: Upload) -> Result<Self, StatusCode> {
+    pub async fn collect(
+        context: &RequestContext,
+        mut upload: Upload,
+        pool: &Pool,
+        remaining: &mut std::time::Duration,
+    ) -> Result<Self, StatusCode> {
         let state = &context.lease.state;
         let maximum = u64::from(state.limits.spool_file_bytes).min(context.body_limit);
         let reserve = match upload.size_hint().exact() {
@@ -62,31 +70,27 @@ impl Spool {
             Some(exact) => exact,
             None => maximum,
         };
-        let peer_guard = Peer::try_acquire_spool_upload(
-            state,
-            context.lease.peer,
-            &context.lease.peer_slot,
-            per_peer_spool_limit(state.limits.spool_uploads),
-        )
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let deadline = Instant::now() + seconds(state.limits.spool_timeout_seconds);
+        let peer_guard = BufferKind::Upload
+            .reserve(context, pool, remaining, deadline)
+            .await?;
         let disk_permit = state
             .spool_bytes
             .clone()
             .try_acquire_many_owned(
                 u32::try_from(reserve).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
             )
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            .map_err(|_| Rejection::Disk.reject(context))?;
         let slot = state
             .spool_uploads
             .clone()
             .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            .map_err(|_| Rejection::Upload.reject(context))?;
         let root = context
             .generation
             .spool_root
             .clone()
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
-        let deadline = Instant::now() + seconds(state.limits.spool_timeout_seconds);
         let mut spool = disk(state, deadline, move || {
             Ok(Self {
                 file: root.anonymous()?,

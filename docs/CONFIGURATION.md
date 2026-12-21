@@ -605,7 +605,8 @@ measurements to size resident memory, kernel buffers and tmpfs spooling.
 `zubioctl diagnose --config PATH` summarizes the running daemon's private
 `status` counters. Compare successive readings during an incident. The
 `admission_rejections` object records the first failed connection, peer,
-handshake, request, upstream socket or associated base buffer check. Worker
+handshake, request, upstream socket, base buffer or
+[FastCGI storage admission](#fastcgi-peer-limits-and-queueing) check. Worker
 handoff failures retain their separate counter. These counts are cumulative
 since process start, including across reloads. They do not measure unique clients
 or all HTTP errors. In particular, pool waits, application errors and handshake
@@ -753,8 +754,8 @@ process/cgroup limits; see [resource qualification](DAEMON_HARDENING.md).
 |---|---:|---|
 | connections | 32 | active plus idle sockets; ≤ front/upstream connection budgets |
 | idle_connections | 8 | 0 allowed; ≤ pool connections |
-| waiting_requests | 32 | 0 allowed; ≤ global active requests |
-| wait_timeout_seconds | 5 | seconds |
+| waiting_requests | 32 | Maximum simultaneous waiters per pool, including FastCGI peer waits. Zero disables waiting. |
+| wait_timeout_seconds | 5 | Seconds of queue time per request, shared by FastCGI peer and socket waits |
 | connect_timeout_seconds | 5 | seconds |
 | idle_timeout_seconds | 15 | seconds |
 | max_age_seconds | 300 | seconds |
@@ -1094,7 +1095,8 @@ are never written). All untrusted strings are escaped with Apache
 `ap_escape_logitem` rules (`\"`, `\\`, `\r`, `\n`, `\t`, `\xHH`) and length-capped
 to prevent log injection and memory amplification.
 
-**Query-string policy:** Query strings are stripped by default (`include_query false`,
+Error logs omit query strings even when access logs include them.
+Access logs strip query strings by default (`include_query false`,
 emitting `%U` path-only) so magic links, OAuth codes and auth tokens do not hit
 disk inadvertently. Query logging can be opted in or overridden per scope:
 
@@ -1336,6 +1338,49 @@ connect limits. Duplex request/output handling prevents write-before-read
 deadlocks. Meaningful physical I/O keeps the first-header wait alive while input
 is being sent; an absolute header deadline starts after input finishes. After
 headers, response reads must progress independently of upload traffic.
+
+### FastCGI peer limits and queueing
+
+A single dashboard load can start many concurrent HTTP/2 streams. Zubio
+limits spooled uploads and buffered responses separately for each connecting
+IPv4 address or IPv6 /64. All connections, workers and sites share these peer
+limits. A trusted forwarding header does not change the peer used for quotas.
+
+| Global setting | Example value | Concurrent slots per peer |
+|---|---:|---:|
+| `spool_uploads` | 32 | 4 |
+| `fpm_buffered_responses` | 128 | 8 |
+
+For each global count above four, divide by eight, round down and clamp to
+2–8 slots. At four or fewer the global check alone applies, including zero
+when buffered responses are disabled. An empty, validated body skips upload
+storage. A buffered response can hold a slot until the client reads it,
+even after the PHP socket closes.
+
+When a peer reaches its share, additional requests can wait in arrival order
+for that peer's resource. Upload, response and socket waits share the pool's
+`waiting_requests` capacity and one `wait_timeout_seconds` budget per request.
+Only time queued consumes that budget. Spool and response deadlines still
+apply. Setting `waiting_requests 0` restores immediate rejection on contention.
+
+A peer wait holds no PHP socket. Upload waiters reserve no spool space.
+Response waiters retain any upload already collected, but reserve no response
+storage until admitted. Cancellation removes a waiter. A full queue or a
+peer wait timeout returns 503. Global slot, memory and disk checks still
+fail immediately. No request is retried.
+
+Use `zubioctl diagnose --config PATH` to see the running limits and nonzero
+rejection counts. In `status`, the top-level `per_peer_spool_uploads` and
+`per_peer_fpm_buffered_responses` are limits. The same names under
+`admission_rejections` count refusals. The global checks have separate
+`spool_uploads`, `fpm_buffered_responses`, `spool_bytes` and `fpm_buffers`
+counters. The last counts response memory and workspace reservations.
+The error log records the counter name as `reason`. Compare pool `waiting`
+and `queue` snapshots for completed waits, timeouts, cancellations and
+queue overflow. A request can wait at multiple stages, so queue totals count
+waits, and admission counters count refusals.
+
+### FastCGI buffering
 
 Known-length input streams with exact byte counting by default. With handler
 `request_buffering = true`, it uses the same spool before contacting FPM.

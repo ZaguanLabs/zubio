@@ -49,6 +49,7 @@ enum Mode {
     Drip,
     Duplex,
     Early,
+    DelayedEcho,
     Hold,
     Silent,
 }
@@ -209,6 +210,9 @@ impl Backend {
                                 assert_eq!(params.get("CONTENT_LENGTH").and_then(|v| std::str::from_utf8(v).ok()).and_then(|v| v.parse::<usize>().ok()), Some(body.len()));
                                 let output = if body.is_empty() { b"fpm response".to_vec() } else { body.clone() };
                                 records.lock().unwrap_or_else(|p| p.into_inner()).push(Record { params, body });
+                                if matches!(mode, Mode::DelayedEcho) {
+                                    release.cancelled().await;
+                                }
                                 if matches!(mode, Mode::Hold) {
                                     socket.write_all(&frame(6, b"Content-Type: text/event-stream\r\n\r\ndata: first\n\n")?).await?;
                                     release.cancelled().await;
@@ -2044,6 +2048,9 @@ async fn buffered_known_uploads_share_spool_admission_before_contacting_fpm() ->
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
         let full=server.raw(b"POST /index.php HTTP/1.1\r\nHost: php.test\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc").await?;
         assert!(full.starts_with("HTTP/1.1 503 "), "{full}");
+        let state = zubioctl::control(&server.config, false)?;
+        assert_eq!(state["admission_rejections"]["spool_uploads"], 1);
+        assert_eq!(state["admission_rejections"]["per_peer_spool_uploads"], 0);
         assert_eq!(backend.accepted.load(Ordering::Relaxed), 0);
         client.write_all(b"bc").await?;
         let mut response = String::new();

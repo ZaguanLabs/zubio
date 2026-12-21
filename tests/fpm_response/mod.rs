@@ -131,6 +131,18 @@ async fn h2_client(
     h2::client::SendRequest<bytes::Bytes>,
     tokio::task::JoinHandle<std::result::Result<(), h2::Error>>,
 )> {
+    h2_client_from(server, scratch, window, std::net::Ipv4Addr::LOCALHOST).await
+}
+
+pub(super) async fn h2_client_from(
+    server: &Server,
+    scratch: &common::Scratch,
+    window: u32,
+    peer: std::net::Ipv4Addr,
+) -> Result<(
+    h2::client::SendRequest<bytes::Bytes>,
+    tokio::task::JoinHandle<std::result::Result<(), h2::Error>>,
+)> {
     use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from_pem_slice(&std::fs::read(
@@ -142,10 +154,12 @@ async fn h2_client(
             .with_root_certificates(roots)
             .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];
+    let tcp = tokio::net::TcpSocket::new_v4()?;
+    tcp.bind((peer, 0).into())?;
     let socket = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(
             ServerName::try_from("php.test")?,
-            tokio::net::TcpStream::connect(server.address).await?,
+            tcp.connect(server.address).await?,
         )
         .await?;
     let (client, connection) = h2::client::Builder::new()
@@ -236,6 +250,12 @@ async fn stalled_h2_readers_release_php_and_keep_bounded_memory_or_disk_reservat
             assert_eq!(status, expected);
             if expected == 200 {
                 assert_eq!(body, vec![b'x'; size]);
+            } else {
+                let state = zubioctl::control(&server.config, false)?;
+                let rejected = &state["admission_rejections"];
+                assert_eq!(rejected["per_peer_fpm_buffered_responses"], 0);
+                assert_eq!(rejected["fpm_buffered_responses"], u64::from(slots == 1));
+                assert_eq!(rejected["spool_bytes"], u64::from(slots != 1));
             }
             assert_eq!(backend.accepted.load(Ordering::SeqCst), contacts);
             reset.send_reset(h2::Reason::CANCEL);
