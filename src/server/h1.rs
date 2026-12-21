@@ -978,8 +978,8 @@ fn convert(mut request: actix_http::Request, previous_proxy: bool) -> Result<Hea
         actix_http::Version::HTTP_11 => Version::HTTP_11,
         _ => return Err(StatusCode::HTTP_VERSION_NOT_SUPPORTED),
     };
-    // A typical forwarded request has at least Host, four forwarding fields,
-    // Content-Length and Via. Size a fresh map once on hot proxy connections.
+    // Leave room for Host, four forwarding fields, Via and one other
+    // field (e.g. Accept-Encoding) on hot proxy connections.
     // The hint never carries a site, a field or a routing decision forward.
     let minimum = if previous_proxy { 7 } else { 0 };
     let mut headers = HeaderMap::with_capacity(head.headers.len().max(minimum));

@@ -216,6 +216,25 @@ async fn respond_on(
     context.omit_proxy_etag = path_policy.is_some_and(|policy| policy.omit_etag(target.path()));
     let upload_state = upload.state();
     let mut request_headers = std::mem::take(&mut context.headers);
+    // Check the original framing before sanitization removes it. An empty
+    // GET/HEAD needs no generated length (RFC 9112 §6.3). Preserve an
+    // explicit zero and leave upgrade framing to the WebSocket negotiation.
+    let get_or_head = matches!(context.method, http::Method::GET | http::Method::HEAD);
+    let content_length = match upload.remaining() {
+        Some(0)
+            if get_or_head
+                && upload_state.is_none()
+                && !request_headers.contains_key(header::CONTENT_LENGTH)
+                && !request_headers.contains_key(header::TRANSFER_ENCODING) =>
+        {
+            None
+        }
+        Some(0) => Some(http::HeaderValue::from_static("0")),
+        Some(length) => Some(http::HeaderValue::from(length)),
+        // Hyper would silently drop an unknown-length GET/HEAD body.
+        None if get_or_head => return Err(StatusCode::BAD_REQUEST),
+        None => None,
+    };
     // This is now our outgoing hop count. Neither a Connection nomination
     // nor a route stripping client fields may erase it during sanitization.
     let max_forwards = if context.method == http::Method::OPTIONS {
@@ -280,20 +299,10 @@ async fn respond_on(
             http::HeaderValue::from(site_meta.origin_port),
         );
     }
-    if let Some(length) = request.body().remaining() {
-        let length = if length == 0 {
-            http::HeaderValue::from_static("0")
-        } else {
-            http::HeaderValue::from(length)
-        };
-        request.headers_mut().insert(header::CONTENT_LENGTH, length);
-    } else if matches!(context.method, http::Method::GET | http::Method::HEAD) {
-        // Hyper forces Encoder::length(0) and drops unknown-length bodies on GET/HEAD
-        // without polling Upload; reject explicitly rather than silently discarding data.
-        return Err(StatusCode::BAD_REQUEST);
-    }
     if let Some(negotiation) = websocket {
         negotiation.apply(request.headers_mut())?;
+    } else if let Some(length) = content_length {
+        request.headers_mut().insert(header::CONTENT_LENGTH, length);
     }
     if let Some(value) = max_forwards {
         request.headers_mut().insert(header::MAX_FORWARDS, value);

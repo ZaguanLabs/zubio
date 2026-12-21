@@ -1157,6 +1157,14 @@ gets one additional Via entry naming the received version and the pseudonym
 `gateway`. Zubio appends it after request filtering and counts it against the
 outgoing header limits. Via carries no trusted client identity.
 
+For HTTP proxy and Apache fallback routes, a bodyless GET or HEAD that
+arrives without Content-Length or Transfer-Encoding now reaches the upstream
+without either field. Earlier versions added `Content-Length: 0`. Check any
+upstream rules that depend on the presence of that field. Explicit zero
+lengths and known-length bodies retain their lengths. Zubio still rejects
+unknown-length GET and HEAD uploads with 400 before contacting the backend.
+WebSocket handshakes retain their separate framing rules.
+
 On HTTP proxy and Apache fallback routes, OPTIONS with Max-Forwards zero
 receives an empty local 204 after access and authentication checks and before
 100 Continue or any backend acquisition. A positive decimal count is decremented

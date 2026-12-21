@@ -3344,6 +3344,8 @@ async fn websocket_negotiation_and_prefetched_frames_work_over_tcp_unix_and_tls(
             let records = backend.requests.lock().unwrap_or_else(|p| p.into_inner());
             assert_eq!(records.len(), 1);
             assert!(!records[0].headers.contains_key("sec-websocket-extensions"));
+            assert!(!records[0].headers.contains_key("content-length"));
+            assert!(!records[0].headers.contains_key("transfer-encoding"));
             assert_eq!(
                 records[0].headers["x-forwarded-proto"],
                 if tls { "https" } else { "http" }

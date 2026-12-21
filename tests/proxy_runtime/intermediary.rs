@@ -70,15 +70,140 @@ async fn http1_options_stops_before_upload_and_appends_the_received_version() ->
     Ok(())
 }
 
+fn check_framing(record: &Record, via: &str, length: Option<&str>, body: &[u8]) -> Result {
+    assert_eq!(record.headers["via"], via);
+    assert!(!record.headers.contains_key("transfer-encoding"));
+    let mut lengths = record.headers.get_all("content-length").iter();
+    assert_eq!(lengths.next().map(|v| v.to_str()).transpose()?, length);
+    assert!(lengths.next().is_none());
+    assert_eq!(record.body.as_ref(), body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn http1_omits_only_implicit_zero_lengths_on_get_and_head() -> Result {
+    for delegated in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(false, &scratch)?;
+        let server = Server::start(&scratch, &backend.endpoint, "")?;
+        if delegated {
+            configure_fallback(&server)?;
+        }
+        for (method, framing, body, expected) in [
+            ("GET", "", "", None),
+            ("HEAD", "", "", None),
+            ("GET", "Content-Length: 0\r\n", "", Some("0")),
+            ("HEAD", "Content-Length: 0\r\n", "", Some("0")),
+            ("GET", "Content-Length: 3\r\n", "abc", Some("3")),
+            ("HEAD", "Content-Length: 3\r\n", "abc", Some("3")),
+            ("POST", "", "", Some("0")),
+            ("OPTIONS", "", "", Some("0")),
+        ] {
+            let request = format!(
+                "{method} / HTTP/1.1\r\nHost: public.test\r\n{framing}Connection: close\r\n\r\n{body}"
+            );
+            let response = server.raw(request.as_bytes()).await?;
+            assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+            let record = backend
+                .requests
+                .lock()
+                .map_err(|_| "records poisoned")?
+                .pop()
+                .ok_or("missing request")?;
+            check_framing(&record, "1.1 gateway", expected, body.as_bytes())?;
+        }
+        for method in ["GET", "HEAD"] {
+            let request = format!(
+                "{method} / HTTP/1.1\r\nHost: public.test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+            );
+            let response = server.raw(request.as_bytes()).await?;
+            assert!(response.starts_with("HTTP/1.1 400 "), "{response}");
+        }
+        assert!(
+            backend
+                .requests
+                .lock()
+                .map_err(|_| "records poisoned")?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http2_omits_only_implicit_zero_lengths_on_get_and_head() -> Result {
+    for delegated in [false, true] {
+        let scratch = common::Scratch::new()?;
+        let backend = Backend::start(true, &scratch)?;
+        let server = Server::start_protocol(&scratch, &backend.endpoint, "", true)?;
+        if delegated {
+            configure_fallback(&server)?;
+        }
+        let (mut client, task) = h2_proxy_client(&server, &scratch).await?;
+        for method in ["GET", "HEAD", "POST"] {
+            for length in [None, Some("0"), Some("3")] {
+                let mut builder = http::Request::builder()
+                    .method(method)
+                    .uri("https://public.test/");
+                if let Some(value) = length {
+                    builder = builder.header("content-length", value);
+                }
+                let body = if length == Some("3") { "abc" } else { "" };
+                let (response, mut upload) =
+                    client.send_request(builder.body(())?, body.is_empty())?;
+                if !body.is_empty() {
+                    upload.send_data(Bytes::from_static(body.as_bytes()), true)?;
+                }
+                let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+                assert_eq!(response.status(), 200);
+                let record = backend
+                    .requests
+                    .lock()
+                    .map_err(|_| "records poisoned")?
+                    .pop()
+                    .ok_or("missing request")?;
+                let expected = length.or((method == "POST").then_some("0"));
+                check_framing(&record, "2 gateway", expected, body.as_bytes())?;
+            }
+        }
+        // A missing length on an open stream does not mean an empty body.
+        for method in ["GET", "HEAD"] {
+            let request = http::Request::builder()
+                .method(method)
+                .uri("https://public.test/")
+                .body(())?;
+            let (response, mut upload) = client.send_request(request, false)?;
+            let response = tokio::time::timeout(Duration::from_secs(3), response).await??;
+            assert_eq!(response.status(), 400);
+            upload.send_reset(h2::Reason::CANCEL);
+        }
+        assert!(
+            backend
+                .requests
+                .lock()
+                .map_err(|_| "records poisoned")?
+                .is_empty()
+        );
+        task.abort();
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn via_counts_toward_the_final_outbound_field_limit() -> Result {
     let scratch = common::Scratch::new()?;
     let backend = Backend::start(false, &scratch)?;
     let server = Server::start(&scratch, &backend.endpoint, "")?;
-    // Host, four forwarding fields, Content-Length and Via leave 89 slots.
-    for (count, status) in [(89, 200), (90, 431)] {
+    // Host, four forwarding fields and Via leave 90 slots. An explicit
+    // Content-Length consumes one more slot even if its value is zero.
+    for (framing, count, status) in [
+        ("", 90, 200),
+        ("", 91, 431),
+        ("Content-Length: 0\r\n", 89, 200),
+        ("Content-Length: 0\r\n", 90, 431),
+    ] {
         let mut request =
-            String::from("GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n");
+            format!("GET / HTTP/1.1\r\nHost: public.test\r\n{framing}Connection: close\r\n");
         for i in 0..count {
             request.push_str(&format!("X-Extra-{i}: value\r\n"));
         }
@@ -90,8 +215,63 @@ async fn via_counts_toward_the_final_outbound_field_limit() -> Result {
         );
     }
     let records = backend.requests.lock().map_err(|_| "records poisoned")?;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].headers["via"], "1.1 gateway");
+    assert_eq!(records.len(), 2);
+    check_framing(&records[0], "1.1 gateway", None, b"")?;
+    check_framing(&records[1], "1.1 gateway", Some("0"), b"")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn outbound_byte_limit_charges_only_the_length_actually_forwarded() -> Result {
+    let scratch = common::Scratch::new()?;
+    let backend = Backend::start(true, &scratch)?;
+    let server = Server::start_limits(
+        &scratch,
+        &backend.endpoint,
+        "",
+        false,
+        2,
+        2,
+        "header_bytes 1024\n    request_target_bytes 512",
+    )?;
+    let get = |framing: &str, padding: usize| {
+        format!(
+            "GET / HTTP/1.1\r\nHost: public.test\r\nConnection: close\r\n{framing}X-Pad: {}\r\n\r\n",
+            "x".repeat(padding)
+        )
+    };
+    let response = server.raw(get("", 1).as_bytes()).await?;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    let sample = backend
+        .requests
+        .lock()
+        .map_err(|_| "records poisoned")?
+        .pop()
+        .ok_or("missing request")?;
+    check_framing(&sample, "1.1 gateway", None, b"")?;
+    let bytes: usize = sample
+        .headers
+        .iter()
+        .map(|(name, value)| name.as_str().len() + value.as_bytes().len() + 4)
+        .sum();
+    for framing in ["", "Content-Length: 0\r\n"] {
+        let fits = 1024 - bytes + 1 - framing.len();
+        for (padding, status) in [(fits, 200), (fits + 1, 431)] {
+            let response = server.raw(get(framing, padding).as_bytes()).await?;
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{response}"
+            );
+        }
+    }
+    assert_eq!(
+        backend
+            .requests
+            .lock()
+            .map_err(|_| "records poisoned")?
+            .len(),
+        2
+    );
     Ok(())
 }
 

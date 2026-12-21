@@ -1,6 +1,6 @@
 # HTTP performance and resource measurements
 
-Local development measurements on 20 December 2026, Linux x86-64.
+Local development measurements on 20–21 December 2026, Linux x86-64.
 The [initial comparison](#initial-comparison) records the six HTTP and
 resource changes before the HTTP/1 optimization below.
 
@@ -12,10 +12,10 @@ After copying the independent request head, Zubio now releases those slices
 immediately. A [pipeline test](../src/server/h1.rs) checks that the original
 buffer can be reclaimed while two hosts' headers stay distinct.
 
-Fixed forwarding field names and the zero content length now use static
+Fixed forwarding field names and the zero content length use static
 values. After a proxied request, the next request on that HTTP/1 connection
 starts with room for at least seven fields. This covers Host, the four
-forwarding fields, Content-Length and Via. The hint can cost some spare
+forwarding fields, Via and one other field. The hint can cost some spare
 capacity if the next request is local. Each request gets a fresh map and
 independent host, route, access and header limit checks.
 
@@ -129,10 +129,10 @@ can behave differently. Zubio retains the
 
 ### Testing a smaller forwarded request
 
-An isolated prototype kept Via and omitted the generated `Content-Length: 0`
-only for an already empty GET or HEAD with neither length nor transfer
-coding and no WebSocket upgrade. HTTP/1.1 defines these requests as having
-no body ([RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)).
+On 20 December an isolated prototype kept Via and omitted the generated
+`Content-Length: 0` only for an already empty GET or HEAD with neither length
+nor transfer coding and no WebSocket upgrade. HTTP/1.1 defines these
+requests as having no body ([RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3)).
 This also follows the guidance on generating
 [Content-Length](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6).
 An application that checks for the field's presence can observe the change.
@@ -170,6 +170,74 @@ frontends with an HTTP/1.1 Unix upstream. Each ran GET, HEAD, POST, PUT
 and OPTIONS with an empty request, an explicit zero length and a three-byte
 body. On both frontends only GET and HEAD without a body or supplied length
 lost a field. Every request kept Via and all payloads arrived intact.
+
+### Bodyless GET and HEAD after v1.1.0
+
+Both implementations tested on 21 December preserve explicit zero lengths
+and Via. The local Unix socket fixture received 223 bytes for an ordinary
+GET, down from 242. The 19 bytes saved are one field including its line
+ending. Each build passed the 30 wire comparisons above. The
+[integration tests](../tests/proxy_runtime/intermediary.rs) also cover
+Apache fallback, unknown lengths and the exact outbound header limits.
+
+The baseline here is the published Linux x86-64 v1.1.0 binary (`da861fa`).
+Both candidates used the same locked workspace build and Rust toolchain.
+All three executables were 5,244,088 bytes.
+
+The implementation retained in Zubio checks for Content-Length and
+Transfer-Encoding in the proxy before filtering headers. Across 16 pairs per
+backend, median Python throughput rose from 16,557 to 17,309 requests/s
+(+4.5%) and Go fell from 46,796 to 45,559 (−2.6%). The candidate won
+13 of 16 Python pairs and 5 of 16 Go pairs. Eight longer Go pairs with
+262,144 requests per run also favored the release in seven pairs
+(45,830 → 44,859 requests/s, −2.1%).
+
+An alternative recorded the presence of either field during the existing
+request header validation loop. This avoided both lookups.
+The request context stayed at 768 bytes on this target. To measure any
+cost for static requests, the next comparison included both static files
+and the Unix proxy. Six blocks covered all orders of the three builds.
+Each run used 16 clients and verified 4 KiB responses. Go used 1,024
+warm-ups and 131,072 timed requests per path. Python used 64 warm-ups
+and 32,768 timed requests per run. All 5,308,416 timed responses passed.
+Values are medians, with CPU time measured in Zubio.
+
+| Metric | v1.1.0 | Proxy lookups | Admission flag |
+|---|---:|---:|---:|
+| Python Unix requests/s | 16,954 | 17,769 | 17,633 |
+| Python Unix p99 ms | 3.351 | 3.223 | 3.232 |
+| Python Unix CPU µs/request | 32.35 | 30.98 | 31.74 |
+| Go Unix requests/s | 47,016 | 46,321 | 45,885 |
+| Go Unix p99 µs | 673 | 674.5 | 675.5 |
+| Go Unix CPU µs/request | 20.87 | 21.32 | 21.40 |
+| Static requests/s | 36,659 | 36,100 | 36,878 |
+| Static p99 µs | 826 | 816.5 | 828.5 |
+
+Keeping the check in the proxy avoids extra work during admission for
+unrelated requests. It improved Python throughput in all six blocks (+4.8% overall)
+and trailed v1.1.0 in five Go blocks (−1.5% overall). Go Unix throughput
+ranged from 45,185 to 47,535 requests/s on v1.1.0 and 45,882 to 46,475
+with the change. Static throughput was 1.5% lower despite the static
+path bypassing the proxy code. The runs shared a development machine.
+
+With a loopback TCP upstream the Go results were much closer. In eight
+pairs with 131,072 measured requests per run, each build was faster four
+times. Median throughput went from 38,375 to 38,321 requests/s (−0.14%)
+and p99 from 710.5 to 711.5 µs. All 2,097,152 responses passed.
+
+Peak RSS in the Python tests was similar (median 7,732 → 7,708 KiB).
+Using the 1,000-request profiles described above, v1.1.0 and the proxy
+change reached 214,386 and 214,426 bytes of live heap. Allocation counts
+were 24,725 and 24,639. Instructions rose from 58.87 to 59.27 million.
+These measurements give little evidence of a change in memory use.
+
+The [132-host workload](#mixed-load-across-132-hosts) below used four
+workers and ten seconds per rate for this comparison. The first run with
+the proxy change failed the timing check. The driver missed 241 of 51,300
+scheduled starts, five at 1,510 requests/s and 236 at 3,010 requests/s.
+All 51,059 issued requests succeeded. Both repeats completed all 51,300
+scheduled requests, as did all three v1.1.0 runs. Every reload and drain
+check passed. The cause of the missed starts remains unresolved.
 
 ### Mixed load across 132 hosts
 
