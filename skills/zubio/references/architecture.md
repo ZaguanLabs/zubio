@@ -190,7 +190,14 @@ explicit Markdown against the actual fallback MIME. Source/alternate selection,
 q=0 exclusions, route agreement, ETag separation and Vary consistency matter.
 Generated policy does not consult application sessions or fetch any URL. Native
 metadata must apply relevant site/route guards even if no ordinary route matches.
-No HTML extraction cache or cryptographic agent identity exists in this snapshot.
+Agent identity is not cryptographically verified.
+
+`src/html_to_markdown.rs` tokenizes confined static UTF-8 HTML with html5ever.
+It reuses the bounded blocking render job and output reservations. An optional
+cache hit still requires an authorized read and exact byte comparison. The
+process-wide FIFO keeps up to 16 source/result pairs of at most 128 KiB each.
+Treat output as untrusted text. The tokenizer performs no script execution,
+network retrieval, CSS layout or full browser tree repair.
 
 `src/markdown_html.rs` separately renders opted-in, already confined static `.md`
 files with the pinned CommonMark library. It reserves parser/work/output memory

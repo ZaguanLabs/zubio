@@ -67,7 +67,7 @@ when the matching material is unavailable.
 | Audit findings and post-audit controls | `docs/DAEMON_SECURITY_PERFORMANCE_AUDIT.md`, `docs/DAEMON_HARDENING.md` |
 | Frontend handoff and shared quotas | `docs/FRONTEND_WORKERS.md`, `src/server/workers.rs` |
 | Tarpit limits and reputation | `docs/TARPITS.md`, `src/server/tarpit.rs`, `tests/tarpit.rs` |
-| Markdown and generated public policy | `docs/AGENT_SERVING.md`, `src/{agent,negotiation,static_files}.rs` |
+| Markdown and generated public policy | `docs/AGENT_SERVING.md`, `src/{agent,negotiation,static_files,html_to_markdown,markdown_html}.rs` |
 | Unsafe/advisory/license policy | `docs/SAFETY_POLICY.md`, `docs/DEPENDENCY_REVIEW.md`, `deny.toml`, `scripts/check_safety.py` |
 | Child fixture readiness/coordination | `docs/ADR_PROCESS_FIXTURES.md`, `tests/common/mod.rs` |
 | Reproducible release recipe | `docs/REPRODUCIBLE_BUILD.md`, `scripts/check_reproducible.py` |

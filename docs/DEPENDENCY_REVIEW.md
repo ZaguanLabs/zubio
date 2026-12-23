@@ -1,5 +1,18 @@
 # Initial dependency review
 
+## v1.1.2 static HTML tokenizer
+
+The server pins html5ever 0.40.1 without optional features. Only the tokenizer
+and its buffer, tag and sink interfaces are used. The application supplies a
+bounded UTF-8 file and consumes tokens iteratively without building a DOM,
+fetching resources or running scripts. The new dependency chain includes
+markup5ever and tendril for representation, web_atoms and string_cache for
+atom lookup, and generated PHF tables. Treat the tokenizer and its allocation
+behavior as part of the server trust boundary. Input limits bound the source,
+not the exact CPU cost of malformed tags. Enable conversion for trusted static
+sites and keep shared work and output reservations in place. See
+[agent serving](AGENT_SERVING.md#on-demand-html-conversion) for cache bounds.
+
 ## 9 November explicit PHP production canary
 
 The user approved one direct `zubio-phpd` production canary. This does not establish

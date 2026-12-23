@@ -11,6 +11,7 @@ pub mod diagnostic;
 mod digest;
 pub mod fastcgi;
 mod framing;
+mod html_to_markdown;
 mod markdown_html;
 mod negotiation;
 mod read_only;

@@ -1705,6 +1705,22 @@ fn parse_static_representation(stmts: &[Stmt]) -> PResult<StaticRepresentation> 
                 no_block(stmt)?;
                 rep.deny_cgi_sources = parse_bool(one_arg(stmt)?)?;
             }
+            "format_query" => {
+                no_block(stmt)?;
+                rep.format_query = parse_bool(one_arg(stmt)?)?;
+            }
+            "html_to_markdown" => {
+                no_block(stmt)?;
+                rep.html_to_markdown = parse_bool(one_arg(stmt)?)?;
+            }
+            "conversion_input_bytes" => {
+                no_block(stmt)?;
+                rep.conversion_input_bytes = parse_u32(one_arg(stmt)?)?;
+            }
+            "conversion_output_bytes" => {
+                no_block(stmt)?;
+                rep.conversion_output_bytes = parse_u32(one_arg(stmt)?)?;
+            }
             "markdown_variants" => {
                 no_block(stmt)?;
                 rep.markdown_variants = parse_bool(one_arg(stmt)?)?;

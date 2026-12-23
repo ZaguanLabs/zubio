@@ -400,15 +400,23 @@ impl StaticFiles {
         if controller.is_none() && !matches!(*method, Method::GET | Method::HEAD) {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let markdown = if self.representation.markdown_variants {
-            let accept = crate::negotiation::Accept::parse(headers)?;
-            if accept.requests_markdown() {
+        let rep = &self.representation;
+        let format = if rep.format_query {
+            crate::html_to_markdown::format_query(uri.query())?
+        } else {
+            None
+        };
+        let accept = (rep.markdown_variants || rep.html_to_markdown)
+            .then(|| crate::negotiation::Accept::for_request(headers, format))
+            .transpose()?;
+        let markdown = if let Some(accept) = &accept {
+            if rep.markdown_variants && accept.requests_markdown() {
                 self.markdown(
                     target,
                     (site, host, method.as_str()),
                     route,
                     well_known,
-                    (&accept, blocking.clone()),
+                    (accept, blocking.clone()),
                     access,
                 )
                 .await?
@@ -423,7 +431,10 @@ impl StaticFiles {
         let indexes = self.index.clone();
         let directory_url = target.route_path.ends_with('/');
         let has_md_html = self.representation.markdown_html.is_some();
-        let try_inline = self.assets.is_none()
+        let may_convert =
+            rep.html_to_markdown && accept.as_ref().is_some_and(|a| a.requests_markdown());
+        let try_inline = !may_convert
+            && self.assets.is_none()
             && *method == Method::GET
             && !headers.contains_key(header::RANGE)
             && !headers.contains_key(header::IF_NONE_MATCH)
@@ -573,30 +584,54 @@ impl StaticFiles {
             && selected
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-        if raw_markdown && let Some(options) = &self.representation.markdown_html {
-            let raw = negotiated
-                || uri
-                    .query()
-                    .is_some_and(|query| query.eq_ignore_ascii_case("raw"))
-                || crate::negotiation::Accept::parse(headers)?
-                    .prefers_markdown(crate::markdown_html::CONTENT_TYPE);
-            if !raw {
-                let condition = crate::markdown_html::conditions(headers)?;
-                if condition != StatusCode::OK {
-                    let mut output = HeaderMap::with_capacity(3);
-                    output.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                    output.insert(header::VARY, HeaderValue::from_static("Accept"));
-                    if condition != StatusCode::NOT_MODIFIED {
-                        output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
-                    }
-                    return Ok(Some(Representation {
-                        local_error: false,
-                        status: condition,
-                        headers: output,
-                        payload: Payload::Empty,
-                        close: false,
-                    }));
+        let convertible = rep.html_to_markdown
+            && !negotiated
+            && markdown_path(&selected).is_some()
+            && self
+                .mime(&selected)
+                .split(';')
+                .next()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/html"));
+        let convert = convertible
+            && accept
+                .as_ref()
+                .is_some_and(|a| a.prefers_markdown(&self.mime(&selected)));
+        let render_html = raw_markdown
+            && !negotiated
+            && !uri.query().is_some_and(|q| q.eq_ignore_ascii_case("raw"))
+            && !crate::negotiation::Accept::for_request(headers, format)?
+                .prefers_markdown(crate::markdown_html::CONTENT_TYPE);
+        if convert || render_html {
+            let condition = crate::markdown_html::conditions(headers)?;
+            if condition != StatusCode::OK {
+                let mut output = HeaderMap::with_capacity(3);
+                output.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                output.insert(header::VARY, HeaderValue::from_static("Accept"));
+                if condition != StatusCode::NOT_MODIFIED {
+                    output.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
                 }
+                return Ok(Some(Representation {
+                    local_error: false,
+                    status: condition,
+                    headers: output,
+                    payload: Payload::Empty,
+                    close: false,
+                }));
+            }
+            if convert {
+                return crate::html_to_markdown::prepare(
+                    file,
+                    metadata.len(),
+                    rep.conversion_limits(),
+                    method,
+                    blocking,
+                    buffers,
+                    auxiliary_buffers,
+                )
+                .await
+                .map(Some);
+            }
+            if let Some(options) = &rep.markdown_html {
                 return crate::markdown_html::prepare(
                     file,
                     self.root.clone(),
@@ -610,6 +645,7 @@ impl StaticFiles {
                 .map(Some);
             }
         }
+        let metadata_len = metadata.len();
         // Resolve the public resource and all of its access checks before
         // looking up a private representation. Conditions and ranges follow.
         let mut asset = if let Some(assets) = &self.assets {
@@ -621,7 +657,7 @@ impl StaticFiles {
             .as_mut()
             .and_then(|a| a.encoded.take())
             .unwrap_or((file, metadata));
-        self.build_representation(
+        let mut response = self.build_representation(
             file,
             metadata,
             &selected,
@@ -631,7 +667,19 @@ impl StaticFiles {
             raw_markdown,
             inline_body,
             asset.as_ref(),
-        )
+        )?;
+        if convertible
+            && rep.format_query
+            && metadata_len <= u64::from(rep.conversion_input_bytes)
+            && let Some(response) = &mut response
+            && response.status.is_success()
+        {
+            response.headers.append(
+                header::LINK,
+                HeaderValue::from_static("<?fmt=md>; rel=\"alternate\"; type=\"text/markdown\""),
+            );
+        }
+        Ok(response)
     }
 
     #[inline(never)]
@@ -652,7 +700,10 @@ impl StaticFiles {
             redirect_limit,
         )?;
         let mut headers = HeaderMap::with_capacity(3);
-        if self.representation.markdown_variants || self.representation.markdown_html.is_some() {
+        if self.representation.markdown_variants
+            || self.representation.html_to_markdown
+            || self.representation.markdown_html.is_some()
+        {
             headers.insert(header::VARY, HeaderValue::from_static("Accept"));
         }
         headers.insert(header::LOCATION, location);
@@ -734,7 +785,10 @@ impl StaticFiles {
             .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
         let last_modified = LastModified::from(modified);
         let mut output = HeaderMap::with_capacity(8);
-        if self.representation.markdown_variants || raw_markdown {
+        if self.representation.markdown_variants
+            || self.representation.html_to_markdown
+            || raw_markdown
+        {
             output.insert(header::VARY, HeaderValue::from_static("Accept"));
         }
         if let Some(asset) = asset {

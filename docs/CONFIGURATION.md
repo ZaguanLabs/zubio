@@ -896,15 +896,18 @@ restrictions still enforce private response protections.
 ## Optional static Markdown and agent policy
 
 Static negotiation is disabled by default. Enable
-`markdown_variants = true` in a static handler's `representation` block.
+`markdown_variants true` in a static handler's `representation` block.
 An explicitly acceptable `text/markdown` offer can select a `.md` sibling for
 an `.html`/`.htm` URL, or the matching configured HTML directory index. Default
 `index.html` maps to `index.md`. No User-Agent classification is used. Weighted
 Accept values, wildcards and MIME parameters are compared with the configured
 fallback MIME; equal quality retains the normal representation. A Markdown
 file can be selected when the corresponding HTML file is absent. Missing Markdown
-falls back to the normal handler result. Unsupported HTML conversion keys fail
-schema validation; no HTML-to-Markdown extractor is included.
+falls back to the normal handler result unless `html_to_markdown true` enables
+conversion of static UTF-8 HTML. Enable `format_query true` for `?fmt=md` and
+`?fmt=html` overrides. Both options default to false. See
+[on-demand HTML conversion](AGENT_SERVING.md#on-demand-html-conversion) for
+`conversion_input_bytes`, `conversion_output_bytes`, caching and examples.
 
 Both the original implicit index URL and Markdown URL must select the same
 native route. A denied/differently routed Markdown sibling is not probed and

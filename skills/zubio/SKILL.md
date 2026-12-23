@@ -1,6 +1,6 @@
 ---
 name: zubio
-description: Configure, operate, troubleshoot, migrate to, or develop the Zubio Rust web server and its zubioctl, zubio-migrate, and zubio-verify tools. Use for Zubio sites, TLS, static/PHP/HTTP upstreams, service lifecycle, resource limits, native agent serving, and daemon security/performance work.
+description: Configure, operate, troubleshoot, migrate to, or develop the Zubio Rust web server and its zubioctl, zubio-migrate, and zubio-verify tools. Use for TLS, static sites, PHP and HTTP upstreams, resource limits, native agent serving, HTML-to-Markdown conversion, ?fmt=md, and daemon security or performance.
 ---
 
 # Zubio
@@ -18,7 +18,7 @@ servers before removing them. Preserve applications and explicitly retire only
 approved inherited package routes during migration.
 
 This skill is self-contained for ordinary administration. Source details below
-were checked against the repository on **2026-12-19**, including its strict native
+were checked against the repository on **2026-12-23**, including its strict native
 `.conf` configuration format (`zubio.conf`), optional Apache-compatible file
 logging (`access_log` / `error_log` + `zubioctl reopen-logs`), and current
 hardening/performance work.
@@ -157,11 +157,15 @@ and current task scope instead of treating roadmap or UAT prose as capability.
   authentication, body/100 Continue and upstream work on H1/H2, including fallback.
   A single Digest value with commas remains opaque. This differs from Apache's
   joining behavior; do not combine fields or weaken the guard to accommodate clients.
+- For Markdown clients on v1.1.2+, distinguish authored `markdown_variants`,
+  generated `html_to_markdown`, and the reverse `markdown_html` renderer.
+  `format_query true` lets browsers select `?fmt=md` or `?fmt=html` ahead of Accept.
+  See [configuration.md](references/configuration.md#static-markdown-for-clients).
 - Tarpits/reputation, Markdown variants and generated agent metadata are opt-in.
   IP/header/User-Agent heuristics are not cryptographic identity. Agent policy
   crawl/token budgets are advisory. HTTP Message Signature verification, agent
-  tiers, automatic HTML-to-Markdown extraction and outbound provenance are not implemented
-  in this snapshot; do not fabricate attestation headers or trust them as proof.
+  tiers and outbound provenance are not implemented
+  in this snapshot. Do not treat attestation headers as proof.
 
 ## Carry out the authorized work
 

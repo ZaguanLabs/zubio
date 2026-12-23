@@ -4175,3 +4175,102 @@ async fn http2_markdown_and_agent_policy_preserve_transport_and_site_isolation()
     status(&response, 421);
     Ok(())
 }
+
+fn conversion_server(extra: &str) -> Result<Server> {
+    Server::configured(false, "", "127.0.0.1:0", false, |text| {
+        text.replacen(
+            "utf8_text true",
+            &format!(
+                "utf8_text true
+            representation {{
+                html_to_markdown true
+                {extra}
+            }}"
+            ),
+            1,
+        )
+    })
+}
+
+#[test]
+fn markdown_conversion_query_negotiation_and_cache() -> Result {
+    let server = conversion_server(
+        "format_query true\n                markdown_variants true\n                markdown_html {}",
+    )?;
+    let html = "<head><title>Hidden</title></head><h1>A &amp; B</h1><p>Hello <b>world</b></p><script>hidden</script>";
+    server.scratch.write("public/index.html", html)?;
+    let normal = server.request("GET", "/", "")?;
+    assert_eq!(body(&normal), html);
+    assert!(has_vary_accept(&normal));
+    assert_eq!(
+        header(&normal, "link"),
+        Some("<?fmt=md>; rel=\"alternate\"; type=\"text/markdown\"")
+    );
+    let expected = "# A & B\n\nHello **world**\n";
+    for (url, headers) in [
+        ("/?fmt=md", "Accept: text/html\r\n"),
+        ("/index.html?a=b&fmt=md", "Accept: text/markdown;q=0\r\n"),
+        ("/", "Accept: text/markdown\r\nRange: bytes=0-1\r\n"),
+    ] {
+        let response = server.request("GET", url, headers)?;
+        status(&response, 200);
+        assert!(has_vary_accept(&response));
+        assert_eq!(
+            header(&response, "content-type"),
+            Some("text/markdown; charset=utf-8")
+        );
+        assert_eq!(body(&response), expected);
+    }
+    let head = server.request("HEAD", "/?fmt=md", "")?;
+    assert_eq!(
+        header(&head, "content-length"),
+        Some(expected.len().to_string().as_str())
+    );
+    assert!(body(&head).is_empty());
+    status(
+        &server.request("GET", "/?fmt=md", "If-None-Match: *\r\n")?,
+        304,
+    );
+    status(&server.request("GET", "/?fmt=md&fmt=html", "")?, 400);
+    server
+        .scratch
+        .write("public/index.html", "<h1>Updated</h1>")?;
+    assert_eq!(body(&server.request("GET", "/?fmt=md", "")?), "# Updated\n");
+    server.scratch.write("public/index.md", "Authored")?;
+    assert_eq!(body(&server.request("GET", "/?fmt=md", "")?), "Authored");
+    assert_eq!(
+        body(&server.request("GET", "/?fmt=html", "Accept: text/markdown\r\n")?),
+        "<h1>Updated</h1>"
+    );
+    assert_eq!(
+        body(&server.request("GET", "/index.md?raw", "")?),
+        "Authored"
+    );
+    assert_eq!(
+        body(&server.request("GET", "/index.md?fmt=md", "")?),
+        "Authored"
+    );
+    Ok(())
+}
+
+#[test]
+fn markdown_conversion_optional_query_and_limits() -> Result {
+    let server = conversion_server("conversion_input_bytes 32")?;
+    let accept = "Accept: text/markdown\r\n";
+    server.scratch.write("public/page.html", "<p>text</p>")?;
+    let plain = server.request("GET", "/page.html?fmt=md", "")?;
+    assert_eq!(body(&plain), "<p>text</p>");
+    assert_eq!(header(&plain, "link"), None);
+    assert_eq!(
+        body(&server.request("GET", "/page.html", accept)?),
+        "text\n"
+    );
+    server.scratch.write("public/page.html", &"x".repeat(33))?;
+    status(&server.request("GET", "/page.html", accept)?, 503);
+    server.scratch.write("public/page.txt", "<b>text</b>")?;
+    assert_eq!(
+        body(&server.request("GET", "/page.txt", accept)?),
+        "<b>text</b>"
+    );
+    Ok(())
+}

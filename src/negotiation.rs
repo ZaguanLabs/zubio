@@ -65,6 +65,20 @@ pub(crate) struct Accept {
     explicit: bool,
 }
 impl Accept {
+    pub(crate) fn for_request(
+        headers: &HeaderMap,
+        format: Option<&str>,
+    ) -> Result<Self, StatusCode> {
+        match format {
+            Some("md" | "html") => Ok(Self {
+                ranges: Vec::new(),
+                markdown_quality: 1000,
+                explicit: format == Some("md"),
+            }),
+            _ => Self::parse(headers),
+        }
+    }
+
     pub(crate) fn parse(headers: &HeaderMap) -> Result<Self, StatusCode> {
         let mut ranges = Vec::new();
         let mut count = 0;

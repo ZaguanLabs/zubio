@@ -1,9 +1,8 @@
 # Static Markdown variants and generated agent policy
 
-2 November 2026. This milestone follows [bounded tarpits/canaries](TARPITS.md).
-Both new features are disabled unless explicitly configured. The implementation
-adds no crates, Cargo features or owned unsafe code. Application services,
-installed service configuration and production cutover settings were not changed.
+Static routes support authored Markdown siblings, on-demand conversion of
+UTF-8 HTML, and explicit format selection. Each feature is opt-in. The site's
+generated agent policy is independent of the static representation settings.
 
 ## Configure a site
 
@@ -26,6 +25,8 @@ site docs.example.test {
             utf8_text true
             representation {
                 markdown_variants true
+                html_to_markdown true
+                format_query true
             }
         }
     }
@@ -65,19 +66,52 @@ agree too. Deny/access rules, different handlers and route-index aliases cannot
 be bypassed through a directory or an alternate file. A disallowed Markdown
 candidate is not probed; only the authorized normal fallback can be served.
 
-All file resolution uses the existing pinned directory descriptors, NOFOLLOW
-component opens and regular-file metadata checks. Both selection and subsequent
-seek/read jobs retain the shared blocking semaphore. There is no canonicalize-
-then-open alternate-file check, following of a final symlink, or whole-file read
-into a transformation cache. Selected descriptors remain attached to the
-representation even if names change afterward.
+File resolution uses the existing pinned directory descriptors, NOFOLLOW
+component opens and regular-file metadata checks. Negotiated Markdown uses
+`text/markdown; charset=utf-8`. Supply UTF-8 siblings. Their contents are
+served verbatim. Direct `.md` URLs retain their own MIME and access policy.
 
-Negotiated Markdown has `Content-Type: text/markdown; charset=utf-8`. Supply
-pre-rendered UTF-8 files; the server does not validate/transcode their contents or
-sanitize Markdown/embedded HTML. Direct `.md` URLs use their ordinary static
-MIME/access policy. The server adds no HTML-to-Markdown extractor, cached-upstream
-HTML conversion, User-Agent inference, bot attestation or agent privileges.
-Unsupported conversion/detection configuration is rejected.
+## On-demand HTML conversion
+
+Enable `html_to_markdown true` to convert a static `.html` or `.htm` file
+served as `text/html`, including a directory index. With both options enabled,
+a selectable authored Markdown sibling wins. The converter reads the original
+source before precompressed asset selection. PHP and proxy responses are
+outside its scope.
+
+Enable `format_query true` for clients without header control. Literal
+`fmt=md` or `fmt=html` overrides Accept for the configured Markdown features.
+Other parameters can coexist, unknown values follow Accept, and repeated
+`fmt=` fields return 400. Direct Markdown rendering still supports `?raw`.
+Eligible HTML responses advertise the alternate with a relative Link target
+`<?fmt=md>` that resolves against the current path, replacing the query.
+
+```sh
+curl -i 'https://docs.example.test/docs/?fmt=md'
+curl -i -H 'Accept: text/markdown' https://docs.example.test/docs/
+curl -i -H 'Accept: text/markdown' 'https://docs.example.test/docs/?fmt=html'
+```
+
+The native html5ever tokenizer decodes entities and skips scripts, styles,
+and document metadata. The renderer preserves common headings, paragraphs,
+lists, links, images and code. Table cells become pipe-separated text.
+It does no CSS layout, JavaScript execution or article extraction. Malformed
+HTML, nested formatting and complex tables may lose structure. Treat the
+result as untrusted document content.
+
+Inside `representation`, `conversion_input_bytes` defaults to 131072 (1 to
+1048576) and `conversion_output_bytes` defaults to 2097152 (256 to 8388608).
+Size limits and 64 levels of list nesting bound conversion. Exceeding a limit
+returns 503. Invalid UTF-8 returns 500. The blocking and buffer budgets also
+apply. A process-local FIFO cache retains up to 16 source/result pairs of at
+most 128 KiB each. Each request reopens and reads the authorized source and
+compares its bytes, so a change with the same size and timestamp takes effect
+immediately. Larger pairs bypass the cache.
+
+Generated responses use `Cache-Control: no-store`, `Vary: Accept` and no file
+validators. HEAD reports the generated length. Wildcard preconditions apply
+and byte ranges are ignored. The file validator rules below apply to authored
+siblings.
 
 ## Cache and HTTP behavior
 

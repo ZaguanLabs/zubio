@@ -1004,6 +1004,10 @@ pub struct StaticRepresentation {
     /// Deny regular files with a CGI extension in any filename suffix.
     pub deny_cgi_sources: bool,
     pub markdown_variants: bool,
+    pub format_query: bool,
+    pub html_to_markdown: bool,
+    pub conversion_input_bytes: u32,
+    pub conversion_output_bytes: u32,
     pub markdown_html: Option<MarkdownHtml>,
     pub mime_mode: MimeMode,
     pub default_type: String,
@@ -1018,6 +1022,10 @@ impl Default for StaticRepresentation {
         Self {
             deny_cgi_sources: true,
             markdown_variants: false,
+            format_query: false,
+            html_to_markdown: false,
+            conversion_input_bytes: 131072,
+            conversion_output_bytes: 2097152,
             markdown_html: None,
             mime_mode: MimeMode::Guess,
             default_type: "application/octet-stream".into(),
@@ -1025,6 +1033,16 @@ impl Default for StaticRepresentation {
             directory_redirect_authority: RedirectAuthority::Configured,
             etag: true,
             cache_control: true,
+        }
+    }
+}
+
+impl StaticRepresentation {
+    pub(crate) fn conversion_limits(&self) -> MarkdownHtml {
+        MarkdownHtml {
+            max_input_bytes: self.conversion_input_bytes,
+            max_output_bytes: self.conversion_output_bytes,
+            ..MarkdownHtml::default()
         }
     }
 }
@@ -2563,6 +2581,22 @@ impl ValidatedConfig {
                     add(
                         "E_MARKDOWN_HTML",
                         "Markdown HTML requires bounded input/output/workspace within buffered_bytes and normal relative HTML template paths",
+                        route_entry.span(),
+                    );
+                }
+                if let Some(rep) = route.handler.static_representation()
+                    && rep.html_to_markdown
+                    && !crate::markdown_html::valid(
+                        &rep.conversion_limits(),
+                        d.limits.buffered_bytes.saturating_sub(
+                            u64::from(d.limits.stream_buffer_bytes) * 8
+                                + u64::from(d.limits.header_bytes) * 2,
+                        ),
+                    )
+                {
+                    add(
+                        "E_HTML_TO_MARKDOWN",
+                        "HTML conversion requires bounded input and output within buffered_bytes",
                         route_entry.span(),
                     );
                 }

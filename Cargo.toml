@@ -1,6 +1,6 @@
 [package]
 name = "zubio"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -25,18 +25,18 @@ expect_used = "deny"
 workspace = true
 
 [workspace.package]
-version = "1.1.1"
+version = "1.1.2"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-zubio-php-protocol = { path = "crates/zubio-php-protocol", version = "=1.1.1" }
-zubio = { path = ".", version = "=1.1.1" }
-zubioctl = { path = "crates/zubioctl", version = "=1.1.1" }
-zubio-migrate = { path = "crates/zubio-migrate", version = "=1.1.1" }
-zubio-verify = { path = "crates/zubio-verify", version = "=1.1.1" }
+zubio-php-protocol = { path = "crates/zubio-php-protocol", version = "=1.1.2" }
+zubio = { path = ".", version = "=1.1.2" }
+zubioctl = { path = "crates/zubioctl", version = "=1.1.2" }
+zubio-migrate = { path = "crates/zubio-migrate", version = "=1.1.2" }
+zubio-verify = { path = "crates/zubio-verify", version = "=1.1.2" }
 actix-http = { version = "3.22.5", default-features = false }
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 bcrypt = { version = "0.19.3", default-features = false, features = ["alloc", "zeroize"] }
@@ -80,6 +80,7 @@ default = []
 experimental-phpd = ["dep:zubio-php-protocol"]
 
 [dependencies]
+html5ever = "=0.40.1"
 zubio-php-protocol = { workspace = true, optional = true }
 actix-http.workspace = true
 base64.workspace = true

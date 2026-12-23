@@ -81,7 +81,7 @@ impl Policies {
             sites.push(compile(&site.response_headers)?);
             for (route_index, route) in site.routes.iter().enumerate() {
                 if let Some(representation) = route.get_ref().handler.static_representation() {
-                    if representation.markdown_variants {
+                    if representation.markdown_variants || representation.html_to_markdown {
                         markdown.push((site_index, route_index));
                     }
                     if representation.markdown_html.is_some() {

@@ -643,16 +643,47 @@ For migration, use the separate explicit source contract described in
 `docs/ADR_MARKDOWN_CONVERSION.md`; preserve its known Discount differences and
 the remaining application and source-policy gates.
 
-## Optional agent/defense features
+## Static Markdown for clients
 
-`markdown_variants true` inside `representation` selects authorized pre-rendered `.md`
-siblings for explicitly acceptable Markdown, comparing weights against actual
-fallback MIME. Equal quality keeps an existing normal representation. Wildcards
-or User-Agent alone do not opt in. Missing Markdown falls back to the normal
-static result. Unsupported Accept syntax on opted-in routes returns 400; the
-policy bounds 128 list items and sixteen parameters per item. UTF-8 Markdown
-content, separate weak ETags and `Vary: Accept` preserve variant semantics,
-including redirects/errors/conditionals. No HTML-to-Markdown extraction exists.
+On v1.1.2+, merge the options below into the existing static handler or
+FastCGI `static_fallback` representation. Preserve its MIME, index, caching,
+access and wrapper settings. Each switch defaults to false.
+
+```conf
+representation {
+    markdown_variants true
+    html_to_markdown true
+    format_query true
+}
+```
+
+With these options, `?fmt=md` prefers a permitted authored sibling, then
+converts UTF-8 static `.html` and `.htm` served as text/html, including indexes.
+`?fmt=html` selects normal HTML. Both override Accept. Use one literal fmt
+field, e.g. `?lang=en&fmt=md`. Duplicates return 400. Unknown values fall
+through to Accept. Direct .md rendering uses the separate `markdown_html`
+setting and still accepts exact `?raw`. No PHP output or upstream response
+is converted. Check the installed server and operator versions before reload.
+
+Without a format override, explicitly prefer text/markdown over the actual
+fallback MIME. Equal quality retains existing HTML. A wildcard or User-Agent
+alone does not select Markdown. The Accept parser allows 128 list items and
+sixteen parameters per item. Malformed ranges return 400.
+
+```sh
+curl -i 'https://docs.example.test/docs/?fmt=md'
+curl -i -H 'Accept: text/markdown' 'https://docs.example.test/docs/'
+curl -i -H 'Accept: text/markdown' 'https://docs.example.test/docs/?fmt=html'
+```
+
+Check the body, Content-Type and Vary: Accept. Look for an alternate Link
+on eligible HTML when both conversion and query selection are enabled.
+Authored siblings retain static validators and ranges. Generated Markdown
+uses no-store, ignores ranges and computes the HEAD length. A 503 can mean
+buffer pressure, list depth above 64 or a size limit. Inside representation,
+`conversion_input_bytes` defaults to 131072 (maximum 1048576) and
+`conversion_output_bytes` to 2097152 (maximum 8388608). Check the shared
+memory budget before increasing either. Invalid UTF-8 can return 500.
 
 For `/docs/page.html` or `/docs/page.htm`, the alternate is `/docs/page.md`.
 For `/docs/` with configured `index.html`, it is `/docs/index.md`. Populate actual
@@ -662,6 +693,8 @@ alternate must satisfy path safety and select the same route. Test with
 Content-Type, Vary and validators. With `markdown_html` disabled, direct `.md`
 requests remain ordinary static requests; sibling negotiation is specific to
 HTML/HTM candidates.
+
+## Optional agent/defense features
 
 `agent_policy { ... }` inside a `site` block requires `title` (nonblank, at most 128 UTF-8 bytes).
 Optional `description` is single-line up to 1024 bytes; `markdown_paths` and

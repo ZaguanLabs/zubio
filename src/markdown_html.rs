@@ -46,7 +46,7 @@ fn workspace_for_input(options: &MarkdownHtml, input_bytes: u32) -> Option<u32> 
         .checked_add(output_est)
 }
 
-fn safe_url(raw: &str, allow_mailto: bool) -> bool {
+pub(crate) fn safe_url(raw: &str, allow_mailto: bool) -> bool {
     let trimmed = raw.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c'));
     let mut colon = None;
     for (idx, b) in trimmed.bytes().enumerate() {
@@ -164,7 +164,7 @@ impl AsRef<[u8]> for Held {
     }
 }
 
-fn text(file: File, limit: u32) -> Result<String, StatusCode> {
+pub(crate) fn text(file: File, limit: u32) -> Result<String, StatusCode> {
     let meta = file
         .metadata()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -303,8 +303,17 @@ pub(crate) async fn prepare(
         move || transform(file, &root, &options),
     )
     .await?;
+    Ok(rendered(bytes, method, CONTENT_TYPE, emit_csp))
+}
+
+pub(crate) fn rendered(
+    bytes: Bytes,
+    method: &Method,
+    content_type: &'static str,
+    emit_csp: bool,
+) -> Representation {
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(header::VARY, HeaderValue::from_static("Accept"));
@@ -318,7 +327,7 @@ pub(crate) async fn prepare(
             HeaderValue::from_static(CSP_NO_RAW_HTML),
         );
     }
-    Ok(Representation {
+    Representation {
         local_error: false,
         status: StatusCode::OK,
         headers,
@@ -332,10 +341,10 @@ pub(crate) async fn prepare(
                     .boxed_unsync(),
             )
         },
-    })
+    }
 }
 
-async fn render_job(
+pub(crate) async fn render_job(
     options: &MarkdownHtml,
     input_bytes: u32,
     blocking: Arc<Semaphore>,
