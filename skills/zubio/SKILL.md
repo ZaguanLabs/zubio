@@ -18,9 +18,12 @@ servers before removing them. Preserve applications and explicitly retire only
 approved inherited package routes during migration.
 
 This skill is self-contained for ordinary administration. Source details below
-were checked against the repository on **2026-12-23**, including its strict native
+were checked against the repository on **2027-01-01** (`v1.2.0`), including its strict native
 `.conf` configuration format (`zubio.conf`), optional Apache-compatible file
-logging (`access_log` / `error_log` + `zubioctl reopen-logs`), and current
+logging (`access_log` / `error_log` + `zubioctl reopen-logs`), HAProxy-inspired
+resilience/pool/balancer/telemetry controls (`zubioctl errors`, `zubioctl balancer`,
+opt-in sequential FastCGI `FCGI_KEEP_CONN` reuse, adaptive H2 stream throttling,
+H2 glitch protection, per-peer rate limiting, and `103 Early Hints`), and current
 hardening/performance work.
 They do not establish what is installed on a particular host. Examples use
 synthetic names and paths.
@@ -46,7 +49,7 @@ The four current executables have distinct jobs:
 | Executable | Responsibility |
 | --- | --- |
 | `zubio` | `run --config PATH`; owns serving, startup preflight and reload validation |
-| `zubioctl` | `check`, `doctor`, offline `capacity`, `explain` and `diff`, private `status` and `diagnose`, confirmed `reload`, `reopen-logs` |
+| `zubioctl` | `check`, `doctor`, offline `capacity`, `explain` and `diff`, private `status`, `diagnose`, `errors`, `balancer`, confirmed `reload`, `reopen-logs` |
 | `zubio-migrate` | Conservative Apache/nginx inspection and staging export |
 | `zubio-verify` | Explicit, bounded comparison of two approved endpoints |
 

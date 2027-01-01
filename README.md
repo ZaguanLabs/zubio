@@ -16,11 +16,11 @@ It turns out to be a fitting name for a web server:
 
 ## Features
 
-- **HTTP/1.1 & TLS HTTP/2**: Strict SNI enforcement, per-site ALPN, TLS 1.2/1.3 via `rustls`, and stateful session resumption.
+- **HTTP/1.1 & TLS HTTP/2**: Strict SNI enforcement, per-site ALPN, TLS 1.2/1.3 via `rustls`, stateful session resumption, HTTP/2 glitch protection and adaptive `MAX_CONCURRENT_STREAMS`, and bounded `103 Early Hints` forwarding.
 - **Confined Static Serving**: `O_NOFOLLOW` / `openat2` path confinement, exact single-file mounts, shared `mime_table`, custom error documents, optional Markdown-to-HTML rendering, [HTML-to-Markdown conversion](docs/AGENT_SERVING.md#on-demand-html-conversion), and generated agent policy.
-- **Reverse Proxying & Load Balancing**: First-class Unix socket, TCP, and verified HTTPS DNS upstreams (with SSRF/DNS-rebinding protection), bounded connection pooling, streaming/SSE, HTTP/1.1 WebSockets, weighted health-checked balancers, and optional WireGuard tunnel enforcement.
-- **Native PHP-FPM (FastCGI)**: Unix socket and TCP transports, explicit `approved_scripts` allowlists, linear-time zero-regex segment rewrites, and bounded request/response spooling. *(An optional experimental [`zubio-phpd`](docs/EXPERIMENTAL_PHPD.md) embed companion is available outside default builds.)*
-- **Defense in Depth**: Mandatory hidden/backup/script-source protection, bcrypt Basic Auth, trusted `client_ip` chain parsing, pre-body `url_access` guards, optional tarpits, structured JSON logging, and a private Unix control socket for zero-downtime transactional reloads.
+- **Reverse Proxying & Load Balancing**: First-class Unix socket, TCP, and verified HTTPS DNS upstreams (with SSRF/DNS-rebinding protection), dynamic/decaying connection pools, streaming/SSE, HTTP/1.1 WebSockets, weighted round-robin and `least_connections` health-checked balancers (with slowstart, backup members, drain statuses, shared group waiting, and optional state persistence across reloads), and optional WireGuard tunnel enforcement.
+- **Native PHP-FPM (FastCGI)**: Unix socket and TCP transports, opt-in sequential `FCGI_KEEP_CONN` reuse, explicit `approved_scripts` allowlists, linear-time zero-regex segment rewrites, and bounded request/response spooling. *(An optional experimental [`zubio-phpd`](docs/EXPERIMENTAL_PHPD.md) embed companion is available outside default builds.)*
+- **Defense in Depth**: Mandatory hidden/backup/script-source protection, bcrypt Basic Auth, trusted `client_ip` chain parsing, pre-body `url_access` guards, per-peer sliding-window rate limiting, opt-in `underscore_headers` and `abort_on_close` policies, optional tarpits, structured JSON logging with termination codes and phase timings, redacted `errors` capture, and a private Unix control socket for zero-downtime transactional reloads.
 - **Bounded by Design**: Strict limits on connections, concurrency, headers, bodies, buffered bytes, and anonymous `O_TMPFILE` spooling. Unknown config keys and unsafe paths fail closed.
 
 ## Workspace Binaries
@@ -30,7 +30,7 @@ Zubio builds four separate executables so the serving runtime carries no migrati
 | Binary | Purpose |
 | --- | --- |
 | `zubio` | Web server daemon (`zubio run --config PATH`) |
-| `zubioctl` | Local `check`, `doctor`, `capacity`, `explain` and `diff`, private `status` and `diagnose`, transactional `reload` and `reopen-logs` |
+| `zubioctl` | Local `check`, `doctor`, `capacity`, `explain` and `diff`, private `status`, `diagnose`, `errors`, and `balancer` control, transactional `reload` and `reopen-logs` |
 | `zubio-migrate` | Offline Apache/nginx inspection (`--inspect`) and conservative config conversion (`--dry-run`) |
 | `zubio-verify` | Bounded HTTP/1.1 or explicit TLS HTTP/2 comparisons against a baseline server |
 
