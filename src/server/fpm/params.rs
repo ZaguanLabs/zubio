@@ -38,7 +38,9 @@ pub(in crate::server) fn parameters(
         .parse()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let crate::config::Handler::Fastcgi {
-        server_name_policy, ..
+        server_name_policy,
+        underscore_headers,
+        ..
     } = &site
         .routes
         .get(context.route_key()?.1)
@@ -67,12 +69,15 @@ pub(in crate::server) fn parameters(
     };
     let headers = proxy::headers::request(
         context.headers.clone(),
-        &authority_header,
-        authority,
-        &authority_header,
-        context.client_ip,
-        context.secure,
-        false,
+        proxy::headers::RequestForward {
+            authority: &authority_header,
+            public_authority: authority,
+            public_authority_header: &authority_header,
+            peer: context.client_ip,
+            secure: context.secure,
+            reuse: false,
+            underscore_headers: *underscore_headers,
+        },
     )?;
     let request_uri = match context.uri.query() {
         Some(query) => format!("{}?{query}", context.target.route_path),

@@ -172,8 +172,19 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
             request_target,
             path_prefix,
             reverse,
+            abort_on_close,
+            underscore_headers,
         } => {
             m.insert("kind".into(), json!("proxy"));
+            if *abort_on_close {
+                m.insert("abort_on_close".into(), json!(true));
+            }
+            if *underscore_headers != UnderscoreHeaders::Allow {
+                m.insert(
+                    "underscore_headers".into(),
+                    serde_json::to_value(underscore_headers)?,
+                );
+            }
             m.insert("upstream".into(), json!(upstream));
             if let Some(auth) = authorization {
                 m.insert("authorization".into(), json!(auth));
@@ -241,8 +252,19 @@ fn handler_value(handler: &Handler) -> crate::Result<Value> {
             authorization,
             strip_trailing_slash,
             rewrites,
+            abort_on_close,
+            underscore_headers,
         } => {
             m.insert("kind".into(), json!("fastcgi"));
+            if *abort_on_close {
+                m.insert("abort_on_close".into(), json!(true));
+            }
+            if *underscore_headers != UnderscoreHeaders::Allow {
+                m.insert(
+                    "underscore_headers".into(),
+                    serde_json::to_value(underscore_headers)?,
+                );
+            }
             if *strip_trailing_slash {
                 m.insert("strip_trailing_slash".into(), json!(true));
             }

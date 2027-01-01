@@ -7,8 +7,12 @@ refer to the matching source checkout; installed skills do not bundle Rust code.
 
 A listener acceptor acquires global connection/peer/buffer admission and hands a
 nonblocking `std::net::TcpStream` plus its leases and generation to a frontend
-worker over a bounded Tokio MPSC channel. Dispatch starts round-robin and skips
-full queues; all-full/closed queues shed the connection and release its leases.
+worker over a bounded Tokio MPSC channel. Dispatch is load-aware (preferring the
+least-loaded worker by `active + queued`, full scan for small worker pools and
+Power-of-Two-Choices for larger pools) and skips full queues; all-full/closed
+queues shed the connection with `SO_LINGER(0)` and release its leases. Accepted
+and upstream TCP sockets apply `TCP_NODELAY`, Linux `TCP_QUICKACK`,
+`TCP_NOTSENT_LOWAT`, `TCP_USER_TIMEOUT`, and tuned keepalive timers when enabled.
 There is **no SO_REUSEPORT** distribution. Queue waiting counts toward the first
 TLS handshake/plaintext-header deadline; expired or retired queued work is dropped.
 
@@ -37,9 +41,12 @@ not interpretation of application method-override headers.
 - `src/server/h1.rs`: HTTP/1 admission/framing, headers, upload handling, responses
   and keep-alive. The reviewed actix-http codec owns wire parsing.
 - `src/server/h2.rs`: h2 library handshake/streams, flow control, request/response
-  handling and bounded reservations. `src/server/h2/deadline.rs` observes frame
-  progress to time incomplete HEADERS/CONTINUATION while other streams are active;
-  the h2 library remains responsible for protocol/HPACK validity.
+  handling, adaptive `SETTINGS_MAX_CONCURRENT_STREAMS` backoff above 75% global
+  load when `http2_min_streams_per_connection > 0`, and bounded reservations.
+  `src/server/h2/deadline.rs` observes frame progress to time incomplete
+  HEADERS/CONTINUATION while other streams are active and tracks frame-level
+  abuse glitches (75% graceful `GOAWAY`, 100% `ENHANCE_YOUR_CALM`); the h2
+  library remains responsible for protocol/HPACK validity.
 - `src/server/upload.rs`: common cumulative upload deadline and sustained-rate
   accounting. Backpressure can pause rate accounting, not the absolute lifetime.
   Every consuming path needs coverage, including static draining and streaming
@@ -64,8 +71,9 @@ not interpretation of application method-override headers.
   too; their presence never attests a caller or changes transport security.
 
 Reject ambiguous framing rather than forwarding it to a different parser. Keep
-CL/TE, duplicate authority, chunk/truncation, encoded control and Host/SNI rules
-consistent across H1/H2 and each upstream path. Partial committed responses must
+CL/TE, leading-zero Content-Length, duplicate authority, chunk/truncation,
+encoded control, opt-in `underscore_headers` and Host/SNI rules consistent
+across H1/H2 and each upstream path. Partial committed responses must
 close/reset on failure; do not append a second response or replay a request.
 
 ## Files, buffers and blocking work
@@ -105,10 +113,12 @@ only counts/health. Cache storage is separate from transport-buffer reservations
 and is not an RSS guarantee. See `docs/ADR_TLS_LIFECYCLE.md`.
 
 `src/server/proxy/balancer.rs` adds optional shared weighted HTTP groups. Named
-physical member pools are shared by groups within a generation. Selection happens
-once before request construction; status/eligible transport failures update a
-bounded cooldown. Incomplete client uploads/cancellation do not imply backend
-failure. Active HEAD/GET probes have a separate global concurrency cap while
+physical member pools are shared by groups within a generation. Selection prefers
+immediately available healthy members; when all healthy members are saturated,
+requests wait in a bounded shared group queue and claim the first healthy member
+that frees a slot (M/M/k). Selection happens once before request construction
+(no replay); status/eligible transport failures update a bounded cooldown and
+wake active probes. Active HEAD/GET probes have a separate global concurrency cap while
 charging ordinary upstream/socket/buffer quotas, absolute deadlines, bounded
 responses and no idle retention. Probe tasks own group/state, not retired
 Generation arcs, and stop on retirement/shutdown. Private status details are
@@ -142,8 +152,10 @@ unowned SNI, and Host/H2 authority must resolve to SNI's selected site.
 `src/server/fpm.rs` and `fpm/{params,headers,spool,response}.rs` implement fixed PHP entry
 mapping, CGI parameter policy, bounded FastCGI records and anonymous request
 spooling. Unknown-length input is spooled; `request_buffering = true` also buffers
-known lengths before acquiring an upstream connection. FastCGI currently opens a
-fresh connection per request, without multiplexing or reuse. Buffered input also
+known lengths before acquiring an upstream connection. FastCGI opens a fresh
+connection per request by default; explicit opt-in `pool { reuse true; idle_connections N }`
+enables sequential (non-multiplexed, request ID 1) `FCGI_KEEP_CONN` reuse with
+non-blocking idle liveness/cleanliness checks before reuse and no request replay. Buffered input also
 waits for the frontend's validated stream/trailer completion; exhausting a known
 byte count is insufficient. Known-empty inputs validate actual completion
 without a spool file/reservation. Optional static_fallback selects existing
@@ -158,7 +170,7 @@ halves and publishing headers. Response storage remains charged through slow
 delivery/cancellation. Request and response spools share `spool_bytes`, under
 the pinned `runtime.spool_directory` (runtime directory by default); physical
 jobs retain their permits after async cancellation. Streaming/SSE routes need
-an explicit application choice. Reusable FastCGI connections remain unimplemented.
+an explicit application choice.
 
 `HTTP_PROXY` is never populated from an incoming Proxy header. Local script
 preflight/descriptor checks reject invalid paths and non-files; the FPM process

@@ -7,6 +7,7 @@ mod fpm;
 mod h1;
 mod h2;
 mod local_errors;
+mod metrics;
 mod names;
 #[cfg(feature = "experimental-phpd")]
 pub(crate) mod phpd;
@@ -15,6 +16,7 @@ mod proxy;
 mod response_headers;
 pub mod selection;
 mod tarpit;
+mod tcp;
 mod tls_frontend;
 mod tls_sessions;
 mod upload;
@@ -63,6 +65,7 @@ struct RouteFlags {
     is_phpd: bool,
     is_admin: bool,
     is_static: bool,
+    abort_on_close: bool,
     response_timeout_seconds: Option<u32>,
     websocket_timeout_seconds: Option<u32>,
 }
@@ -123,7 +126,10 @@ struct Generation {
     read_only: Vec<Option<Arc<crate::read_only::Guard>>>,
     pools: SortedTable<Arc<proxy::Pool>>,
     idle_pools: Vec<Arc<proxy::Pool>>,
+    decay_pools: Vec<Arc<proxy::Pool>>,
+    reusable_raw_pools: Vec<Arc<proxy::Pool>>,
     balancers: SortedTable<Arc<proxy::balancer::Group>>,
+    named_balancers: BTreeMap<String, Arc<proxy::balancer::Group>>,
     websocket_pools: SortedTable<Arc<proxy::Pool>>,
     websocket_balancers: SortedTable<Arc<proxy::balancer::Group>>,
     proxy_paths: SortedTable<proxy::path::Policy>,
@@ -243,6 +249,7 @@ impl Generation {
         let mut auth_files: Vec<(PathBuf, Arc<crate::auth::Database>)> = Vec::new();
         let mut auth_bytes = 0usize;
         let mut pools = SortedTable::new();
+        let mut reusable_raw_pools = Vec::new();
         let mut balancers = SortedTable::new();
         let mut websocket_pools = SortedTable::new();
         let mut websocket_balancers = SortedTable::new();
@@ -497,7 +504,11 @@ impl Generation {
                             .upstreams()
                             .find(|candidate| candidate.name == *upstream)
                             .ok_or_else(|| failure("FastCGI upstream reference missing"))?;
-                        pools.insert((site_index, route_index), proxy::Pool::new(upstream)?);
+                        let pool = proxy::Pool::new(upstream)?;
+                        if pool.has_idle_reuse() {
+                            reusable_raw_pools.push(pool.clone());
+                        }
+                        pools.insert((site_index, route_index), pool);
                         let mut mapping = fpm::Mapping::prepare(
                             script,
                             script_name,
@@ -650,12 +661,23 @@ impl Generation {
                             .map(|group| group.response_timeout(default_progress))
                     })
                     .or(response_timeout_seconds);
+                let abort_on_close = matches!(
+                    route.get_ref().handler,
+                    Handler::Proxy {
+                        abort_on_close: true,
+                        ..
+                    } | Handler::Fastcgi {
+                        abort_on_close: true,
+                        ..
+                    }
+                );
                 flags.push(RouteFlags {
                     is_streaming,
                     is_fpm,
                     is_phpd,
                     is_admin: admin.contains_key(&key),
                     is_static: matches!(route.get_ref().handler, Handler::Static { .. }),
+                    abort_on_close,
                     response_timeout_seconds,
                     websocket_timeout_seconds,
                 });
@@ -673,26 +695,37 @@ impl Generation {
             route_flags.push(flags);
             redirect_locations.push(redirects);
         }
+        let unique_pools = {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut out = Vec::new();
+            for pool in pools.values().chain(websocket_pools.values()).chain(
+                balancers
+                    .values()
+                    .chain(websocket_balancers.values())
+                    .flat_map(|group| group.pools()),
+            ) {
+                if seen.insert(Arc::as_ptr(pool) as usize) {
+                    out.push(pool.clone());
+                }
+            }
+            out
+        };
         let idle_pools = if config.limits().idle_pool_pressure {
-            pools
-                .values()
-                .chain(websocket_pools.values())
-                .chain(
-                    balancers
-                        .values()
-                        .chain(websocket_balancers.values())
-                        .flat_map(|group| group.pools()),
-                )
-                .cloned()
-                .collect()
+            unique_pools.clone()
         } else {
             Vec::new()
         };
+        let decay_pools: Vec<Arc<proxy::Pool>> = unique_pools
+            .into_iter()
+            .filter(|pool| pool.has_idle_decay())
+            .collect();
         Ok((
             Self {
                 id,
                 config,
                 idle_pools,
+                decay_pools,
+                reusable_raw_pools,
                 sites_meta,
                 route_indices,
                 route_flags,
@@ -703,6 +736,7 @@ impl Generation {
                 admin,
                 pools,
                 balancers,
+                named_balancers: groups,
                 websocket_pools,
                 websocket_balancers,
                 proxy_paths,
@@ -751,6 +785,52 @@ pub(super) struct Peer {
     handshakes: AtomicU32,
     auth_in_flight: AtomicU32,
     fpm_buffers: fpm::PeerBuffers,
+    rate: Option<Arc<metrics::FreqCtr>>,
+}
+
+struct PeerRateTable {
+    entries: BTreeMap<PeerKey, Arc<metrics::FreqCtr>>,
+    max_entries: usize,
+}
+
+impl PeerRateTable {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            max_entries,
+        }
+    }
+
+    fn get_or_insert(&mut self, key: PeerKey) -> Arc<metrics::FreqCtr> {
+        if let Some(existing) = self.entries.get(&key) {
+            return Arc::clone(existing);
+        }
+        if self.entries.len() >= self.max_entries {
+            self.sweep();
+        }
+        if self.entries.len() >= self.max_entries {
+            if let Some(evict_key) = self
+                .entries
+                .iter()
+                .find_map(|(k, ctr)| (Arc::strong_count(ctr) == 1).then_some(*k))
+            {
+                self.entries.remove(&evict_key);
+            } else {
+                // Hard cap reached with every slot actively connected; keep
+                // tracking this peer without growing memory unboundedly.
+                return Arc::new(metrics::FreqCtr::new(Duration::from_secs(1)));
+            }
+        }
+        let ctr = Arc::new(metrics::FreqCtr::new(Duration::from_secs(1)));
+        self.entries.insert(key, Arc::clone(&ctr));
+        ctr
+    }
+
+    fn sweep(&mut self) {
+        let now = tokio::time::Instant::now();
+        self.entries
+            .retain(|_, ctr| Arc::strong_count(ctr) > 1 || ctr.rate(now) > 0);
+    }
 }
 
 pub(super) struct PeerHandshakeGuard {
@@ -841,6 +921,25 @@ impl Peer {
     }
 
     #[inline]
+    fn try_acquire_request_rate(&self, limit: u32) -> Result<(), StatusCode> {
+        if limit == 0 {
+            return Ok(());
+        }
+        let Some(ctr) = &self.rate else {
+            return Ok(());
+        };
+        let now = tokio::time::Instant::now();
+        let limit = u64::from(limit);
+        if ctr.rate(now) >= limit {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if ctr.record(1, now) > limit {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        Ok(())
+    }
+
+    #[inline]
     fn release_request(&self) {
         self.requests.fetch_sub(1, Ordering::SeqCst);
     }
@@ -868,6 +967,8 @@ struct State {
     tunnel_checks: Arc<Semaphore>,
     health_checks: Arc<Semaphore>,
     peers: Mutex<BTreeMap<PeerKey, Arc<Peer>>>,
+    peer_rates: Option<Mutex<PeerRateTable>>,
+    has_pool_maintenance: AtomicBool,
     limits: Limits,
     stop: CancellationToken,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
@@ -877,6 +978,7 @@ struct State {
     worker_failed: AtomicBool,
     active_requests: CachePadded<AtomicUsize>,
     stats: CachePadded<Counters>,
+    errors: metrics::ErrorRing,
 }
 
 #[derive(Default)]
@@ -893,6 +995,7 @@ struct Counters {
     partial: AtomicU64,
     handoff_rejected: AtomicU64,
     http2_upload_growth_skipped: AtomicU64,
+    http2_glitch_closes: AtomicU64,
     idle_pool_retirements: AtomicU64,
     admission_rejections: AdmissionRejections,
 }
@@ -910,6 +1013,7 @@ struct AdmissionRejections {
     active_requests: AtomicU64,
     request_buffers: AtomicU64,
     per_peer_requests: AtomicU64,
+    per_peer_request_rate: AtomicU64,
     upstream_connections: AtomicU64,
     upstream_buffers: AtomicU64,
     per_peer_spool_uploads: AtomicU64,
@@ -941,6 +1045,7 @@ struct Status<'a> {
     buffer_reserved_bytes: u64,
     http2_upload_reserved_bytes: u64,
     http2_upload_growth_skipped: u64,
+    http2_glitch_closes: u64,
     idle_pool_retirements: u64,
     spool_reserved_bytes: u64,
     per_peer_spool_uploads: u32,
@@ -1055,9 +1160,19 @@ impl State {
             ))),
             health_checks: Arc::new(Semaphore::new(health_concurrency(&limits))),
             peers: Mutex::new(BTreeMap::new()),
+            peer_rates: (limits.per_peer_requests_per_second > 0).then(|| {
+                let cap = (limits.connections as usize)
+                    .saturating_mul(4)
+                    .clamp(4096, 65_536);
+                Mutex::new(PeerRateTable::new(cap))
+            }),
+            has_pool_maintenance: AtomicBool::new(
+                !generation.decay_pools.is_empty() || !generation.reusable_raw_pools.is_empty(),
+            ),
             limits: limits.clone(),
             stop: CancellationToken::new(),
             stats: CachePadded(Counters::default()),
+            errors: metrics::ErrorRing::default(),
             dropped_logs,
             file_logs: file_log::LogHub::new(),
             workers: (0..generation.config.runtime().frontend_workers)
@@ -1140,7 +1255,18 @@ impl State {
     }
     fn acquire_peer_connection(&self, ip: PeerKey) -> Result<Arc<Peer>, StatusCode> {
         let mut peers = self.peers.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = peers.entry(ip).or_insert_with(|| Arc::new(Peer::default()));
+        let entry = peers.entry(ip).or_insert_with(|| {
+            let rate = self.peer_rates.as_ref().map(|table| {
+                table
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_or_insert(ip)
+            });
+            Arc::new(Peer {
+                rate,
+                ..Peer::default()
+            })
+        });
         let current = entry.connections.load(Ordering::SeqCst);
         if current >= self.limits.per_peer_connections {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -1251,6 +1377,7 @@ impl State {
                     .saturating_sub(budget.available_permits() as u64)
             }),
             http2_upload_growth_skipped: load(&self.stats.0.http2_upload_growth_skipped),
+            http2_glitch_closes: load(&self.stats.0.http2_glitch_closes),
             idle_pool_retirements: load(&self.stats.0.idle_pool_retirements),
             spool_reserved_bytes: self
                 .limits
@@ -1401,6 +1528,10 @@ struct RequestLease {
     bytes: u64,
     committed: bool,
     complete: bool,
+    term: metrics::TerminationState,
+    queue_us: Option<u64>,
+    connect_us: Option<u64>,
+    ttfb_us: Option<u64>,
     started: Option<std::time::Instant>,
     file_access: Option<Box<file_log::PendingAccess>>,
     fpm_rejection: std::cell::Cell<Option<fpm::Rejection>>,
@@ -1417,6 +1548,10 @@ impl RequestLease {
     #[inline]
     pub(super) fn is_committed(&self) -> bool {
         self.committed
+    }
+    #[inline]
+    pub(super) fn set_term(&mut self, cause: metrics::TermCause, phase: metrics::TermPhase) {
+        self.term = metrics::TerminationState::new(cause, phase);
     }
 }
 impl Drop for RequestLease {
@@ -1445,9 +1580,28 @@ impl Drop for RequestLease {
             counter.fetch_add(1, Ordering::Relaxed);
         }
         if let Some(started) = self.started {
-            tracing::info!(target: "zubio", event = "request", request_id = self.id, generation = self.generation,
-                site = self.site, status = self.status, body_bytes_submitted = self.bytes, complete = self.complete,
-                elapsed_us = started.elapsed().as_micros() as u64);
+            let term = if self.term.is_default() {
+                metrics::TerminationState::infer(self.status, self.complete)
+            } else {
+                self.term
+            };
+            let code_bytes = term.as_bytes();
+            let code = std::str::from_utf8(&code_bytes).unwrap_or("--");
+            tracing::info!(
+                target: "zubio",
+                event = "request",
+                request_id = self.id,
+                generation = self.generation,
+                site = self.site,
+                status = self.status,
+                term = code,
+                body_bytes_submitted = self.bytes,
+                complete = self.complete,
+                elapsed_us = started.elapsed().as_micros() as u64,
+                queue_us = self.queue_us,
+                connect_us = self.connect_us,
+                ttfb_us = self.ttfb_us,
+            );
         }
         if let Some(pending) = &self.file_access {
             self.state.file_logs.emit_request(
@@ -1495,6 +1649,7 @@ struct RequestContext {
     uri: Uri,
     headers: HeaderMap,
     validated_authority: Option<String>,
+    informational: Option<tokio::sync::mpsc::Sender<HeaderMap>>,
     secure: bool,
     lease: RequestLease,
 }
@@ -1508,6 +1663,10 @@ impl RequestContext {
                 .and_then(|routes| routes.get(route))
                 .copied()
         })
+    }
+
+    pub(super) fn abort_on_close(&self) -> bool {
+        self.route_flags().is_some_and(|flags| flags.abort_on_close)
     }
 
     fn response_timeout(&self) -> Duration {
@@ -2212,10 +2371,25 @@ impl RequestContext {
                 None
             };
             if let Some(length) = cl_value {
+                let bytes = length.as_bytes();
                 if cl_count > 1
-                    || length.is_empty()
-                    || !length.as_bytes().iter().all(u8::is_ascii_digit)
+                    || bytes.is_empty()
+                    || !bytes.iter().all(u8::is_ascii_digit)
+                    || (bytes.len() > 1 && bytes[0] == b'0')
                 {
+                    state.errors.record(
+                        metrics::ErrorDirection::ClientRequest,
+                        if version == Version::HTTP_2 {
+                            "http2"
+                        } else {
+                            "http1"
+                        },
+                        400,
+                        Some(site_index),
+                        client_ip,
+                        "invalid_content_length",
+                        bytes,
+                    );
                     return Err(fail(
                         StatusCode::BAD_REQUEST,
                         response_policy,
@@ -2289,6 +2463,20 @@ impl RequestContext {
                     })?)
                 } else {
                     let rejected = &state.stats.0.admission_rejections;
+                    if let Err(status) =
+                        peer_slot.try_acquire_request_rate(limits.per_peer_requests_per_second)
+                    {
+                        rejected
+                            .per_peer_request_rate
+                            .fetch_add(1, Ordering::Relaxed);
+                        return Err(fail(
+                            status,
+                            response_policy,
+                            policy_route,
+                            policy_agent,
+                            policy_private,
+                        ));
+                    }
                     state.try_acquire_request().map_err(|s| {
                         rejected.active_requests.fetch_add(1, Ordering::Relaxed);
                         fail(
@@ -2411,6 +2599,10 @@ impl RequestContext {
                 bytes: 0,
                 committed: false,
                 complete: false,
+                term: metrics::TerminationState::default(),
+                queue_us: None,
+                connect_us: None,
+                ttfb_us: None,
                 started,
                 file_access,
                 fpm_rejection: std::cell::Cell::new(None),
@@ -2504,6 +2696,7 @@ impl RequestContext {
             version,
             uri,
             headers,
+            informational: None,
             secure: sni.is_some(),
             lease,
         };
@@ -3041,6 +3234,7 @@ async fn serve(
         }
         socket.set_reuse_address(true)?;
         socket.set_nonblocking(true)?;
+        tcp::configure_listener(&socket);
         socket.bind(&listener.address.into()).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -3114,7 +3308,17 @@ async fn serve(
                 let mut guard = retired.lock().await;
                 let _ = reopen_logs(&state, &mut guard).await;
             }
-            _ = session_cleanup.tick(), if cleanup_sessions => sessions.sweep(),
+            _ = session_cleanup.tick(), if cleanup_sessions || state.has_pool_maintenance.load(Ordering::Relaxed) || state.peer_rates.is_some() => {
+                if cleanup_sessions {
+                    sessions.sweep();
+                }
+                if state.has_pool_maintenance.load(Ordering::Relaxed) {
+                    pressure::sweep_pools(&state);
+                }
+                if let Some(rates) = &state.peer_rates {
+                    rates.lock().unwrap_or_else(|p| p.into_inner()).sweep();
+                }
+            }
             Some(_) = control_tasks.join_next(), if !control_tasks.is_empty() => {}
             accepted = async { control_backoff.wait().await; control.listener.accept().await } => {
                 if let Err(error) = &accepted {
@@ -3151,7 +3355,7 @@ async fn serve(
                     control_tasks.spawn_local(async move {
                         let _permit = permit;
                         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                        let mut command = [0; 16];
+                        let mut command = [0; 256];
                         let result = tokio::time::timeout(Duration::from_secs(2), async {
                             let mut n = 0;
                             loop {
@@ -3169,6 +3373,12 @@ async fn serve(
                         let response = match result {
                             Ok(Ok(n)) if &command[..n] == b"status\n" => {
                                 state.status().encoded().unwrap_or_else(|_| b"{\"error\":\"status overflow\"}".to_vec())
+                            }
+                            Ok(Ok(n)) if &command[..n] == b"errors\n" => {
+                                state.errors.snapshot().encoded().unwrap_or_else(|_| b"{\"error\":\"errors overflow\"}".to_vec())
+                            }
+                            Ok(Ok(n)) if command[..n].starts_with(b"balancer ") => {
+                                control_balancer(&state, &command[..n])
                             }
                             Ok(Ok(n)) if &command[..n] == b"reload\n" => {
                                 let mut guard = retired.lock().await;
@@ -3216,6 +3426,45 @@ async fn serve(
         return Err(failure("frontend worker terminated unexpectedly"));
     }
     Ok(())
+}
+
+#[cold]
+fn control_balancer(state: &State, raw: &[u8]) -> Vec<u8> {
+    let Ok(line) = std::str::from_utf8(raw) else {
+        return b"{\"updated\":false,\"error\":\"invalid utf8\"}".to_vec();
+    };
+    let parts: Vec<&str> = line.trim_end_matches('\n').split(' ').collect();
+    if !(4..=5).contains(&parts.len()) || parts[0] != "balancer" {
+        return b"{\"updated\":false,\"error\":\"invalid balancer command\"}".to_vec();
+    }
+    let group_name = parts[1];
+    let target = parts[2];
+    let enabled = match parts[3] {
+        "enable" => true,
+        "disable" => false,
+        _ => return b"{\"updated\":false,\"error\":\"state must be enable or disable\"}".to_vec(),
+    };
+    let weight = match parts.get(4) {
+        Some(raw_w) => match raw_w.parse::<u16>() {
+            Ok(w) if (1..=1000).contains(&w) && w.to_string() == *raw_w => Some(w),
+            _ => return b"{\"updated\":false,\"error\":\"weight must be 1..1000\"}".to_vec(),
+        },
+        None => None,
+    };
+    let generation = state.generation();
+    let Some(group) = generation.named_balancers.get(group_name) else {
+        return b"{\"updated\":false,\"error\":\"unknown balancer\"}".to_vec();
+    };
+    match group.administer_by_target(target, enabled, weight) {
+        Ok(snapshot) => serde_json::to_vec(&serde_json::json!({
+            "updated": true,
+            "generation": generation.id,
+            "group": group_name,
+            "member": snapshot,
+        }))
+        .unwrap_or_else(|_| b"{\"updated\":false,\"error\":\"encode failed\"}".to_vec()),
+        Err(_) => b"{\"updated\":false,\"error\":\"invalid member or weight\"}".to_vec(),
+    }
 }
 
 fn live_generation_ids(retired: &[std::sync::Weak<Generation>], current_id: u64) -> Vec<u64> {
@@ -3326,9 +3575,19 @@ async fn reload(
         .file_logs
         .activate(candidate.id, candidate_log_files, retain_ids)
         .await?;
+    for (name, group) in &candidate.named_balancers {
+        if let Some(previous) = current.named_balancers.get(name) {
+            group.carry_over_from(previous);
+        }
+    }
     candidate.start_health(state);
     let new_id = candidate.id;
+    let has_maintenance =
+        !candidate.decay_pools.is_empty() || !candidate.reusable_raw_pools.is_empty();
     *state.generation.write().unwrap_or_else(|p| p.into_inner()) = candidate;
+    state
+        .has_pool_maintenance
+        .store(has_maintenance, Ordering::Release);
     state.generation_id.0.store(new_id, Ordering::Release);
     current.retired.cancel();
     retired.push(Arc::downgrade(&current));
@@ -3399,7 +3658,11 @@ async fn accept(
                 let endpoints = SocketIdentity {peer: std::net::SocketAddr::new(peer,remote.port()),local,listener:index};
                 let lease = match state.connection(peer) {
                     Ok(lease) => lease,
-                    Err(_) => { state.stats.0.rejected.fetch_add(1, Ordering::Relaxed); continue; }
+                    Err(_) => {
+                        tcp::abort_close(&socket);
+                        state.stats.0.rejected.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
                 };
                 let handoff = workers::Socket { socket, endpoints, listener: index, generation: state.generation(), lease, accepted_at };
                 if dispatcher.dispatch(handoff) {

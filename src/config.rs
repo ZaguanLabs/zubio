@@ -9,7 +9,7 @@ mod tls_crypto;
 mod tls_sessions;
 mod tunnel;
 mod url_access;
-pub use balancer::{Balancer, BalancerMember, HealthCheck, HealthMethod};
+pub use balancer::{BalancePolicy, Balancer, BalancerMember, HealthCheck, HealthMethod};
 pub use fastcgi_environment::FastcgiEnvironment;
 pub(crate) use fastcgi_rewrite::CompiledRewrite;
 pub use fastcgi_rewrite::FastcgiRewrite;
@@ -91,6 +91,10 @@ pub struct ProxyMimeTable {
     pub types: BTreeMap<String, String>,
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
@@ -103,9 +107,15 @@ pub struct Limits {
     pub idle_pool_pressure: bool,
     pub per_peer_connections: u32,
     pub per_peer_requests: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub per_peer_requests_per_second: u32,
     pub per_peer_handshakes: u32,
     pub handshakes: u32,
     pub http2_streams_per_connection: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub http2_min_streams_per_connection: u32,
+    pub http2_max_glitches: u32,
+    pub http2_max_total_streams: u32,
     pub http2_upload_window_bytes: u32,
     pub http2_upload_budget_bytes: u64,
     pub header_bytes: u32,
@@ -159,9 +169,13 @@ impl Default for Limits {
             idle_pool_pressure: false,
             per_peer_connections: 32,
             per_peer_requests: 32,
+            per_peer_requests_per_second: 0,
             per_peer_handshakes: 4,
             handshakes: 128,
             http2_streams_per_connection: 16,
+            http2_min_streams_per_connection: 0,
+            http2_max_glitches: 32,
+            http2_max_total_streams: 0,
             http2_upload_window_bytes: 0,
             http2_upload_budget_bytes: 0,
             header_bytes: 32768,
@@ -474,7 +488,13 @@ impl<'de> Deserialize<'de> for Endpoint {
 #[serde(deny_unknown_fields, default)]
 pub struct Pool {
     pub connections: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_connections: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_connections: Option<u32>,
     pub idle_connections: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_decay_seconds: Option<u32>,
     pub waiting_requests: u32,
     pub wait_timeout_seconds: u32,
     pub connect_timeout_seconds: u32,
@@ -491,7 +511,10 @@ impl Default for Pool {
     fn default() -> Self {
         Self {
             connections: 32,
+            min_connections: None,
+            full_connections: None,
             idle_connections: 8,
+            idle_decay_seconds: None,
             waiting_requests: 32,
             wait_timeout_seconds: 5,
             connect_timeout_seconds: 5,
@@ -883,6 +906,11 @@ pub enum Handler {
         /// Replace the matched route prefix with this upstream path prefix.
         path_prefix: Option<String>,
         reverse: Vec<ProxyReverse>,
+        /// Opt-in: cancel in-flight upstream work immediately when an HTTP/1.1
+        /// client closes its socket before receiving the response.
+        abort_on_close: bool,
+        /// Handling of client request headers whose names contain underscores.
+        underscore_headers: UnderscoreHeaders,
     },
     /// Complete application policy and namespace remain at a private Apache backend.
     ApacheFallback {
@@ -910,6 +938,11 @@ pub enum Handler {
         response_buffering: Option<FastcgiResponseBuffering>,
         path_info: bool,
         authorization: bool,
+        /// Opt-in: cancel in-flight PHP-FPM work immediately when an HTTP/1.1
+        /// client closes its socket before receiving the response.
+        abort_on_close: bool,
+        /// Handling of client request headers whose names contain underscores.
+        underscore_headers: UnderscoreHeaders,
     },
     Deny,
     /// Fixed bounded local status response (200, 204, 403, 404, 410, 413, 503).
@@ -965,6 +998,17 @@ impl Handler {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+/// Policy for client request header names containing underscores (`_`), which
+/// CGI/WSGI/PHP backends fold onto hyphenated names (`HTTP_*`).
+pub enum UnderscoreHeaders {
+    #[default]
+    Allow,
+    Strip,
+    Reject,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1791,11 +1835,22 @@ impl ValidatedConfig {
             || l.connections > 100000
             || l.active_requests > 100000
             || l.upstream_connections > 100000
+            || l.per_peer_requests_per_second > 1_000_000
             || l.buffered_bytes > 1024 * 1024 * 1024 * 1024
         {
             add(
                 "E_LIMIT_RANGE",
-                "protocol limits exceed supported ranges (headers 1..512 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1 TiB buffer budget)",
+                "protocol limits exceed supported ranges (headers 1..512 KiB/96 fields, streams 16 KiB..1 MiB, at most 100000 connections/requests, 1000000 per-peer req/s, 1 TiB buffer budget)",
+                0..0,
+            );
+        }
+        if l.http2_max_glitches > 10_000
+            || l.http2_max_total_streams > 1_000_000
+            || l.http2_min_streams_per_connection > l.http2_streams_per_connection
+        {
+            add(
+                "E_HTTP2_LIMIT",
+                "http2_max_glitches must be 0..10000, http2_max_total_streams must be 0..1000000, and http2_min_streams_per_connection must not exceed http2_streams_per_connection",
                 0..0,
             );
         }
@@ -1949,11 +2004,23 @@ impl ValidatedConfig {
                     entry.span(),
                 );
             }
+            let dynamic_pool_invalid = match (p.min_connections, p.full_connections) {
+                (None, None) => false,
+                (Some(min), Some(full)) => {
+                    min == 0 || min > p.connections || full == 0 || full > l.active_requests
+                }
+                _ => true,
+            };
+            let decay_invalid = p.idle_decay_seconds.is_some_and(|secs| {
+                !(1..=3600).contains(&secs) || !p.reuse || p.idle_connections == 0
+            });
             if p.connections == 0
                 || p.connections > l.connections
                 || p.connections > l.upstream_connections
                 || p.idle_connections > p.connections
                 || (!p.reuse && p.idle_connections != 0)
+                || dynamic_pool_invalid
+                || decay_invalid
                 || p.waiting_requests > l.active_requests
                 || [
                     p.wait_timeout_seconds,
@@ -1966,14 +2033,7 @@ impl ValidatedConfig {
             {
                 add(
                     "E_POOL",
-                    "pool limits/timeouts must be positive and fit global budgets; disabled reuse requires zero idle connections",
-                    entry.span(),
-                );
-            }
-            if u.protocol == UpstreamProtocol::Fastcgi && (p.reuse || p.idle_connections != 0) {
-                add(
-                    "E_FCGI_POOL",
-                    "FastCGI requires reuse = false and idle_connections = 0 in this release",
+                    "pool limits/timeouts must be positive and fit global budgets; disabled reuse requires zero idle connections; min_connections/full_connections must be paired and idle_decay_seconds requires reuse and idle connections",
                     entry.span(),
                 );
             }
@@ -2016,6 +2076,7 @@ impl ValidatedConfig {
             if group.members.is_empty()
                 || group.members.len() > 32
                 || member_count > 256
+                || !group.members.iter().any(|member| !member.backup)
                 || group.members.iter().any(|member| {
                     !(1..=1000).contains(&member.weight)
                         || !members.insert(member.upstream.as_str())
@@ -2026,12 +2087,13 @@ impl ValidatedConfig {
             {
                 add(
                     "E_BALANCER_MEMBER",
-                    "balancers require 1..32 unique physical HTTP upstream members with weights 1..1000, at most 256 member references overall; recursive groups are forbidden",
+                    "balancers require 1..32 unique physical HTTP upstream members (at least one non-backup primary) with weights 1..1000, at most 256 member references overall; recursive groups are forbidden",
                     entry.span(),
                 );
             }
             if !(1..=3600).contains(&group.retry_seconds)
                 || !(1..=1000).contains(&group.passive_fails)
+                || group.slowstart_seconds > 3600
                 || group.failure_statuses.len() > 16
                 || !all_unique(&group.failure_statuses)
                 || group
@@ -2041,7 +2103,7 @@ impl ValidatedConfig {
             {
                 add(
                     "E_BALANCER_FAILURE",
-                    "balancer retry must be 1..3600 seconds, passive_fails 1..1000, with at most 16 unique error status codes",
+                    "balancer retry must be 1..3600 seconds, passive_fails 1..1000, slowstart_seconds 0..3600, with at most 16 unique error status codes",
                     entry.span(),
                 );
             }
@@ -2050,6 +2112,13 @@ impl ValidatedConfig {
                     || !(1..=3600).contains(&health.interval_seconds)
                     || !(1..=30).contains(&health.timeout_seconds)
                     || health.timeout_seconds > health.interval_seconds
+                    || health.fast_interval_seconds.is_some_and(|fast| {
+                        !(1..=health.interval_seconds).contains(&fast)
+                            || health.timeout_seconds > fast
+                    })
+                    || health
+                        .drain_status
+                        .is_some_and(|code| !(400..=599).contains(&code))
                     || !(1..=10).contains(&health.passes)
                     || !(1..=10).contains(&health.fails)
                     || l.upstream_connections < 2
@@ -2057,7 +2126,7 @@ impl ValidatedConfig {
             }) {
                 add(
                     "E_BALANCER_HEALTH",
-                    "health checks need a canonical local path, interval 1..3600s, timeout 1..30s within interval, pass/fail thresholds 1..10 and at least two upstream slots",
+                    "health checks need a canonical local path, interval 1..3600s, timeout 1..30s within interval/fast_interval, optional drain_status 400..599, pass/fail thresholds 1..10 and at least two upstream slots",
                     entry.span(),
                 );
             }

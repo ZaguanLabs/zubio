@@ -45,6 +45,13 @@ impl FrontendIo {
         matches!(self, Self::Tcp(_))
     }
 
+    fn abort_close(&self) {
+        match self {
+            Self::Tcp(tcp) => super::tcp::abort_close(tcp),
+            Self::Tls(tls) => super::tcp::abort_close(tls.get_ref().0),
+        }
+    }
+
     /// Non-blocking single read into `input` for TCP keep-alive hot bursts.
     /// Returns `None` if TLS (not directly try-readable) or `WouldBlock`.
     fn try_read_tcp(&self, input: &mut BytesMut, limit: usize) -> Option<io::Result<usize>> {
@@ -452,6 +459,15 @@ pub(super) async fn serve(
             Ok(Ok(Some(request))) => request,
             Ok(Ok(None)) => break,
             Ok(Err(status)) => {
+                state.errors.record(
+                    super::metrics::ErrorDirection::ClientRequest,
+                    "http1",
+                    status.as_u16(),
+                    None,
+                    peer.peer.ip(),
+                    "malformed_request_head",
+                    &input,
+                );
                 let pending = super::file_log::PendingAccess::capture_malformed(
                     &generation.file_logs,
                     peer.local.port(),
@@ -463,6 +479,15 @@ pub(super) async fn serve(
                 break;
             }
             Err(_) => {
+                state.errors.record(
+                    super::metrics::ErrorDirection::ClientRequest,
+                    "http1",
+                    408,
+                    None,
+                    peer.peer.ip(),
+                    "header_timeout",
+                    &input,
+                );
                 let pending = super::file_log::PendingAccess::capture_malformed(
                     &generation.file_logs,
                     peer.local.port(),
@@ -565,6 +590,10 @@ pub(super) async fn serve(
             .http1_keepalive_requests
             .is_some_and(|n| served_requests >= u64::from(n));
         if let Some(deadline) = context.tarpit_deadline() {
+            context.lease.set_term(
+                super::metrics::TermCause::Tarpit,
+                super::metrics::TermPhase::Tarpit,
+            );
             return Box::pin(serve_tarpit(
                 &mut io,
                 &codec,
@@ -636,6 +665,7 @@ pub(super) async fn serve(
                 || state.stop.is_cancelled()
                 || generation.retired.is_cancelled();
             let (mut reader, mut writer) = io.split_ref();
+            let abort_on_close = context.abort_on_close();
             if Box::pin(exchange(
                 &mut reader,
                 &mut writer,
@@ -647,6 +677,7 @@ pub(super) async fn serve(
                 ExchangeBehavior {
                     has_body: message_type == MessageType::Payload,
                     close,
+                    abort_on_close,
                 },
             ))
             .await?
@@ -731,18 +762,24 @@ async fn serve_tarpit(
             .headers
             .insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("0"));
     }
-    let (mut reader, mut writer) = io.split_ref();
-    let mut byte = [0];
-    let result = tokio::select! {
-        biased;
-        _ = state.stop.cancelled() => return Ok(()),
-        _ = generation.retired.cancelled() => return Ok(()),
-        result = tokio::time::timeout_at(deadline, send(WriteHalfRef::Split(&mut writer), codec, output, representation, true, state, Some(context))) => result.map(|inner| inner.map(|_| ())),
-        // One byte or EOF cancels; never accumulate unconsumed input.
-        _ = reader.read(&mut byte) => return Ok(()),
+    let result = {
+        let (mut reader, mut writer) = io.split_ref();
+        let mut byte = [0];
+        tokio::select! {
+            biased;
+            _ = state.stop.cancelled() => return Ok(()),
+            _ = generation.retired.cancelled() => return Ok(()),
+            result = tokio::time::timeout_at(deadline, send(WriteHalfRef::Split(&mut writer), codec, output, representation, true, state, Some(context))) => result.map(|inner| inner.map(|_| ())),
+            // One byte or EOF cancels; never accumulate unconsumed input.
+            _ = reader.read(&mut byte) => return Ok(()),
+        }
     };
     context.lease.complete = matches!(result, Ok(Ok(())));
     // Request data is deliberately not consumed; close prevents reuse.
+    // On tarpit deadline expiry, reset the socket to avoid TIME_WAIT buildup.
+    if result.is_err() {
+        io.abort_close();
+    }
     match result {
         Ok(result) => result,
         Err(error) => Err(error.into()),
@@ -764,7 +801,7 @@ async fn serve_websocket(
         tokio::pin!(work);
         tokio::select! {
             result = &mut work => result,
-            result = read_ahead(&mut reader, input, header_limit) => {
+            result = read_ahead(&mut reader, input, header_limit, false) => {
                 result?;
                 work.await
             }
@@ -1002,6 +1039,7 @@ fn convert(mut request: actix_http::Request, previous_proxy: bool) -> Result<Hea
 struct ExchangeBehavior {
     has_body: bool,
     close: bool,
+    abort_on_close: bool,
 }
 enum ExchangeOutcome {
     Sent(io::Result<bool>, bool),
@@ -1015,20 +1053,44 @@ enum InputFailure {
 }
 
 // Observe fatal transport reads without discarding a pipelined request. A clean
-// read EOF is a valid write-half close, so the pending response still completes.
+// read EOF is a valid write-half close by default, so the pending response still
+// completes unless the route opted into `abort_on_close`.
 // When bounded read-ahead fills, ordinary response/queue deadlines remain active.
 async fn read_ahead(
     reader: &mut SplitReader<'_>,
     input: &mut BytesMut,
     limit: usize,
+    abort_on_eof: bool,
 ) -> io::Result<()> {
     while input.len() < limit {
         let count = read_limited(ReadHalfRef::Split(reader), input, limit).await?;
         if count == 0 {
+            if abort_on_eof {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "client closed connection before response",
+                ));
+            }
             break;
         }
     }
     Ok(())
+}
+
+async fn write_early_hints(
+    writer: &mut SplitWriter<'_>,
+    links: &HeaderMap,
+    state: &State,
+) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n");
+    for value in links.get_all(header::LINK) {
+        buf.extend_from_slice(b"link: ");
+        buf.extend_from_slice(value.as_bytes());
+        buf.extend_from_slice(b"\r\n");
+    }
+    buf.extend_from_slice(b"\r\n");
+    write(WriteHalfRef::Split(writer), &buf, state).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1056,12 +1118,32 @@ async fn exchange(
     let body_done = Cell::new(!behavior.has_body);
     let body_limit = context.body_limit;
     let upload_policy = context.upload_policy;
+    let mut info_rx = if context.version == Version::HTTP_11 {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        context.informational = Some(tx);
+        Some(rx)
+    } else {
+        None
+    };
     let outcome = {
         let output = async {
-            let representation = context
-                .representation(Some(upload))
-                .await
-                .unwrap_or_else(empty);
+            let representation = {
+                let rep = context.representation(Some(upload));
+                tokio::pin!(rep);
+                if let Some(rx) = &mut info_rx {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            Some(links) = rx.recv() => {
+                                write_early_hints(writer, &links, state).await?;
+                            }
+                            representation = &mut rep => break representation.unwrap_or_else(empty),
+                        }
+                    }
+                } else {
+                    rep.await.unwrap_or_else(empty)
+                }
+            };
             context.lease.status = representation.status.as_u16();
             let close = behavior.close || representation.close || !body_done.get();
             let close = send(
@@ -1093,9 +1175,14 @@ async fn exchange(
             };
             if matches!(result, Ok(true)) {
                 body_done.set(true);
-                read_ahead(reader, input, state.limits.header_bytes as usize)
-                    .await
-                    .map_err(InputFailure::Reset)?;
+                read_ahead(
+                    reader,
+                    input,
+                    state.limits.header_bytes as usize,
+                    behavior.abort_on_close,
+                )
+                .await
+                .map_err(InputFailure::Reset)?;
             }
             result.map_err(InputFailure::Body)
         };
@@ -1111,7 +1198,17 @@ async fn exchange(
         }
     };
     match outcome {
-        ExchangeOutcome::Reset(error) => Err(error),
+        ExchangeOutcome::Reset(error) => {
+            context.lease.set_term(
+                super::metrics::TermCause::ClientAbort,
+                if context.lease.is_committed() {
+                    super::metrics::TermPhase::Data
+                } else {
+                    super::metrics::TermPhase::Headers
+                },
+            );
+            Err(error)
+        }
         ExchangeOutcome::Sent(result, input_complete) => {
             let close = result?;
             context.lease.complete = true;

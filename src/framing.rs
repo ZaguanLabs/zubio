@@ -20,7 +20,11 @@ pub fn response(headers: &HeaderMap, version: Version) -> Result<Option<u64>, St
     }
     length
         .map(|length| {
-            if length.is_empty() || !length.as_bytes().iter().all(u8::is_ascii_digit) {
+            let bytes = length.as_bytes();
+            if bytes.is_empty()
+                || !bytes.iter().all(u8::is_ascii_digit)
+                || (bytes.len() > 1 && bytes[0] == b'0')
+            {
                 return Err(StatusCode::BAD_GATEWAY);
             }
             length
@@ -30,4 +34,33 @@ pub fn response(headers: &HeaderMap, version: Version) -> Result<Option<u64>, St
                 .ok_or(StatusCode::BAD_GATEWAY)
         })
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::HeaderValue;
+
+    #[test]
+    fn rejects_leading_zero_content_length_and_preserves_zero() {
+        let mut ok_zero = HeaderMap::new();
+        ok_zero.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+        assert_eq!(response(&ok_zero, Version::HTTP_11), Ok(Some(0)));
+
+        let mut ok_ten = HeaderMap::new();
+        ok_ten.insert(header::CONTENT_LENGTH, HeaderValue::from_static("10"));
+        assert_eq!(response(&ok_ten, Version::HTTP_11), Ok(Some(10)));
+
+        for bad in ["00", "01", "0010"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(bad).unwrap_or_else(|_| HeaderValue::from_static("00")),
+            );
+            assert_eq!(
+                response(&headers, Version::HTTP_11),
+                Err(StatusCode::BAD_GATEWAY)
+            );
+        }
+    }
 }

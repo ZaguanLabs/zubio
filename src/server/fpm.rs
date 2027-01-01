@@ -17,13 +17,14 @@ use std::{
         Arc,
         atomic::{AtomicU16, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
-use tokio::io::{AsyncWrite, ReadHalf};
+use tokio::io::{AsyncWrite, ReadHalf, WriteHalf};
 use tokio_util::sync::CancellationToken;
 
 use super::{RequestContext, State, proxy, seconds};
@@ -162,7 +163,7 @@ struct FpmErrorLogTarget {
 }
 
 struct Writing {
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<Option<WriteHalf<proxy::Tracked>>>>,
     error: Arc<AtomicU16>,
     failed: CancellationToken,
     ended: CancellationToken,
@@ -172,7 +173,9 @@ struct Writing {
 }
 impl Drop for Writing {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
         let bytes = self.stderr.load(Ordering::Relaxed);
         if bytes > 0 {
             tracing::warn!(target: "zubio", event = "fpm_stderr", request_id = self.request_id, bytes);
@@ -197,7 +200,8 @@ async fn write_input<W: AsyncWrite + Unpin>(
     length: u64,
     input: Input,
     state: Arc<State>,
-) -> io::Result<()> {
+    keep_conn: bool,
+) -> io::Result<Option<W>> {
     let pairs: Vec<_> = params
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_slice()))
@@ -227,7 +231,12 @@ async fn write_input<W: AsyncWrite + Unpin>(
             writer.write(&bytes).await?;
         },
     }
-    writer.finish().await
+    writer.finish().await?;
+    Ok(if keep_conn {
+        writer.into_inner_if_complete()
+    } else {
+        None
+    })
 }
 
 async fn next(
@@ -260,15 +269,49 @@ fn terminal(event: Event) -> io::Result<()> {
 }
 
 struct Output {
-    reader: ResponseReader<ReadHalf<proxy::Tracked>>,
+    reader: Option<ResponseReader<ReadHalf<proxy::Tracked>>>,
     writing: Writing,
     initial: VecDeque<Bytes>,
     expected: Option<u64>,
     received: u64,
     complete: bool,
+    keep_conn: bool,
     pool: Arc<proxy::Pool>,
 }
 impl Output {
+    async fn try_recycle(&mut self) {
+        if !self.keep_conn || self.writing.failed.is_cancelled() {
+            return;
+        }
+        let Some(mut task) = self.writing.task.take() else {
+            return;
+        };
+        let write_half = if self.writing.ended.is_cancelled() {
+            (&mut task).await.ok().flatten()
+        } else {
+            match tokio::time::timeout(Duration::from_millis(5), &mut task).await {
+                Ok(Ok(half)) => half,
+                Ok(Err(_)) => None,
+                Err(_) => {
+                    task.abort();
+                    let _ = task.await;
+                    None
+                }
+            }
+        };
+        let Some(write_half) = write_half else {
+            return;
+        };
+        let Some(reader) = self.reader.take() else {
+            return;
+        };
+        let Some(read_half) = reader.into_inner_if_clean() else {
+            return;
+        };
+        let tracked = read_half.unsplit(write_half);
+        self.pool.release_raw(tracked);
+    }
+
     async fn chunk(&mut self) -> io::Result<Option<Bytes>> {
         if self.complete {
             return Ok(None);
@@ -277,7 +320,10 @@ impl Output {
             let bytes = if let Some(bytes) = self.initial.pop_front() {
                 bytes
             } else {
-                match next(&mut self.reader, &self.writing).await? {
+                let Some(reader) = self.reader.as_mut() else {
+                    return Err(super::failure("FastCGI reader unavailable"));
+                };
+                match next(reader, &self.writing).await? {
                     Event::Stdout(bytes) => bytes,
                     event @ Event::End { .. } => {
                         terminal(event)?;
@@ -286,6 +332,7 @@ impl Output {
                         }
                         self.complete = true;
                         self.pool.complete_raw();
+                        self.try_recycle().await;
                         return Ok(None);
                     }
                     _ => continue,
@@ -427,6 +474,7 @@ pub(super) async fn respond(
     } else {
         admit.await?
     };
+    let keep_conn = pool.has_idle_reuse();
     let activity = io.activity();
     let (reader, writer) = tokio::io::split(io);
     let options = Options::new(
@@ -446,19 +494,25 @@ pub(super) async fn respond(
         let ended = ended.clone();
         let state = state.clone();
         tokio::spawn(async move {
-            if let Err(failure) = write_input(
-                RequestWriter::new(writer, options),
+            let result = write_input(
+                RequestWriter::new(writer, options).with_keep_conn(keep_conn),
                 params,
                 length,
                 input,
                 state,
+                keep_conn,
             )
-            .await
-            {
-                error.store(status(&failure).as_u16(), Ordering::Release);
-                failed_upload.cancel();
-            }
+            .await;
+            let write_half = match result {
+                Ok(half) => half,
+                Err(failure) => {
+                    error.store(status(&failure).as_u16(), Ordering::Release);
+                    failed_upload.cancel();
+                    None
+                }
+            };
             ended.cancel();
+            write_half
         })
     };
     let file_error = context
@@ -476,7 +530,7 @@ pub(super) async fn respond(
             })
         });
     let writing = Writing {
-        task: writing,
+        task: Some(writing),
         error,
         failed: failed_upload,
         ended,
@@ -538,12 +592,13 @@ pub(super) async fn respond(
         return Err(StatusCode::BAD_GATEWAY);
     }
     let mut output = Output {
-        reader,
+        reader: Some(reader),
         writing,
         initial: initial.into(),
         expected: if metadata_only { None } else { head.length },
         received: 0,
         complete: false,
+        keep_conn,
         pool: pool.clone(),
     };
     if no_body {
@@ -565,8 +620,10 @@ pub(super) async fn respond(
         .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
         .map_err(|error| status(&error))?;
         if buffered.is_some() {
-            output.writing.task.abort();
-            let _ = (&mut output.writing.task).await;
+            if let Some(task) = output.writing.task.take() {
+                task.abort();
+                let _ = task.await;
+            }
             drop(output);
         }
         if metadata_only && let Some(length) = head.length {
@@ -595,9 +652,12 @@ pub(super) async fn respond(
             while let Some(bytes) = output.chunk().await.map_err(|error| status(&error))? {
                 buffer = buffer.append(context, bytes).await?;
             }
-            // End both physical halves before handing the response to the slow reader.
-            output.writing.task.abort();
-            let _ = (&mut output.writing.task).await;
+            // End both physical halves (or complete recycle) before handing the
+            // buffered response to a potentially slow client reader.
+            if let Some(task) = output.writing.task.take() {
+                task.abort();
+                let _ = task.await;
+            }
             drop(output);
             buffer.finish(state).await
         };

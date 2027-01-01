@@ -100,6 +100,7 @@ enum InputState {
 pub struct RequestWriter<W> {
     io: W,
     options: Options,
+    keep_conn: bool,
     state: InputState,
 }
 
@@ -108,8 +109,22 @@ impl<W: AsyncWrite + Unpin> RequestWriter<W> {
         Self {
             io,
             options,
+            keep_conn: false,
             state: InputState::New,
         }
+    }
+
+    /// Opt into setting `FCGI_KEEP_CONN` on `BEGIN_REQUEST` for sequential
+    /// (non-multiplexed, request ID 1) connection reuse.
+    #[must_use]
+    pub fn with_keep_conn(mut self, keep_conn: bool) -> Self {
+        self.keep_conn = keep_conn;
+        self
+    }
+
+    /// Return the underlying write half only when `finish()` completed cleanly.
+    pub fn into_inner_if_complete(self) -> Option<W> {
+        matches!(self.state, InputState::Complete).then_some(self.io)
     }
 
     /// Validate and encode at most 128 unique environment pairs, bounded to
@@ -135,7 +150,11 @@ impl<W: AsyncWrite + Unpin> RequestWriter<W> {
         let chunk_max = self.options.capacity.min(u16::MAX as usize);
         let param_chunks = encoded.len().div_ceil(chunk_max.max(1));
         let mut frame = Vec::with_capacity(16 + encoded.len() + (param_chunks + 1) * 8);
-        append_record(&mut frame, BEGIN, &[0, 1, 0, 0, 0, 0, 0, 0])?;
+        append_record(
+            &mut frame,
+            BEGIN,
+            &[0, 1, u8::from(self.keep_conn), 0, 0, 0, 0, 0],
+        )?;
         for chunk in encoded.chunks(chunk_max) {
             append_record(&mut frame, PARAMS, chunk)?;
         }
@@ -336,6 +355,13 @@ impl<R: AsyncRead + Unpin> ResponseReader<R> {
     // Share physical I/O progress only while the application can wait for input.
     pub(crate) fn share_progress(&mut self, activity: Option<Arc<ActivityClock>>) {
         self.activity = activity;
+    }
+
+    /// Return the underlying read half only when `END_REQUEST` was cleanly
+    /// consumed with zero unread buffered bytes and no framing error.
+    pub fn into_inner_if_clean(self) -> Option<R> {
+        (self.finished && !self.failed && self.record.is_none() && self.read_buf.is_empty())
+            .then_some(self.io)
     }
 
     pub async fn next(&mut self) -> io::Result<Option<Event>> {
@@ -944,6 +970,73 @@ mod tests {
             ResponseReader::new(client, Options::new(16, Duration::from_millis(150))?, 0)?;
         assert!(matches!(reader.next().await?, Some(Event::End { .. })));
         task.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn keep_conn_sets_begin_flag_and_recycles_clean_halves_sequentially() -> Result {
+        let (client, mut peer) = tokio::io::duplex(4096);
+        let backend = tokio::spawn(async move {
+            for seq in 1u8..=2 {
+                let mut hdr = [0u8; 8];
+                peer.read_exact(&mut hdr).await?;
+                assert_eq!(hdr[1], BEGIN);
+                let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
+                let mut body = vec![0u8; len];
+                peer.read_exact(&mut body).await?;
+                assert_eq!(body, [0, 1, 1, 0, 0, 0, 0, 0]);
+                // Drain PARAMS and STDIN records until empty STDIN.
+                loop {
+                    peer.read_exact(&mut hdr).await?;
+                    let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
+                    let pad = usize::from(hdr[6]);
+                    let mut discard = vec![0u8; len + pad];
+                    peer.read_exact(&mut discard).await?;
+                    if hdr[1] == STDIN && len == 0 {
+                        break;
+                    }
+                }
+                let payload = format!("resp-{seq}");
+                let mut wire =
+                    response_record(STDOUT, 1, payload.as_bytes(), 0).map_err(io::Error::other)?;
+                wire.extend(response_record(STDOUT, 1, b"", 0).map_err(io::Error::other)?);
+                wire.extend(response_record(END, 1, &[0; 8], 0).map_err(io::Error::other)?);
+                peer.write_all(&wire).await?;
+            }
+            Ok::<_, io::Error>(())
+        });
+
+        let mut stream = client;
+        for seq in 1u8..=2 {
+            let (r, w) = tokio::io::split(stream);
+            let mut writer = RequestWriter::new(w, options(1024)?).with_keep_conn(true);
+            let mut reader = ResponseReader::new(r, options(1024)?, 0)?;
+            writer.start(&[("CONTENT_LENGTH", b"0")], 0).await?;
+            writer.finish().await?;
+            let w_back = writer
+                .into_inner_if_complete()
+                .ok_or("writer should yield inner half after clean finish")?;
+            let mut out = Vec::new();
+            while let Some(event) = reader.next().await? {
+                if let Event::Stdout(bytes) = event {
+                    out.extend_from_slice(&bytes);
+                }
+            }
+            assert_eq!(out, format!("resp-{seq}").as_bytes());
+            let r_back = reader
+                .into_inner_if_clean()
+                .ok_or("reader should yield inner half after clean END_REQUEST")?;
+            stream = r_back.unsplit(w_back);
+        }
+        backend.await??;
+
+        // Incomplete writer or reader must refuse to yield inner halves.
+        let (c2, _p2) = tokio::io::duplex(256);
+        let (r2, w2) = tokio::io::split(c2);
+        let writer = RequestWriter::new(w2, options(256)?).with_keep_conn(true);
+        assert!(writer.into_inner_if_complete().is_none());
+        let reader = ResponseReader::new(r2, options(256)?, 0)?;
+        assert!(reader.into_inner_if_clean().is_none());
         Ok(())
     }
 }

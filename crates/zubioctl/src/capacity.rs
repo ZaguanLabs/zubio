@@ -76,6 +76,17 @@ pub fn diagnose(status: &serde_json::Value, mut out: impl io::Write) -> io::Resu
             writeln!(out, "{count:>10}  {resource} ({name})")?;
         }
     }
+    if let Some(rate_count) = counts
+        .get("per_peer_request_rate")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&v| v > 0)
+    {
+        any = true;
+        writeln!(
+            out,
+            "{rate_count:>10}  request rate limit for one peer (per_peer_request_rate)"
+        )?;
+    }
     if !any {
         writeln!(out, "No failures at the monitored admission steps.")?;
     }

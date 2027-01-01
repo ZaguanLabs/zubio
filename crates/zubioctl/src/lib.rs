@@ -23,6 +23,39 @@ pub fn reopen_logs(path: &Path) -> io::Result<serde_json::Value> {
     send_control(path, b"reopen-logs\n")
 }
 
+/// Inspect recent bounded malformed client request and upstream response
+/// snapshots captured in memory by the running daemon.
+pub fn errors(path: &Path) -> io::Result<serde_json::Value> {
+    send_control(path, b"errors\n")
+}
+
+/// Enable, disable, or reweight a balancer member on the running generation
+/// over the private control socket.
+pub fn balancer(
+    path: &Path,
+    group: &str,
+    member: &str,
+    enabled: bool,
+    weight: Option<u16>,
+) -> io::Result<serde_json::Value> {
+    if group.is_empty()
+        || member.is_empty()
+        || group.bytes().any(|b| !b.is_ascii_graphic())
+        || member.bytes().any(|b| !b.is_ascii_graphic())
+    {
+        return Err(failure("invalid balancer group or member identifier"));
+    }
+    let state = if enabled { "enable" } else { "disable" };
+    let line = match weight {
+        Some(w) => format!("balancer {group} {member} {state} {w}\n"),
+        None => format!("balancer {group} {member} {state}\n"),
+    };
+    if line.len() > 256 {
+        return Err(failure("control command exceeds length limit"));
+    }
+    send_control(path, line.as_bytes())
+}
+
 fn send_control(path: &Path, command: &[u8]) -> io::Result<serde_json::Value> {
     use std::{
         io::{Read, Write},

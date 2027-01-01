@@ -43,6 +43,13 @@ pub(super) struct Snapshot {
 }
 
 impl Stats {
+    #[inline]
+    fn load(&self) -> usize {
+        self.active
+            .load(Ordering::Relaxed)
+            .saturating_add(self.queued.load(Ordering::Relaxed))
+    }
+
     pub(super) fn snapshot(&self, id: usize) -> Snapshot {
         Snapshot {
             id,
@@ -126,9 +133,55 @@ pub(super) struct Dispatcher {
 
 impl Dispatcher {
     pub(super) fn dispatch(&self, socket: Socket) -> bool {
-        let first = self.next.fetch_add(1, Ordering::Relaxed) % self.senders.len();
-        for offset in 0..self.senders.len() {
-            let index = (first + offset) % self.senders.len();
+        let count = self.senders.len();
+        if count == 1 {
+            if let Ok(permit) = self.senders[0].try_reserve() {
+                let admission = Admission::queued(self.stats[0].clone());
+                permit.send(Handoff { socket, admission });
+                return true;
+            }
+            super::tcp::abort_close(&socket.socket);
+            return false;
+        }
+
+        let seq = self.next.fetch_add(1, Ordering::Relaxed);
+        let first = seq % count;
+        // Prefer the least-loaded worker (`active + queued`) using a full scan
+        // for small worker pools and Power-of-Two-Choices for larger pools,
+        // falling back to a ring scan if the preferred queue is full.
+        let preferred = if count <= 8 {
+            let mut best_idx = first;
+            let mut best_load = self.stats[first].load();
+            for offset in 1..count {
+                let idx = (first + offset) % count;
+                let load = self.stats[idx].load();
+                if load < best_load {
+                    best_load = load;
+                    best_idx = idx;
+                }
+            }
+            best_idx
+        } else {
+            let step = (seq / count) % (count - 1) + 1;
+            let second = (first + step) % count;
+            if self.stats[second].load() < self.stats[first].load() {
+                second
+            } else {
+                first
+            }
+        };
+
+        if let Ok(permit) = self.senders[preferred].try_reserve() {
+            let admission = Admission::queued(self.stats[preferred].clone());
+            permit.send(Handoff { socket, admission });
+            return true;
+        }
+
+        for offset in 0..count {
+            let index = (first + offset) % count;
+            if index == preferred {
+                continue;
+            }
             if let Ok(permit) = self.senders[index].try_reserve() {
                 let admission = Admission::queued(self.stats[index].clone());
                 permit.send(Handoff { socket, admission });
@@ -136,6 +189,7 @@ impl Dispatcher {
             }
         }
         // Dropping the socket also drops its peer, connection and buffer quotas.
+        super::tcp::abort_close(&socket.socket);
         false
     }
 }
@@ -292,7 +346,11 @@ async fn serve_plain(
     if state.stop.is_cancelled() || generation.retired.is_cancelled() {
         return;
     }
-    let _ = socket.set_nodelay(true);
+    super::tcp::configure_frontend(
+        &socket,
+        state.limits.progress_timeout_seconds,
+        state.limits.stream_buffer_bytes,
+    );
     let deadline = accepted_at + seconds(state.limits.header_timeout_seconds);
     if tokio::time::Instant::now() >= deadline {
         return;
@@ -335,7 +393,11 @@ async fn serve_tls(
     if state.stop.is_cancelled() || generation.retired.is_cancelled() {
         return;
     }
-    let _ = socket.set_nodelay(true);
+    super::tcp::configure_frontend(
+        &socket,
+        state.limits.progress_timeout_seconds,
+        state.limits.stream_buffer_bytes,
+    );
     let deadline = accepted_at + seconds(state.limits.handshake_timeout_seconds);
     if tokio::time::Instant::now() >= deadline {
         return;
@@ -348,6 +410,7 @@ async fn serve_tls(
             .admission_rejections
             .per_peer_handshakes
             .fetch_add(1, Ordering::Relaxed);
+        super::tcp::abort_close(&socket);
         return;
     };
     let Ok(handshake) = state.handshakes.clone().try_acquire_owned() else {
@@ -357,6 +420,7 @@ async fn serve_tls(
             .admission_rejections
             .handshakes
             .fetch_add(1, Ordering::Relaxed);
+        super::tcp::abort_close(&socket);
         return;
     };
     let Some(Some(options)) = generation.tls.get(endpoints.listener) else {
@@ -528,6 +592,20 @@ mod tests {
         let (socket, _client) = fixture.socket()?;
         assert!(!dispatcher.dispatch(socket));
         assert_eq!(fixture.state.status().connections, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn load_aware_dispatch_avoids_busy_worker_when_idle_peer_exists() -> Result {
+        let fixture = Fixture::new(2)?;
+        let (dispatcher, _receivers) = dispatcher(&fixture.state);
+        // Simulate long-lived active connections pinned on worker 0.
+        fixture.state.workers[0].active.store(5, Ordering::Relaxed);
+        let (socket, _client) = fixture.socket()?;
+        assert!(dispatcher.dispatch(socket));
+        assert_eq!(fixture.state.workers[0].snapshot(0).queued, 0);
+        assert_eq!(fixture.state.workers[1].snapshot(1).queued, 1);
+        fixture.state.workers[0].active.store(0, Ordering::Relaxed);
         Ok(())
     }
 

@@ -64,10 +64,23 @@ async fn respond_with(
     } else {
         (&context.generation.pools, &context.generation.balancers)
     };
-    let attempt = balancers
-        .get(&key)
-        .map(|group| group.select())
-        .transpose()?;
+    let state = context.lease.state.clone();
+    let (attempt, group_queue_us) = match balancers.get(&key) {
+        Some(group) => match group.select_ready(&state).await {
+            Ok((attempt, queue_us)) => (Some(attempt), queue_us),
+            Err(status) => {
+                context.lease.set_term(
+                    super::metrics::TermCause::Resource,
+                    super::metrics::TermPhase::Queue,
+                );
+                return Err(status);
+            }
+        },
+        None => (None, None),
+    };
+    if let Some(waited) = group_queue_us {
+        context.lease.queue_us = Some(waited);
+    }
     let pool = attempt
         .as_ref()
         .map(balancer::Attempt::pool)
@@ -92,7 +105,7 @@ async fn respond_on(
     attempt: Option<balancer::Attempt>,
 ) -> Result<Representation, http::StatusCode> {
     use http::{Request, StatusCode, Uri, header};
-    let state = &context.lease.state;
+    let state = context.lease.state.clone();
     let response_timeout = seconds(
         pool.options
             .response_timeout_seconds
@@ -242,21 +255,30 @@ async fn respond_on(
     } else {
         None
     };
+    let underscore_headers = match &route.get_ref().handler {
+        crate::config::Handler::Proxy {
+            underscore_headers, ..
+        } => *underscore_headers,
+        _ => crate::config::UnderscoreHeaders::Allow,
+    };
     let mut request = Request::new(upload);
     *request.method_mut() = context.method.clone();
     *request.uri_mut() = target;
     *request.headers_mut() = headers::request(
         request_headers,
-        if context.validated_authority.is_some() {
-            &public_authority_header
-        } else {
-            &pool.authority_header
+        headers::RequestForward {
+            authority: if context.validated_authority.is_some() {
+                &public_authority_header
+            } else {
+                &pool.authority_header
+            },
+            public_authority,
+            public_authority_header: &public_authority_header,
+            peer: context.client_ip,
+            secure: context.secure,
+            reuse: pool.options.reuse,
+            underscore_headers,
         },
-        public_authority,
-        &public_authority_header,
-        context.client_ip,
-        context.secure,
-        pool.options.reuse,
     )?;
     let strip_authorization = match &route.get_ref().handler {
         crate::config::Handler::Proxy { authorization, .. } => match authorization {
@@ -326,59 +348,220 @@ async fn respond_on(
     let bad_informational = CancellationToken::new();
     let callback_bad = bad_informational.clone();
     let count = std::sync::atomic::AtomicU32::new(0);
+    let info_tx = context.informational.take();
     hyper::ext::on_informational(&mut request, move |response| {
         if count.fetch_add(1, Ordering::Relaxed) >= 8
             || response.headers().contains_key(header::CONTENT_LENGTH)
             || response.headers().contains_key(header::TRANSFER_ENCODING)
         {
             callback_bad.cancel();
+            return;
+        }
+        if response.status() == StatusCode::EARLY_HINTS
+            && let Some(tx) = &info_tx
+            && let Some(links) = extract_early_hints(response.headers())
+        {
+            let _ = tx.try_send(links);
         }
     });
-    let mut lease = pool.acquire(state).await?;
-    let ready = if let Some(ready) = lease.sender()?.ready().now_or_never() {
-        ready.map_err(|_| StatusCode::BAD_GATEWAY)
-    } else {
-        tokio::time::timeout(response_timeout, async {
-            lease
-                .sender()?
-                .ready()
-                .await
-                .map(|_| ())
-                .map_err(|_| StatusCode::BAD_GATEWAY)
-        })
-        .await
-        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+    let slowstart_ratio = attempt
+        .as_ref()
+        .and_then(balancer::Attempt::slowstart_ratio);
+    let mut lease = match pool.acquire_with_scale(&state, slowstart_ratio).await {
+        Ok(lease) => lease,
+        Err(status) => {
+            let (cause, phase) = match status {
+                StatusCode::SERVICE_UNAVAILABLE => (
+                    super::metrics::TermCause::Resource,
+                    super::metrics::TermPhase::Queue,
+                ),
+                StatusCode::GATEWAY_TIMEOUT => (
+                    super::metrics::TermCause::ServerTimeout,
+                    super::metrics::TermPhase::Connect,
+                ),
+                _ => (
+                    super::metrics::TermCause::ServerError,
+                    super::metrics::TermPhase::Connect,
+                ),
+            };
+            context.lease.set_term(cause, phase);
+            return Err(status);
+        }
     };
-    if ready.is_err() {
-        return Err(lease.error_status());
+    let ready = async |lease: &mut pool::Lease| -> Result<(), StatusCode> {
+        let result = if let Some(ready) = lease.sender()?.ready().now_or_never() {
+            ready.map_err(|_| StatusCode::BAD_GATEWAY)
+        } else {
+            tokio::time::timeout(response_timeout, async {
+                lease
+                    .sender()?
+                    .ready()
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| StatusCode::BAD_GATEWAY)
+            })
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        };
+        if result.is_err() {
+            Err(lease.error_status())
+        } else {
+            Ok(())
+        }
+    };
+    if let Err(status) = ready(&mut lease).await {
+        // Recover once if an idle pooled socket closed before any request bytes
+        // were transmitted. Never replay after `send_request` is invoked.
+        if lease.is_reused() {
+            drop(lease);
+            lease = match pool.acquire_fresh(&state, slowstart_ratio).await {
+                Ok(lease) => lease,
+                Err(fresh_status) => {
+                    context.lease.set_term(
+                        if fresh_status == StatusCode::GATEWAY_TIMEOUT {
+                            super::metrics::TermCause::ServerTimeout
+                        } else {
+                            super::metrics::TermCause::ServerError
+                        },
+                        super::metrics::TermPhase::Connect,
+                    );
+                    return Err(fresh_status);
+                }
+            };
+            if let Err(fresh_status) = ready(&mut lease).await {
+                context.lease.set_term(
+                    if fresh_status == StatusCode::GATEWAY_TIMEOUT {
+                        super::metrics::TermCause::ServerTimeout
+                    } else {
+                        super::metrics::TermCause::ServerError
+                    },
+                    super::metrics::TermPhase::Connect,
+                );
+                return Err(fresh_status);
+            }
+        } else {
+            context.lease.set_term(
+                if status == StatusCode::GATEWAY_TIMEOUT {
+                    super::metrics::TermCause::ServerTimeout
+                } else {
+                    super::metrics::TermCause::ServerError
+                },
+                super::metrics::TermPhase::Connect,
+            );
+            return Err(status);
+        }
     }
+    if let Some(pool_wait) = lease.queue_us() {
+        context.lease.queue_us = Some(
+            context
+                .lease
+                .queue_us
+                .unwrap_or(0)
+                .saturating_add(pool_wait),
+        );
+    }
+    context.lease.connect_us = lease.connect_us();
     // This is the single send attempt. Never replay after calling send_request.
     if let Some(attempt) = &attempt {
         attempt.sent();
     }
+    let ttfb_started = tokio::time::Instant::now();
     let response = lease.sender()?.send_request(request);
     tokio::pin!(response);
     let mut response = if let Some(upload_state) = &upload_state {
         tokio::select! {
             biased;
-            _ = bad_informational.cancelled() => return Err(StatusCode::BAD_GATEWAY),
+            _ = bad_informational.cancelled() => {
+                context.lease.set_term(super::metrics::TermCause::ServerError, super::metrics::TermPhase::Headers);
+                state.errors.record(
+                    super::metrics::ErrorDirection::UpstreamResponse,
+                    "http1",
+                    502,
+                    Some(context.site),
+                    context.client_ip,
+                    "invalid_informational_response",
+                    pool.authority.as_bytes(),
+                );
+                return Err(StatusCode::BAD_GATEWAY);
+            }
             response = &mut response => response,
             _ = upload_state.ended.cancelled() => {
                 tokio::select! {
-                    _ = bad_informational.cancelled() => return Err(StatusCode::BAD_GATEWAY),
-                    response = tokio::time::timeout(response_timeout, &mut response) => response.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?,
+                    _ = bad_informational.cancelled() => {
+                        context.lease.set_term(super::metrics::TermCause::ServerError, super::metrics::TermPhase::Headers);
+                        state.errors.record(
+                            super::metrics::ErrorDirection::UpstreamResponse,
+                            "http1",
+                            502,
+                            Some(context.site),
+                            context.client_ip,
+                            "invalid_informational_response",
+                            pool.authority.as_bytes(),
+                        );
+                        return Err(StatusCode::BAD_GATEWAY);
+                    }
+                    response = tokio::time::timeout(response_timeout, &mut response) => match response {
+                        Ok(r) => r,
+                        Err(_) => {
+                            context.lease.set_term(super::metrics::TermCause::ServerTimeout, super::metrics::TermPhase::Headers);
+                            return Err(StatusCode::GATEWAY_TIMEOUT);
+                        }
+                    },
                 }
             }
         }
-        .map_err(|_| lease.error_status())?
+        .map_err(|_| {
+            let status = lease.error_status();
+            context.lease.set_term(
+                if status == StatusCode::GATEWAY_TIMEOUT {
+                    super::metrics::TermCause::ServerTimeout
+                } else {
+                    super::metrics::TermCause::ServerError
+                },
+                super::metrics::TermPhase::Headers,
+            );
+            status
+        })?
     } else {
         tokio::select! {
             biased;
-            _ = bad_informational.cancelled() => return Err(StatusCode::BAD_GATEWAY),
-            response = tokio::time::timeout(response_timeout, &mut response) => response.map_err(|_| StatusCode::GATEWAY_TIMEOUT)?,
+            _ = bad_informational.cancelled() => {
+                context.lease.set_term(super::metrics::TermCause::ServerError, super::metrics::TermPhase::Headers);
+                state.errors.record(
+                    super::metrics::ErrorDirection::UpstreamResponse,
+                    "http1",
+                    502,
+                    Some(context.site),
+                    context.client_ip,
+                    "invalid_informational_response",
+                    pool.authority.as_bytes(),
+                );
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            response = tokio::time::timeout(response_timeout, &mut response) => match response {
+                Ok(r) => r,
+                Err(_) => {
+                    context.lease.set_term(super::metrics::TermCause::ServerTimeout, super::metrics::TermPhase::Headers);
+                    return Err(StatusCode::GATEWAY_TIMEOUT);
+                }
+            },
         }
-        .map_err(|_| lease.error_status())?
+        .map_err(|_| {
+            let status = lease.error_status();
+            context.lease.set_term(
+                if status == StatusCode::GATEWAY_TIMEOUT {
+                    super::metrics::TermCause::ServerTimeout
+                } else {
+                    super::metrics::TermCause::ServerError
+                },
+                super::metrics::TermPhase::Headers,
+            );
+            status
+        })?
     };
+    let ttfb_us = u64::try_from(ttfb_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    pool.record_ttfb(ttfb_us);
+    context.lease.ttfb_us = Some(ttfb_us);
     if let Some(attempt) = &attempt {
         attempt.received();
         attempt.status(response.status());
@@ -409,10 +592,46 @@ async fn respond_on(
         });
     }
     let (head, mut body) = response.into_parts();
-    let length = headers::framing(&head.headers, head.version)?;
+    let length = match headers::framing(&head.headers, head.version) {
+        Ok(length) => length,
+        Err(status) => {
+            context.lease.set_term(
+                super::metrics::TermCause::ServerError,
+                super::metrics::TermPhase::Headers,
+            );
+            state.errors.record(
+                super::metrics::ErrorDirection::UpstreamResponse,
+                "http1",
+                status.as_u16(),
+                Some(context.site),
+                context.client_ip,
+                "ambiguous_response_framing",
+                format!(
+                    "status={} authority={}",
+                    head.status.as_u16(),
+                    pool.authority
+                )
+                .as_bytes(),
+            );
+            return Err(status);
+        }
+    };
     if head.status == StatusCode::NO_CONTENT
         && (length.is_some() || head.headers.contains_key(header::TRANSFER_ENCODING))
     {
+        context.lease.set_term(
+            super::metrics::TermCause::ServerError,
+            super::metrics::TermPhase::Headers,
+        );
+        state.errors.record(
+            super::metrics::ErrorDirection::UpstreamResponse,
+            "http1",
+            502,
+            Some(context.site),
+            context.client_ip,
+            "forbidden_204_payload_headers",
+            pool.authority.as_bytes(),
+        );
         return Err(StatusCode::BAD_GATEWAY);
     }
     let chunked = head
@@ -549,6 +768,36 @@ async fn respond_on(
         payload: Payload::Stream(body.boxed_unsync()),
         close,
     })
+}
+
+/// Extract validated `Link` headers from an upstream `103 Early Hints`
+/// informational response, strictly bounded to at most 16 fields and 8 KiB.
+/// Non-`Link` headers are dropped so hop-by-hop or untrusted fields never leak.
+fn extract_early_hints(headers: &http::HeaderMap) -> Option<http::HeaderMap> {
+    const MAX_LINKS: usize = 16;
+    const MAX_BYTES: usize = 8192;
+    let mut out = http::HeaderMap::new();
+    let mut total = 0usize;
+    for value in headers.get_all(http::header::LINK) {
+        if out.len() >= MAX_LINKS {
+            break;
+        }
+        let len = value.as_bytes().len();
+        if len == 0 || total.saturating_add(len) > MAX_BYTES {
+            continue;
+        }
+        // Reject CTL bytes in forwarded Link headers.
+        if value
+            .as_bytes()
+            .iter()
+            .any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            continue;
+        }
+        total = total.saturating_add(len);
+        out.append(http::header::LINK, value.clone());
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 struct ProxyBody {

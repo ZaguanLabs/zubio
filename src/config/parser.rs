@@ -7,16 +7,17 @@ use std::{
 };
 
 use super::{
-    Access, AccessLogFile, AccessLogFormat, AgentPolicy, Balancer, BalancerMember, BasicAuth,
-    ClientIp, ClientIpHeader, Document, Endpoint, ErrorDocument, FastcgiEnvironment,
+    Access, AccessLogFile, AccessLogFormat, AgentPolicy, BalancePolicy, Balancer, BalancerMember,
+    BasicAuth, ClientIp, ClientIpHeader, Document, Endpoint, ErrorDocument, FastcgiEnvironment,
     FastcgiResponseBuffering, FastcgiRewrite, FastcgiServerName, Handler, HeaderOperation,
     HealthCheck, HealthMethod, HttpProtocols, Limits, Listener, LocalError, Logging, MarkdownHtml,
     MimeMode, Pool, PrefixMatch, ProxyAuthority, ProxyMimeTable, ProxyReverse, ProxyTarget,
     QueryGuard, ReadOnly, RedirectAuthority, RedirectQuery, ResponseHeader, Route, Runtime, Site,
     SiteAccessLog, SiteErrorLog, SiteLimits, Spanned, StaticFallback, StaticRepresentation,
-    TarpitLimits, Tls, TlsCipher, TlsCrypto, TlsSessions, TlsVersions, TunnelKind, UploadOverrides,
-    UploadPolicy, Upstream, UpstreamProtocol, UpstreamTls, UpstreamTunnel, UrlAccess, UrlMatch,
-    UrlRequirement, blocking_tasks, cache_control, frontend_workers, index_files, redirect_status,
+    TarpitLimits, Tls, TlsCipher, TlsCrypto, TlsSessions, TlsVersions, TunnelKind,
+    UnderscoreHeaders, UploadOverrides, UploadPolicy, Upstream, UpstreamProtocol, UpstreamTls,
+    UpstreamTunnel, UrlAccess, UrlMatch, UrlRequirement, blocking_tasks, cache_control,
+    frontend_workers, index_files, redirect_status,
     syntax::{Stmt, SyntaxError, Word, parse_ast},
     worker_queue_capacity,
 };
@@ -448,11 +449,19 @@ fn parse_limits(stmts: &[Stmt]) -> PResult<Limits> {
                     "idle_pool_pressure" => limits.idle_pool_pressure = parse_bool(arg)?,
                     "per_peer_connections" => limits.per_peer_connections = parse_u32(arg)?,
                     "per_peer_requests" => limits.per_peer_requests = parse_u32(arg)?,
+                    "per_peer_requests_per_second" => {
+                        limits.per_peer_requests_per_second = parse_u32(arg)?
+                    }
                     "per_peer_handshakes" => limits.per_peer_handshakes = parse_u32(arg)?,
                     "handshakes" => limits.handshakes = parse_u32(arg)?,
                     "http2_streams_per_connection" => {
                         limits.http2_streams_per_connection = parse_u32(arg)?
                     }
+                    "http2_min_streams_per_connection" => {
+                        limits.http2_min_streams_per_connection = parse_u32(arg)?
+                    }
+                    "http2_max_glitches" => limits.http2_max_glitches = parse_u32(arg)?,
+                    "http2_max_total_streams" => limits.http2_max_total_streams = parse_u32(arg)?,
                     "http2_upload_window_bytes" => {
                         limits.http2_upload_window_bytes = parse_u32(arg)?
                     }
@@ -668,7 +677,11 @@ fn parse_upstream(stmt: &Stmt) -> PResult<Upstream> {
             }
             "pool" => {
                 no_args(child)?;
-                set_once(&mut pool, parse_pool(require_block(child)?)?, child)?;
+                set_once(
+                    &mut pool,
+                    parse_pool(require_block(child)?, &protocol)?,
+                    child,
+                )?;
             }
             _ => {
                 return Err(SyntaxError::new(
@@ -685,6 +698,14 @@ fn parse_upstream(stmt: &Stmt) -> PResult<Upstream> {
             stmt.span.clone(),
         )
     })?;
+    let pool = pool.unwrap_or_else(|| {
+        let mut p = Pool::default();
+        if protocol != UpstreamProtocol::Http {
+            p.reuse = false;
+            p.idle_connections = 0;
+        }
+        p
+    });
     Ok(Upstream {
         name: name_w.value.clone(),
         protocol,
@@ -692,7 +713,7 @@ fn parse_upstream(stmt: &Stmt) -> PResult<Upstream> {
         authority,
         tls,
         tunnel,
-        pool: pool.unwrap_or_default(),
+        pool,
     })
 }
 
@@ -722,8 +743,12 @@ fn parse_upstream_tls(stmts: &[Stmt]) -> PResult<UpstreamTls> {
     })
 }
 
-fn parse_pool(stmts: &[Stmt]) -> PResult<Pool> {
+fn parse_pool(stmts: &[Stmt], protocol: &UpstreamProtocol) -> PResult<Pool> {
     let mut pool = Pool::default();
+    if *protocol != UpstreamProtocol::Http {
+        pool.reuse = false;
+        pool.idle_connections = 0;
+    }
     let mut seen = BTreeSet::new();
     for stmt in stmts {
         let kw = directive_name(stmt)?;
@@ -732,7 +757,10 @@ fn parse_pool(stmts: &[Stmt]) -> PResult<Pool> {
         let arg = one_arg(stmt)?;
         match kw {
             "connections" => pool.connections = parse_u32(arg)?,
+            "min_connections" => pool.min_connections = Some(parse_u32(arg)?),
+            "full_connections" => pool.full_connections = Some(parse_u32(arg)?),
             "idle_connections" => pool.idle_connections = parse_u32(arg)?,
+            "idle_decay_seconds" => pool.idle_decay_seconds = Some(parse_u32(arg)?),
             "waiting_requests" => pool.waiting_requests = parse_u32(arg)?,
             "wait_timeout_seconds" => pool.wait_timeout_seconds = parse_u32(arg)?,
             "connect_timeout_seconds" => pool.connect_timeout_seconds = parse_u32(arg)?,
@@ -756,30 +784,63 @@ fn parse_pool(stmts: &[Stmt]) -> PResult<Pool> {
 fn parse_balancer(stmt: &Stmt) -> PResult<Balancer> {
     let name = one_arg(stmt)?.value.clone();
     let body = require_block(stmt)?;
+    let mut policy = None;
     let mut members = Vec::new();
     let mut failure_statuses = None;
     let mut retry_seconds = None;
     let mut passive_fails = None;
+    let mut slowstart_seconds = None;
+    let mut preserve_state_on_reload = None;
     let mut health = None;
 
     for child in body {
         let kw = directive_name(child)?;
         match kw {
+            "policy" => {
+                no_block(child)?;
+                let arg = one_arg(child)?;
+                let value = match arg.value.as_str() {
+                    "round_robin" => BalancePolicy::RoundRobin,
+                    "least_connections" => BalancePolicy::LeastConnections,
+                    _ => {
+                        return Err(SyntaxError::new(
+                            "balancer policy must be round_robin or least_connections",
+                            arg.span.clone(),
+                        ));
+                    }
+                };
+                set_once(&mut policy, value, child)?;
+            }
             "member" => {
                 no_block(child)?;
-                let (upstream, weight) = match child.args.as_slice() {
-                    [u] => (u.value.clone(), 1u16),
+                let (upstream, weight, backup) = match child.args.as_slice() {
+                    [u] => (u.value.clone(), 1u16, false),
+                    [u, b] if !b.quoted && b.value == "backup" => (u.value.clone(), 1u16, true),
                     [u, k, w] if !k.quoted && k.value == "weight" => {
-                        (u.value.clone(), parse_u16(w)?)
+                        (u.value.clone(), parse_u16(w)?, false)
+                    }
+                    [u, k, w, b]
+                        if !k.quoted && k.value == "weight" && !b.quoted && b.value == "backup" =>
+                    {
+                        (u.value.clone(), parse_u16(w)?, true)
+                    }
+                    [u, b, k, w]
+                        if !b.quoted && b.value == "backup" && !k.quoted && k.value == "weight" =>
+                    {
+                        (u.value.clone(), parse_u16(w)?, true)
                     }
                     _ => {
                         return Err(SyntaxError::new(
-                            "member expects `<upstream> [weight <u16>]`",
+                            "member expects `<upstream> [weight <u16>] [backup]`",
                             child.span.clone(),
                         ));
                     }
                 };
-                members.push(BalancerMember { upstream, weight });
+                members.push(BalancerMember {
+                    upstream,
+                    weight,
+                    backup,
+                });
             }
             "failure_statuses" => {
                 no_block(child)?;
@@ -797,6 +858,18 @@ fn parse_balancer(stmt: &Stmt) -> PResult<Balancer> {
                 no_block(child)?;
                 set_once(&mut passive_fails, parse_u16(one_arg(child)?)?, child)?;
             }
+            "slowstart_seconds" => {
+                no_block(child)?;
+                set_once(&mut slowstart_seconds, parse_u32(one_arg(child)?)?, child)?;
+            }
+            "preserve_state_on_reload" => {
+                no_block(child)?;
+                set_once(
+                    &mut preserve_state_on_reload,
+                    parse_bool(one_arg(child)?)?,
+                    child,
+                )?;
+            }
             "health" => {
                 let path = one_arg(child)?.value.clone();
                 let hc = parse_health_check(path, child.block.as_deref().unwrap_or(&[]))?;
@@ -813,10 +886,13 @@ fn parse_balancer(stmt: &Stmt) -> PResult<Balancer> {
 
     Ok(Balancer {
         name,
+        policy: policy.unwrap_or_default(),
         members,
         failure_statuses: failure_statuses.unwrap_or_default(),
         retry_seconds: retry_seconds.unwrap_or(60),
         passive_fails: passive_fails.unwrap_or(3),
+        slowstart_seconds: slowstart_seconds.unwrap_or(0),
+        preserve_state_on_reload: preserve_state_on_reload.unwrap_or(false),
         health,
     })
 }
@@ -826,9 +902,11 @@ fn parse_health_check(path: String, stmts: &[Stmt]) -> PResult<HealthCheck> {
         path,
         method: HealthMethod::Head,
         interval_seconds: 30,
+        fast_interval_seconds: None,
         timeout_seconds: 3,
         passes: 2,
         fails: 3,
+        drain_status: None,
     };
     let mut seen = BTreeSet::new();
     for stmt in stmts {
@@ -850,9 +928,11 @@ fn parse_health_check(path: String, stmts: &[Stmt]) -> PResult<HealthCheck> {
                 };
             }
             "interval_seconds" => check.interval_seconds = parse_u32(arg)?,
+            "fast_interval_seconds" => check.fast_interval_seconds = Some(parse_u32(arg)?),
             "timeout_seconds" => check.timeout_seconds = parse_u32(arg)?,
             "passes" => check.passes = parse_u16(arg)?,
             "fails" => check.fails = parse_u16(arg)?,
+            "drain_status" => check.drain_status = Some(parse_u16(arg)?),
             _ => {
                 return Err(SyntaxError::new(
                     "unknown directive in health block",
@@ -1835,6 +1915,8 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
     let mut request_target = None;
     let mut path_prefix = None;
     let mut reverse = Vec::new();
+    let mut abort_on_close = None;
+    let mut underscore_headers = None;
 
     if let Some(sub) = &stmt.block {
         for child in sub {
@@ -1908,6 +1990,16 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
                         to: to.value.clone(),
                     });
                 }
+                "abort_on_close" => {
+                    set_once(&mut abort_on_close, parse_bool(one_arg(child)?)?, child)?;
+                }
+                "underscore_headers" => {
+                    set_once(
+                        &mut underscore_headers,
+                        parse_underscore_headers(one_arg(child)?)?,
+                        child,
+                    )?;
+                }
                 _ => {
                     return Err(SyntaxError::new(
                         "unknown directive in proxy block",
@@ -1933,7 +2025,21 @@ fn parse_proxy_handler(stmt: &Stmt) -> PResult<Handler> {
         request_target: request_target.unwrap_or_default(),
         path_prefix,
         reverse,
+        abort_on_close: abort_on_close.unwrap_or(false),
+        underscore_headers: underscore_headers.unwrap_or_default(),
     })
+}
+
+fn parse_underscore_headers(arg: &Word) -> PResult<UnderscoreHeaders> {
+    match arg.value.as_str() {
+        "allow" => Ok(UnderscoreHeaders::Allow),
+        "strip" => Ok(UnderscoreHeaders::Strip),
+        "reject" => Ok(UnderscoreHeaders::Reject),
+        _ => Err(SyntaxError::new(
+            "unknown underscore_headers value (expected allow, strip, or reject)",
+            arg.span.clone(),
+        )),
+    }
 }
 
 fn parse_apache_fallback_handler(stmt: &Stmt) -> PResult<Handler> {
@@ -1978,6 +2084,8 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
     let mut response_buffering = None;
     let mut path_info = None;
     let mut authorization = None;
+    let mut abort_on_close = None;
+    let mut underscore_headers = None;
 
     for child in body {
         let kw = directive_name(child)?;
@@ -2072,6 +2180,18 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
                 no_block(child)?;
                 set_once(&mut authorization, parse_bool(one_arg(child)?)?, child)?;
             }
+            "abort_on_close" => {
+                no_block(child)?;
+                set_once(&mut abort_on_close, parse_bool(one_arg(child)?)?, child)?;
+            }
+            "underscore_headers" => {
+                no_block(child)?;
+                set_once(
+                    &mut underscore_headers,
+                    parse_underscore_headers(one_arg(child)?)?,
+                    child,
+                )?;
+            }
             _ => {
                 return Err(SyntaxError::new(
                     "unknown directive in fastcgi block",
@@ -2102,6 +2222,8 @@ fn parse_fastcgi_handler(stmt: &Stmt) -> PResult<Handler> {
         response_buffering,
         path_info: path_info.unwrap_or(false),
         authorization: authorization.unwrap_or(false),
+        abort_on_close: abort_on_close.unwrap_or(false),
+        underscore_headers: underscore_headers.unwrap_or_default(),
     })
 }
 

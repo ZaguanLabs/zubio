@@ -19,6 +19,8 @@ zubioctl explain --config /absolute/path/zubio.conf --listener web --host public
 zubioctl diff --config /absolute/path/zubio.conf --candidate /absolute/path/next.conf --cases /protected/requests.json
 zubioctl status --config /absolute/path/zubio.conf
 zubioctl diagnose --config /absolute/path/zubio.conf
+zubioctl errors --config /absolute/path/zubio.conf
+zubioctl balancer --config /absolute/path/zubio.conf --group cluster --member app --disable
 zubioctl reload --config /absolute/path/zubio.conf
 zubioctl reopen-logs --config /absolute/path/zubio.conf
 ```
@@ -36,8 +38,10 @@ requirement to serve traffic.
 | `capacity` | Offline counts of all client sockets, active requests and all upstream sockets including idle ones. Count clients retaining larger HTTP/2 windows with `--grown-http2` | Tests global counts, buffer budget and optional growth allowance. Peer, pool and additional charges can still bind. Exit 1 for excess demand or invalid config, 2 for usage, 3 for I/O. |
 | `explain`, `diff` | Local JSON for synthetic requests with a physical peer and no credentials. Diff reads a separate JSON array of 1..256 cases, at most 256 KiB | Report selected routes, potential handlers and restart changes. Diff exits 1 on changes. Runtime behavior still needs verification. |
 | `http2_upload_reserved_bytes`, `http2_upload_growth_skipped` in status | Extra credit already counted in shared buffer reservations and cumulative skipped increases | A skipped increase keeps the initial window. Stream resets and idle reuse retain granted credit until connection teardown. |
-| `idle_pool_retirements`, `admission_rejections.site_requests` in status | Cumulative idle sockets retired under pressure and requests refused at site caps | Compare successive readings with pool connects and reuses. The counts cover all sites. |
+| `idle_pool_retirements`, `admission_rejections.site_requests`, `admission_rejections.per_peer_request_rate` in status | Cumulative idle sockets retired (under global pressure or `idle_decay_seconds`), requests refused at site caps, and `429` rejections from `per_peer_requests_per_second` | Compare successive readings with pool connects, reuses, and `idle_decayed`. |
 | `diagnose` | Summarizes cumulative private admission failures | Use successive readings to identify changes. Requires a daemon with admission counters. |
+| `errors` | Queries bounded recent malformed client request and upstream response captures (with sensitive headers redacted) | Instant root-cause visibility for framing/parser rejections without raising log verbosity. |
+| `balancer` | Enables, disables, or reweights a balancer member by upstream name or index over the private control socket | Mutates the live generation without enabling the web `balancer_manager` endpoint; persists across reloads when `preserve_state_on_reload true` is set. |
 | `doctor` | Adds redacted identity, certificate, storage, FD/thread/budget diagnostics | Local checks and planning observations; `service_health_checked: false` |
 | `status` | Parses disk config, connects to private Unix control socket | Daemon readiness/generation/counters at that instant |
 | `reload` | Requests preparation/publication from the startup config path | Only accepted when exit 0 and `reloaded: true` |
@@ -125,7 +129,7 @@ Important status fields:
 | `balancers_total`, `balancers`, `health_checks_active` | Balanced route/member health snapshots and bounded active probes; separate from direct `pools` |
 | `status_truncated` | Detail arrays were bounded to keep the private response within 64 KiB; totals remain available |
 | `frontend_workers`, `workers`, `handoff_rejected` | Worker queue/activity snapshots and intentional handoff shedding |
-| `requests`, `completed`, `partial`, `rejected` | Cumulative counters; cancelled/synthetic responses can be partial |
+| `requests`, `completed`, `partial`, `rejected`, `http2_glitch_closes` | Cumulative counters; cancelled/synthetic responses can be partial; `http2_glitch_closes` tracks H2 frame-abuse terminations |
 | `accept_errors`, `accept_resource_errors`, `listeners_under_pressure`, `control_accept_errors` | Listener failure/recovery observations |
 | `dropped_logs`, `dropped_file_logs`, `file_log_errors`, `file_log_sinks`, TLS expiry fields | Lossy stderr/file logging pressure, active file sinks and certificate validity observations |
 | `tarpit` | Separate synthetic slot/buffer/reputation state, when supported |

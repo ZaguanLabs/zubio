@@ -32,6 +32,50 @@ fn final_head(status: StatusCode, mut headers: http::HeaderMap) -> Response<()> 
     head
 }
 
+/// Compute an adaptive `SETTINGS_MAX_CONCURRENT_STREAMS` value for newly
+/// accepted HTTP/2 connections. Below 75% global request and buffer usage,
+/// advertise the full configured maximum; above 75%, quadratically scale down
+/// toward `min_streams` so heavy overload sheds stream concurrency smoothly.
+fn adaptive_max_streams(
+    max_streams: u32,
+    min_streams: u32,
+    active_requests: usize,
+    max_requests: u32,
+    buffers_free: usize,
+    buffers_total: u64,
+) -> u32 {
+    if min_streams == 0 || min_streams >= max_streams {
+        return max_streams;
+    }
+    let req_util = u32::try_from(
+        (active_requests as u128)
+            .saturating_mul(1000)
+            .checked_div(u128::from(max_requests.max(1)))
+            .unwrap_or(1000)
+            .min(1000),
+    )
+    .unwrap_or(1000);
+    let buf_used = buffers_total.saturating_sub(buffers_free as u64);
+    let buf_util = u32::try_from(
+        u128::from(buf_used)
+            .saturating_mul(1000)
+            .checked_div(u128::from(buffers_total.max(1)))
+            .unwrap_or(1000)
+            .min(1000),
+    )
+    .unwrap_or(1000);
+    let util = req_util.max(buf_util);
+    if util <= 750 {
+        return max_streams;
+    }
+    let rem = u64::from(1000 - util);
+    let span = u64::from(max_streams - min_streams);
+    let advertised = u64::from(min_streams).saturating_add(span.saturating_mul(rem * rem) / 62_500);
+    u32::try_from(advertised)
+        .unwrap_or(max_streams)
+        .clamp(min_streams, max_streams)
+}
+
 pub(super) async fn serve<T>(
     io: T,
     state: Arc<State>,
@@ -42,36 +86,51 @@ pub(super) async fn serve<T>(
     generation: Arc<Generation>,
 ) -> io::Result<()>
 where
-    T: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin + super::tcp::AbortClose,
 {
     let limits = &state.limits;
     let window = state
         .http2_upload_budget
         .as_ref()
         .map(|_| Rc::new(Window::default()));
+    let max_streams = adaptive_max_streams(
+        limits.http2_streams_per_connection,
+        limits.http2_min_streams_per_connection,
+        state.active_requests(),
+        limits.active_requests,
+        state.buffers.available_permits(),
+        limits.buffered_bytes,
+    );
     let mut builder = ::h2::server::Builder::new();
     builder
         .initial_window_size(limits.stream_buffer_bytes)
         .initial_connection_window_size(limits.stream_buffer_bytes)
         .max_header_list_size(limits.header_bytes)
-        .max_concurrent_streams(limits.http2_streams_per_connection)
+        .max_concurrent_streams(max_streams)
         .max_frame_size(16384)
         .max_send_buffer_size(limits.stream_buffer_bytes as usize)
         .max_concurrent_reset_streams(32)
         .max_local_error_reset_streams(Some(32))
         .max_pending_accept_reset_streams(32);
+    let (deadline_io, glitches) = deadline::DeadlineIo::new(
+        io,
+        seconds(limits.header_timeout_seconds),
+        limits.http2_max_glitches,
+    );
     let mut connection = tokio::time::timeout(
         seconds(limits.header_timeout_seconds),
-        builder.handshake::<_, Bytes>(deadline::DeadlineIo::new(
-            io,
-            seconds(limits.header_timeout_seconds),
-        )),
+        builder.handshake::<_, Bytes>(deadline_io),
     )
     .await?
     .map_err(io::Error::other)?;
     let mut tasks = JoinSet::new();
     let mut draining = false;
+    let mut total_streams = 0u32;
     loop {
+        if !draining && glitches.should_graceful_close() {
+            connection.graceful_shutdown();
+            draining = true;
+        }
         let idle = tasks.is_empty();
         tokio::select! {
             _ = state.stop.cancelled(), if !draining => { connection.graceful_shutdown(); draining = true; }
@@ -94,8 +153,28 @@ where
                 let accepted = match accepted {
                     Ok(Some(Ok(request))) => request,
                     Ok(None) => break,
-                    Ok(Some(Err(_))) | Err(_) => { connection.abrupt_shutdown(::h2::Reason::CANCEL); break; }
+                    Ok(Some(Err(_))) | Err(_) => {
+                        if glitches.is_killed() {
+                            state
+                                .stats
+                                .0
+                                .http2_glitch_closes
+                                .fetch_add(1, Ordering::Relaxed);
+                            connection.abrupt_shutdown(::h2::Reason::ENHANCE_YOUR_CALM);
+                        } else {
+                            connection.abrupt_shutdown(::h2::Reason::CANCEL);
+                        }
+                        break;
+                    }
                 };
+                total_streams = total_streams.saturating_add(1);
+                if !draining
+                    && limits.http2_max_total_streams != 0
+                    && total_streams >= limits.http2_max_total_streams
+                {
+                    connection.graceful_shutdown();
+                    draining = true;
+                }
                 let (request, mut response) = accepted;
                 let (head, body) = request.into_parts();
                 let mut response_policy = None;
@@ -181,6 +260,10 @@ async fn stream(
     window: Option<Rc<Window>>,
 ) -> io::Result<()> {
     if let Some(deadline) = context.tarpit_deadline() {
+        context.lease.set_term(
+            super::metrics::TermCause::Tarpit,
+            super::metrics::TermPhase::Tarpit,
+        );
         let generation = context.generation.clone();
         let mut representation = context.representation(None).await.unwrap_or_else(empty);
         if !body.is_end_stream() {
@@ -220,11 +303,26 @@ async fn stream(
     if context.is_streaming() {
         let end_stream = body.is_end_stream();
         if end_stream {
-            let representation = tokio::select! {
-                _ = poll_fn(|cx| response.poll_reset(cx)) => {
-                    return Err(failure("HTTP/2 stream closed"));
+            let (info_tx, mut info_rx) = tokio::sync::mpsc::channel(4);
+            context.informational = Some(info_tx);
+            let representation = {
+                let rep = context.representation(Some(super::proxy::Upload::empty()));
+                tokio::pin!(rep);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = poll_fn(|cx| response.poll_reset(cx)) => {
+                            return Err(failure("HTTP/2 stream closed"));
+                        }
+                        Some(links) = info_rx.recv() => {
+                            let mut head = Response::new(());
+                            *head.status_mut() = StatusCode::EARLY_HINTS;
+                            *head.headers_mut() = links;
+                            let _ = response.send_informational(head);
+                        }
+                        representation = &mut rep => break representation.unwrap_or_else(empty),
+                    }
                 }
-                representation = context.representation(Some(super::proxy::Upload::empty())) => representation.unwrap_or_else(empty),
             };
             send_response(&mut context, &mut response, &state, representation).await?;
         } else {
@@ -236,13 +334,28 @@ async fn stream(
             let (sender, upload) = super::proxy::Upload::channel(length);
             let body_limit = context.body_limit;
             let upload_policy = context.upload_policy;
+            let (info_tx, mut info_rx) = tokio::sync::mpsc::channel(4);
+            context.informational = Some(info_tx);
             let outcome = {
                 let output = async {
-                    let representation = tokio::select! {
-                        _ = poll_fn(|cx| response.poll_reset(cx)) => {
-                            return Err(failure("HTTP/2 stream closed"));
+                    let representation = {
+                        let rep = context.representation(Some(upload));
+                        tokio::pin!(rep);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                _ = poll_fn(|cx| response.poll_reset(cx)) => {
+                                    return Err(failure("HTTP/2 stream closed"));
+                                }
+                                Some(links) = info_rx.recv() => {
+                                    let mut head = Response::new(());
+                                    *head.status_mut() = StatusCode::EARLY_HINTS;
+                                    *head.headers_mut() = links;
+                                    let _ = response.send_informational(head);
+                                }
+                                representation = &mut rep => break representation.unwrap_or_else(empty),
+                            }
                         }
-                        representation = context.representation(Some(upload)) => representation.unwrap_or_else(empty),
                     };
                     send_response(&mut context, &mut response, &state, representation).await
                 };
@@ -506,4 +619,32 @@ async fn send_response(
             .map_err(io::Error::other)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adaptive_max_streams;
+
+    #[test]
+    fn adaptive_max_streams_stays_full_below_75_percent_and_scales_quadratically_above() {
+        // Disabled when min == 0 or min >= max.
+        assert_eq!(adaptive_max_streams(100, 0, 100, 100, 0, 1000), 100);
+        assert_eq!(adaptive_max_streams(16, 16, 100, 100, 0, 1000), 16);
+
+        // At or below 75% load -> full limit.
+        assert_eq!(adaptive_max_streams(100, 4, 0, 100, 1000, 1000), 100);
+        assert_eq!(adaptive_max_streams(100, 4, 75, 100, 250, 1000), 100);
+
+        // Above 75%: monotonic quadratic decrease down to floor.
+        let at_80 = adaptive_max_streams(100, 4, 80, 100, 1000, 1000);
+        let at_88 = adaptive_max_streams(100, 4, 88, 100, 1000, 1000);
+        let at_95 = adaptive_max_streams(100, 4, 95, 100, 1000, 1000);
+        let at_100 = adaptive_max_streams(100, 4, 100, 100, 1000, 1000);
+        assert_eq!(at_80, 65);
+        assert!(at_80 > at_88 && at_88 > at_95 && at_95 > at_100);
+        assert_eq!(at_100, 4);
+
+        // Buffer pressure also triggers reduction even when active requests are low.
+        assert_eq!(adaptive_max_streams(100, 4, 10, 100, 0, 1000), 4);
+    }
 }

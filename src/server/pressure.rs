@@ -96,3 +96,24 @@ pub(super) async fn reclaim(state: Arc<State>) {
         }
     }
 }
+
+/// Periodic maintenance for pools with `idle_decay_seconds` or reusable
+/// FastCGI idle sockets. Runs only when at least one pool opts in.
+pub(super) fn sweep_pools(state: &State) {
+    let generation = state.generation();
+    let now = tokio::time::Instant::now();
+    let mut decayed = 0u64;
+    for pool in &generation.decay_pools {
+        decayed = decayed.saturating_add(pool.decay_idle(now) as u64);
+    }
+    if decayed != 0 {
+        state
+            .stats
+            .0
+            .idle_pool_retirements
+            .fetch_add(decayed, Ordering::Relaxed);
+    }
+    for pool in &generation.reusable_raw_pools {
+        pool.reap_expired_raw(now);
+    }
+}

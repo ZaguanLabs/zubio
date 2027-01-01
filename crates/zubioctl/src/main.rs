@@ -61,6 +61,27 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Show recent bounded malformed request and upstream response captures.
+    Errors {
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Enable, disable, or reweight a balancer member on the running daemon.
+    Balancer {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        group: String,
+        /// Member upstream name or zero-based index.
+        #[arg(long)]
+        member: String,
+        #[arg(long, conflicts_with = "disable", required_unless_present = "disable")]
+        enable: bool,
+        #[arg(long, conflicts_with = "enable", required_unless_present = "enable")]
+        disable: bool,
+        #[arg(long)]
+        weight: Option<u16>,
+    },
     /// Prepare and atomically publish a configuration/certificate generation.
     Reload {
         #[arg(long)]
@@ -196,6 +217,28 @@ fn execute(command: Command) -> io::Result<u8> {
             let status = zubioctl::control(&config, false)?;
             zubioctl::capacity::diagnose(&status, io::stdout().lock())?;
             Ok(0)
+        }
+        Command::Errors { config } => {
+            print_json(&zubioctl::errors(&config)?)?;
+            Ok(0)
+        }
+        Command::Balancer {
+            config,
+            group,
+            member,
+            enable,
+            disable,
+            weight,
+        } => {
+            if enable == disable {
+                return Err(io::Error::other(
+                    "specify exactly one of --enable or --disable",
+                ));
+            }
+            let result = zubioctl::balancer(&config, &group, &member, enable, weight)?;
+            let ok = result.get("updated").and_then(serde_json::Value::as_bool) == Some(true);
+            print_json(&result)?;
+            Ok(if ok { 0 } else { 1 })
         }
         Command::Reload { config } => {
             let result = zubioctl::control(&config, true)?;

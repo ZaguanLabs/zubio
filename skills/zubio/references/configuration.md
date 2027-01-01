@@ -82,6 +82,8 @@ and `site` block; optional `logging { ... }`, `limits { ... }`, `mime_table`,
 | `logging { ... }` | Optional `access true\|false` (default `true`, stderr JSON), `access_log "<path>" [{ format vcombined\|combined\|common; include_query true\|false }]`, `error_log "<path>"` |
 | `listener <name> <addr> [https]` | Unique name, numeric IP:port, optional trailing `https` flag |
 | `limits { ... }` | Optional global admission/buffer/spool/timer bounds plus nested `tls_sessions`, `tarpit`, `upload` blocks |
+| `per_peer_requests_per_second` in global limits | Defaults to `0` (disabled, `0..=1000000`). Enforces a lock-free two-bucket sliding-window request rate cap per transport peer (surviving `Connection: close` reconnects under a bounded table), returning `429 Too Many Requests` and incrementing `admission_rejections.per_peer_request_rate`. Requires restart |
+| `http2_min_streams_per_connection`, `http2_max_glitches`, `http2_max_total_streams` in global limits | `http2_min_streams_per_connection` defaults to `0` (disabled, `0..=http2_streams_per_connection`); above 75% global request or buffer usage, newly handshaked H2 connections quadratically scale down advertised `SETTINGS_MAX_CONCURRENT_STREAMS` toward this floor. `http2_max_glitches` defaults to `32` (`0..=10000`, `0` disables); sends graceful `GOAWAY` at 75% and `ENHANCE_YOUR_CALM` at 100% on frame-abuse floods. `http2_max_total_streams` defaults to `0` (unlimited, `0..=1000000`) for periodic graceful H2 connection rotation. Requires restart |
 | `http2_upload_window_bytes`, `http2_upload_budget_bytes` in global limits | Both default to zero. Optional receive growth after streaming progress charges the extra bytes once per connection against both the shared upload allowance and buffered_bytes until close. Requires restart |
 | `idle_pool_pressure true` in global limits | Disabled by default. Retires idle HTTP upstreams below 10% free sockets or buffer bytes, aiming for 20% free. Allow for extra connection setup and occasional rejections before recovery |
 | `limits { active_requests N }` inside a site | Optional positive cap shared across aliases, workers and reloads. Changing the cap or moving or renaming a capped site requires restart. A full site returns 503 |
@@ -233,18 +235,27 @@ Location size is bounded; overflow returns 500 without a partial Location.
 ### HTTP proxy and WebSockets
 
 Optional top-level `balancer <name> { ... }` blocks have a unique upstream-namespace name,
-repeated `member <upstream> [weight <u16>]` directives (e.g. `member physical_a weight 3`),
+optional `policy round_robin|least_connections` (default `round_robin`),
+optional `slowstart_seconds <u32>` (default `0`, ramps recovering member weight linearly from 1 to configured weight),
+optional `preserve_state_on_reload true|false` (default `false`, retains live admin/health overrides across reloads when configured weights are unchanged),
+repeated `member <upstream> [weight <u16>] [backup]` directives (e.g. `member physical_a weight 3`, at least one non-backup primary required),
 optional `failure_statuses 502 503`, `retry_seconds 60` (default 60), and `health`.
 Only 1..32 unique physical HTTP members per group qualify; weights 1..1000,
 32 groups/256 member references total. Groups cannot nest or contain FPM.
-`proxy <name>` can target a balancer group. Weighted member selection is shared across
-workers; each request selects once and is not replayed. Configured error statuses
+`proxy <name>` can target a balancer group. Member selection is shared across
+workers; when every healthy member is saturated, requests wait in a bounded
+shared group queue and claim the first healthy member that frees a slot (M/M/k).
+Each request still selects one member once and is never replayed. Configured error statuses
 and eligible transport errors quarantine a member until retry; all failed gives
 503. Client upload cancellation alone does not poison health.
 
-Optional `health /health { method GET; interval_seconds 30; timeout_seconds 3; passes 2; fails 3 }`
+Optional `health /health { method GET; interval_seconds 30; fast_interval_seconds 5; timeout_seconds 3; passes 2; fails 3; drain_status 404 }`
 (one directive per line) uses `HEAD` by default. Checks accept 200..399,
 follow no redirects, bound bodies to 16 KiB and use an absolute probe timeout.
+Optional `fast_interval_seconds` speeds up probes during passive failures or
+transitions; optional `drain_status` (400..599) marks a member as gracefully
+draining without recording a hard failure. Initial probes stagger across members
+and passive errors wake probes immediately.
 At most two run, capped at half global upstream capacity; local quota pressure
 skips a sample. They close sockets and stop on retirement/shutdown. Initial
 members are eligible until failure thresholds are reached; active recovery and
@@ -254,7 +265,13 @@ Source conversion needs explicit path and balancer contracts; see
 
 Syntax: `proxy <upstream> [{ ... }]`. Optional `authority_policy` is
 `configured` (default) or `validated_request`; `request_target` is `normalized`
-(default), `original`, or `canonical`. These are forwarding choices after common
+(default), `original`, or `canonical`; optional `abort_on_close true` (default
+`false`) cancels in-flight HTTP/1.1 upstream work immediately on clean client
+EOF; optional `underscore_headers allow|strip|reject` (default `allow`) strips
+or rejects (`400`) client request headers containing `_` before forwarding.
+Validated upstream `103 Early Hints` (`Link` headers only, bounded) are
+forwarded to HTTP/1.1 and HTTP/2 clients before final response commitment and
+suppressed for HTTP/1.0. These are forwarding choices after common
 safety/routing checks, not authorization bypasses.
 
 Site `preserve_encoded_slashes true` is restricted to one unchanged canonical
@@ -436,9 +453,16 @@ values and 4096 combined name/value bytes. CGI/HTTP identity, PHP interpreter, s
 loader namespaces are reserved. Invalid reloads preserve the active generation. Debug
 output redacts values; keep configuration files private when values contain secrets.
 
-FastCGI pools must use `reuse false` and `idle_connections 0`. Each exchange uses
-a fresh connection, request ID 1, no multiplexing/reuse/retry. Do not enable
-FCGI_KEEP_CONN or protocol pooling merely because the upstream is named a pool.
+FastCGI pools default to `reuse false` and `idle_connections 0` (fresh
+connection per request). Operators may explicitly opt into sequential
+(non-multiplexed, request ID 1) `FCGI_KEEP_CONN` reuse by setting `reuse true`
+and `idle_connections 1..=connections` inside the FastCGI upstream's `pool`
+block. A connection is recycled only after clean writer completion, clean
+`END_REQUEST` (`application_status=0`, `ProtocolStatus::Complete`), exact body
+length match, and a non-blocking liveness/cleanliness check; stale or closed
+idle sockets are discarded before writing any request bytes, with no replay.
+Optional `underscore_headers allow|strip|reject` (default `allow`) and
+`abort_on_close true` are also supported inside `fastcgi` blocks.
 Known-length bodies stream by default; `request_buffering true` spools them
 before an upstream connection. Unknown lengths spool first. The runtime filesystem
 must support anonymous O_TMPFILE; startup probes it, read-only check does not.
@@ -527,8 +551,16 @@ This is transport preflight, not application health or agent attestation.
 
 HTTP pool defaults: connections 32, idle_connections 8, waiting_requests 32,
 wait_timeout_seconds 5, connect_timeout_seconds 5, idle_timeout_seconds 15,
-max_age_seconds 300, max_requests 1000, reuse true. Route pools also share global
-upstream/buffer quotas. FastCGI overrides the incompatible reuse defaults.
+max_age_seconds 300, max_requests 1000, reuse true. Optional paired
+`min_connections` (`1..=connections`) and `full_connections` (`1..=limits.active_requests`)
+scale effective pool concurrency linearly from `min_connections` to `connections`
+as global active requests rise toward `full_connections` (and balancer
+`slowstart_seconds` also scales effective concurrency proportionally during
+recovery). Optional `idle_decay_seconds` (`1..=3600`, requires `reuse true` and
+`idle_connections > 0`) periodically trims half of surplus idle sockets on quiet
+pools using an exponentially decaying demand estimate (`idle_decayed` in pool
+status). Route pools also share global upstream/buffer quotas. FastCGI defaults
+to `reuse false` and `idle_connections 0` unless explicitly opted in.
 
 Pool `tcp_keepalive` defaults `false`; enable only for TCP, using existing OS
 timings. HTTP-only `response_timeout_seconds` optionally overrides upstream

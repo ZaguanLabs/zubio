@@ -164,15 +164,55 @@ fn discarded_request_field(name: &str) -> bool {
     }
 }
 
+pub(in crate::server) struct RequestForward<'a> {
+    pub(in crate::server) authority: &'a HeaderValue,
+    pub(in crate::server) public_authority: &'a str,
+    pub(in crate::server) public_authority_header: &'a HeaderValue,
+    pub(in crate::server) peer: IpAddr,
+    pub(in crate::server) secure: bool,
+    pub(in crate::server) reuse: bool,
+    pub(in crate::server) underscore_headers: crate::config::UnderscoreHeaders,
+}
+
 pub(in crate::server) fn request(
     mut headers: HeaderMap,
-    authority: &HeaderValue,
-    public_authority: &str,
-    public_authority_header: &HeaderValue,
-    peer: IpAddr,
-    secure: bool,
-    reuse: bool,
+    forward: RequestForward<'_>,
 ) -> Result<HeaderMap, StatusCode> {
+    let RequestForward {
+        authority,
+        public_authority,
+        public_authority_header,
+        peer,
+        secure,
+        reuse,
+        underscore_headers,
+    } = forward;
+    match underscore_headers {
+        crate::config::UnderscoreHeaders::Allow => {}
+        crate::config::UnderscoreHeaders::Reject => {
+            if headers
+                .keys()
+                .any(|name| name.as_str().as_bytes().contains(&b'_'))
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        crate::config::UnderscoreHeaders::Strip => {
+            if headers
+                .keys()
+                .any(|name| name.as_str().as_bytes().contains(&b'_'))
+            {
+                let drop_names: Vec<_> = headers
+                    .keys()
+                    .filter(|name| name.as_str().as_bytes().contains(&b'_'))
+                    .cloned()
+                    .collect();
+                for name in drop_names {
+                    headers.remove(name);
+                }
+            }
+        }
+    }
     if headers.contains_key(header::CONNECTION) {
         let mut nominated = Vec::new();
         for value in headers.get_all(header::CONNECTION) {
